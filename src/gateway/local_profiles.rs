@@ -1,5 +1,6 @@
 //! A signed local operator gets a device-local profile. This is deliberately
 //! not an email identity, SSO account, role grant, or owner impersonation.
+mod library;
 use super::*;
 use session_feedback::Principal;
 use sha2::{Digest, Sha256};
@@ -23,6 +24,10 @@ pub(crate) fn handles(method: &str) -> bool {
             | "users.personalfile.get"
             | "users.personalfile.set"
             | "cron.acknowledgefailure"
+            | "skills.library.list"
+            | "skills.library.read"
+            | "skills.library.save"
+            | "skills.library.mutate"
     )
 }
 fn invalid() -> RpcDispatchOutcome {
@@ -64,6 +69,8 @@ struct Profile {
     updated_at: u64,
     prefs: Entries,
     personal: Option<String>,
+    #[serde(default)]
+    library: library::Library,
 }
 
 impl Profile {
@@ -75,11 +82,13 @@ impl Profile {
             updated_at: now,
             prefs: Entries::new(),
             personal: None,
+            library: library::Library::default(),
         }
     }
     fn valid(&self) -> bool {
         self.display_name.as_deref().is_none_or(valid_name)
             && self.personal.as_deref().is_none_or(valid_note)
+            && self.library.valid()
             && self.prefs.len() <= 128
             && self
                 .prefs
@@ -187,7 +196,7 @@ impl Store {
             return Err(unavailable());
         }
         next.profiles.entry(id.clone()).or_insert_with(Profile::new);
-        let response = action.perform(&mut next, &id, principal.admin)?;
+        let response = action.perform(&mut next, &id, principal)?;
         if *current != next {
             if !next.valid() {
                 return Err(invalid());
@@ -224,6 +233,7 @@ enum Action {
     Write(String, Option<String>),
     Acknowledge(String, u64, bool),
     Stale,
+    Library(library::Request),
 }
 
 fn only(p: &Value, keys: &[&str]) -> Checked<()> {
@@ -241,6 +251,7 @@ impl Action {
         let p = &req.params;
         let method = normalize(&req.method);
         let action = match method.as_str() {
+            m if m.starts_with("skills.library.") => Self::Library(library::Request::parse(m, p)?),
             "users.self" => {
                 only(p, &[])?;
                 Self::SelfView
@@ -362,7 +373,8 @@ impl Action {
         Ok(action)
     }
 
-    fn perform(self, disk: &mut Disk, id: &str, admin: bool) -> Checked<Value> {
+    fn perform(self, disk: &mut Disk, id: &str, actor: &Principal) -> Checked<Value> {
+        let admin = actor.admin;
         if let Self::List = self {
             let profiles = disk
                 .profiles
@@ -375,6 +387,7 @@ impl Action {
         let profile = disk.profiles.get_mut(id).ok_or_else(unavailable)?;
         let now = now_ms().max(profile.updated_at);
         Ok(match self {
+            Self::Library(request) => request.run(profile, id, actor.writer || admin)?,
             Self::SelfView => json!({"profile":profile.public(id)}),
             Self::Display(profile_id, name) => {
                 if profile_id != id {
@@ -476,6 +489,7 @@ mod tests {
     fn device(c: &str) -> Principal {
         Principal {
             verified_key_id: c.repeat(64),
+            writer: true,
             admin: false,
         }
     }
@@ -723,6 +737,178 @@ mod tests {
             r.cron.state.lock().await.jobs[id].state.last_status,
             Some(CronRunStatus::Error)
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    const SAVE: &str = "skills.library.save";
+    const LIST: &str = "skills.library.list";
+    const READ: &str = "skills.library.read";
+    const CHANGE: &str = "skills.library.mutate";
+    fn create() -> Value {
+        json!({"expectedRevision":null,"slug":"quick-note",
+            "content":"---\nname: quick-note\ndescription: Separate a note\n---\nAn example. ☄\n",
+            "files":[{"path":"references/z.md","content":"second"},{"path":"references/a.txt","content":"résumé"}]})
+    }
+    async fn deny(r: &RpcDispatcher, s: &Store, a: &Principal, m: &str, p: Value) {
+        assert!(matches!(
+            r.local_profile(&frame(m, p), Some(s), Some(a)).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn personal_library_round_trip_history_restore_disable_and_remove() {
+        let path = file();
+        let r = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let a = device("e");
+        let readonly = Principal {
+            writer: false,
+            ..device("e")
+        };
+        let admin = Principal {
+            admin: true,
+            ..device("1")
+        };
+        deny(&r, &store, &readonly, SAVE, create()).await;
+        let saved = call(&r, &store, &a, SAVE, create()).await;
+        let id = &saved["entry"]["skillId"];
+        let rev = &saved["entry"]["revision"];
+        assert_eq!(saved["state"], "published");
+        assert_eq!(saved["entry"]["canEdit"], true);
+        assert_eq!(saved["entry"]["shared"], false);
+        assert!(saved["entry"]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("s_quick_not_"));
+        let q = json!({"skillId":id});
+        deny(&r, &store, &a, SAVE, create()).await;
+        deny(&r, &store, &admin, READ, q.clone()).await;
+        assert_eq!(
+            call(&r, &store, &admin, LIST, json!({})).await["entries"],
+            json!([])
+        );
+        assert_eq!(
+            call(&r, &store, &a, LIST, json!({"scope":"team"})).await["entries"],
+            json!([])
+        );
+        let listed = call(&r, &store, &readonly, LIST, json!({"scope":"mine"})).await;
+        assert_eq!(listed["entries"][0]["canEdit"], false);
+        assert_eq!(listed["entries"][0]["revision"], *rev);
+        assert!(!listed.to_string().contains("résumé"));
+        let mut update = create();
+        update["skillId"] = id.clone();
+        update["expectedRevision"] = rev.clone();
+        assert_eq!(
+            call(&r, &store, &a, SAVE, update.clone()).await["state"],
+            "unchanged"
+        );
+        update["content"] = json!("---\nname: quick-note\ndescription: New text\n---\nnew");
+        update["files"] = json!([]);
+        update["retainFiles"] = json!(["references/a.txt"]);
+        let edit = call(&r, &store, &a, SAVE, update.clone()).await;
+        let second = &edit["entry"]["revision"];
+        assert_ne!(rev, second);
+        deny(&r, &store, &a, SAVE, update.clone()).await;
+        let old = json!({"skillId":id,"revision":rev});
+        let previous = call(&r, &store, &a, READ, old.clone()).await;
+        assert_eq!(previous["content"], create()["content"]);
+        assert_eq!(previous["files"].as_array().unwrap().len(), 2);
+        assert_eq!(previous["entry"]["description"], "Separate a note");
+        let store = Store::open(&path).unwrap();
+        let loaded = call(&r, &store, &a, READ, q.clone()).await;
+        assert_eq!(loaded["files"].as_array().unwrap().len(), 1);
+        assert_eq!(loaded["files"][0]["content"], "résumé");
+        assert_eq!(loaded["revisions"].as_array().unwrap().len(), 2);
+        let rollback =
+            json!({"skillId":id,"action":"rollback","expectedRevision":second,"revision":rev});
+        let reverted = call(&r, &store, &a, CHANGE, rollback.clone()).await;
+        assert_eq!(reverted["entry"]["revision"], *rev);
+        deny(&r, &store, &a, CHANGE, rollback.clone()).await;
+        let mut op = json!({"skillId":id,"expectedRevision":rev,"action":"disable"});
+        assert_eq!(
+            call(&r, &store, &a, CHANGE, op.clone()).await["entry"]["enabled"],
+            false
+        );
+        op["action"] = json!("enable");
+        assert_eq!(
+            call(&r, &store, &a, CHANGE, op.clone()).await["entry"]["enabled"],
+            true
+        );
+        op["action"] = json!("remove");
+        deny(&r, &store, &readonly, CHANGE, op.clone()).await;
+        let removed = call(&r, &store, &a, CHANGE, op.clone()).await;
+        assert_eq!(removed["state"], "removed");
+        deny(&r, &store, &a, READ, old.clone()).await;
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert!(!disk.contains("résumé"));
+        assert!(Store::open(&path).is_ok());
+        println!(
+            "library-fixture:{}",
+            json!({"requests":[create(),{"scope":"mine"},update,old,rollback,op],"reads":[previous,loaded]})
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn private_skill_rejects_unsupported_inputs_and_corrupted_revision() {
+        let path = file();
+        let store = Store::open(&path).unwrap();
+        let r = RpcDispatcher::new();
+        let a = device("a");
+        for field in [
+            json!({"slug":"bad/slug"}),
+            json!({"content":"no metadata"}),
+            json!({"content":"---\nname: quick-note\ndescription: text\nrun: bad\n---"}),
+            json!({"files":[{"path":"references/con.txt","content":"x"}]}),
+            json!({"files":[{"path":"references/link.md","content":"x","executable":true}]}),
+            json!({"files":[{"path":"references/x.md","content":"x","encoding":"base64"}]}),
+            json!({"files":[{"path":"references/x.md","content":"x".repeat(8193)}]}),
+            json!({"files":[{"path":"../x","content":"x"}]}),
+            json!({"files":[{"path":"references/a.md","content":"1"},{"path":"references/a.md","content":"2"}]}),
+            json!({"retainFiles":["references/absent.md"]}),
+            json!({"expectedRevision":"1".repeat(64)}),
+            json!({"ownerProfileId":"f".repeat(64)}),
+        ] {
+            let mut p = create();
+            p.as_object_mut()
+                .unwrap()
+                .extend(field.as_object().unwrap().clone());
+            deny(&r, &store, &a, SAVE, p).await;
+        }
+        deny(&r, &store, &a, LIST, json!({"sessionKey":"main"})).await;
+        assert!(!path.exists());
+        let saved = call(&r, &store, &a, SAVE, create()).await;
+        let id = &saved["entry"]["skillId"];
+        let rev = &saved["entry"]["revision"];
+        for action in ["share", "transfer", "rollback", "attach"] {
+            deny(
+                &r,
+                &store,
+                &a,
+                CHANGE,
+                json!({"skillId":id,"expectedRevision":rev,"action":action}),
+            )
+            .await;
+        }
+        let mut edit = create();
+        edit["skillId"] = id.clone();
+        edit["expectedRevision"] = rev.clone();
+        edit["retainFiles"] = json!(["references/a.txt"]);
+        deny(&r, &store, &a, SAVE, edit).await;
+        let log = std::fs::read_to_string(&path).unwrap();
+        let tampered = log.replace("An example.", "A change.");
+        assert_ne!(log, tampered);
+        std::fs::write(&path, tampered).unwrap();
+        assert!(Store::open(&path).is_err());
+        deny(
+            &r,
+            &store,
+            &a,
+            CHANGE,
+            json!({"skillId":id,"expectedRevision":rev,"action":"remove"}),
+        )
+        .await;
         std::fs::remove_file(path).unwrap();
     }
 }

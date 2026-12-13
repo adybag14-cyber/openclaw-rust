@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Save, read, compare and roll back private text-only skill bundles per signed device. Redact credentials in skills.update replies.
 - Add optional loopback-only, signed device profiles with bounded private preferences, guarded personal notes and individual local cron dismissals.
 - Support guarded sidebar batch edits, snoozed-session views and hash-checked in-memory text edits from existing main-agent chats.
 - Add a local project registry, admin-only config writes, read projections, redacted round trips and atomic save-before-publish revisions. Use a dedicated Rust store, not a generic JSON file.

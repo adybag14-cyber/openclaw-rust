@@ -469,6 +469,30 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "skills.library.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.read",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.save",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.mutate",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "skills.bins",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -1594,6 +1618,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "agent.identity.get",
     "agent.wait",
     "skills.status",
+    "skills.library.list",
+    "skills.library.read",
+    "skills.library.save",
+    "skills.library.mutate",
     "skills.bins",
     "skills.install",
     "skills.update",
@@ -2135,6 +2163,10 @@ impl RpcDispatcher {
             "agent.identity.get" => self.handle_agent_identity_get(req).await,
             "agent.wait" => self.handle_agent_wait(req).await,
             "skills.status" => self.handle_skills_status(req).await,
+            "skills.library.list" => self.local_profile(req, None, None).await,
+            "skills.library.read" => self.local_profile(req, None, None).await,
+            "skills.library.save" => self.local_profile(req, None, None).await,
+            "skills.library.mutate" => self.local_profile(req, None, None).await,
             "skills.bins" => self.handle_skills_bins(req).await,
             "skills.install" => self.handle_skills_install(req).await,
             "skills.update" => self.handle_skills_update(req).await,
@@ -14750,7 +14782,7 @@ impl SkillsRegistry {
                 let normalized = normalize_secret_input(&api_key);
                 if normalized.is_empty() {
                     entry.api_key = None;
-                } else {
+                } else if normalized != "__OPENCLAW_REDACTED__" {
                     entry.api_key = Some(normalized);
                 }
             }
@@ -14763,15 +14795,24 @@ impl SkillsRegistry {
                     let value = raw_value.trim();
                     if value.is_empty() {
                         entry.env.remove(key);
-                    } else {
+                    } else if value != "__OPENCLAW_REDACTED__" {
                         entry.env.insert(key.to_owned(), value.to_owned());
                     }
                 }
             }
+            // As upstream, update receipts must never echo credential values.
+            // Treat all environment values as sensitive, even unknown plugin keys.
             SkillConfigView {
                 enabled: entry.enabled,
-                api_key: entry.api_key.clone(),
-                env: entry.env.clone(),
+                api_key: entry
+                    .api_key
+                    .as_ref()
+                    .map(|_| "__OPENCLAW_REDACTED__".to_string()),
+                env: entry
+                    .env
+                    .keys()
+                    .map(|key| (key.clone(), "__OPENCLAW_REDACTED__".to_string()))
+                    .collect(),
             }
         };
         guard
@@ -44164,7 +44205,7 @@ mod tests {
                     payload
                         .pointer("/config/apiKey")
                         .and_then(serde_json::Value::as_str),
-                    Some("abcdef")
+                    Some("__OPENCLAW_REDACTED__")
                 );
                 assert_eq!(
                     payload
@@ -44176,9 +44217,35 @@ mod tests {
                     payload
                         .pointer("/config/env/BRAVE_API_KEY")
                         .and_then(serde_json::Value::as_str),
+                    Some("__OPENCLAW_REDACTED__")
+                );
+                let wire = payload.to_string();
+                assert!(!wire.contains("abc") && !wire.contains("secret"));
+                let guard = dispatcher.skills.state.lock().await;
+                let saved = guard.entries.get("brave-search").unwrap();
+                assert_eq!(saved.api_key.as_deref(), Some("abcdef"));
+                assert_eq!(
+                    saved.env.get("BRAVE_API_KEY").map(String::as_str),
                     Some("secret")
                 );
                 assert!(payload.pointer("/config/env/REMOVE_ME").is_none());
+                drop(guard);
+                let round_trip = RpcRequestFrame {
+                    id: "settings-round-trip".into(),
+                    method: "skills.update".into(),
+                    params: json!({"skillKey":"brave-search","apiKey":payload["config"]["apiKey"],"env":payload["config"]["env"]}),
+                };
+                assert!(matches!(
+                    dispatcher.handle_request(&round_trip).await,
+                    RpcDispatchOutcome::Handled(_)
+                ));
+                let guard = dispatcher.skills.state.lock().await;
+                let saved = guard.entries.get("brave-search").unwrap();
+                assert_eq!(saved.api_key.as_deref(), Some("abcdef"));
+                assert_eq!(
+                    saved.env.get("BRAVE_API_KEY").map(String::as_str),
+                    Some("secret")
+                );
             }
             _ => panic!("expected skills.update handled"),
         }

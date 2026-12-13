@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 159 / 584 | 148 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 159 / 587 | 148 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 163 / 584 | 152 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 163 / 587 | 152 / 560 |
 
-These are exact-name intersections with 192 registered local routes, up from
+These are exact-name intersections with 196 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -98,6 +98,45 @@ not be accessible by group or other users. Link paths are refused.
 - The file holds at most 64 device profiles and 4 MiB total. A new device
   key creates a different identity. This is not a migration of an upstream
   account database. Cross-device sync and preference notifications are absent.
+
+### A private skill library
+
+This is a **text authoring library**, not an installer. It requires the same
+explicit device profile setup as above. Only the owner can see a bundle,
+including in the presence of other admin devices. A signed reader can list
+and read, and an operator with write scope can save and mutate. Use the same
+client identity across restarts. Neither scripts nor extra instructions are
+loaded into the agent.
+
+- `skills.library.list` returns an owner's index. `team` returns no entries.
+  `skills.library.read` takes a `skillId` and optional exact `revision`.
+- `skills.library.save`: create with `expectedRevision: null`; update with
+  `skillId` and the last observed `expectedRevision`. Submit an immutable
+  lower-case slug (letters, digits, hyphens), a UTF-8 SKILL.md in
+  `content` (64 KiB), and at most eight optional UTF-8
+  `references/<slug>.txt` or `.md` files (8 KiB each). Unspecified support
+  files are dropped unless explicitly listed under `retainFiles`. No binary
+  content, executable files, archive extraction, host paths or network I/O.
+  Only a simple two-field front matter block is accepted:
+
+  ```markdown
+  ---
+  name: quick-note
+  description: Prepare a short note
+  ---
+  Text goes here.
+  ```
+
+- `skills.library.mutate` requires the current digest. Actions are
+  `enable`/`disable` (stored preference only), `rollback` to a saved
+  digest, or `remove` (permanently drops this entry and its history from
+  the next store snapshot). Up to 32 entries per profile and 16 distinct
+  revisions per entry, within the overall 4 MiB profile store limit. No
+  background activation, session assignment, team sharing, ClawHub or
+  auto-install. Independent from the old in-memory `skills.install` registry.
+- `skills.update` now masks every environment value and the API key in
+  replies. A returned `__OPENCLAW_REDACTED__` keeps the current value; an
+  explicit blank clears it.
 
 ### Config revisions and local projects
 
@@ -395,6 +434,11 @@ not a user's live gateway. Against **both** pins, the TypeBox harness validated
 13 gateway envelopes (including separate connect and hello checks) and 81 RPC/event
 result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
+The library check separately validates six request samples against each
+pin's parameter schemas, and recomputes the two recorded revisions in Node
+using upstream's tree-v1 serialization and command naming. Its outputs are
+TypeScript types rather than runtime schemas, so are **not** counted as
+TypeBox result checks.
 
 Regenerate the static snapshot only from a reviewed clean revision. The
 PowerShell scripts generate deterministic UTF-8/LF reports and preserve the

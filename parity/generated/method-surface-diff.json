@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
   "upstreamRevision": "d1475d465f3dc48d2bd6fbe296b7a8d995094eec",
-  "rustCount": 192,
+  "rustCount": 196,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 192,
-      "intersectionCount": 148,
-      "coveragePercent": 26.43,
+      "rustCount": 196,
+      "intersectionCount": 152,
+      "coveragePercent": 27.14,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -282,10 +282,6 @@
         "skills.files.get",
         "skills.library.activate",
         "skills.library.import",
-        "skills.library.list",
-        "skills.library.mutate",
-        "skills.library.read",
-        "skills.library.save",
         "skills.library.upload",
         "skills.proposals.apply",
         "skills.proposals.create",
@@ -471,9 +467,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 192,
-      "intersectionCount": 159,
-      "coveragePercent": 27.09,
+      "rustCount": 196,
+      "intersectionCount": 163,
+      "coveragePercent": 27.77,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -761,10 +757,6 @@
         "skills.files.get",
         "skills.library.activate",
         "skills.library.import",
-        "skills.library.list",
-        "skills.library.mutate",
-        "skills.library.read",
-        "skills.library.save",
         "skills.library.upload",
         "skills.proposals.apply",
         "skills.proposals.create",

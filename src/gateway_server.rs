@@ -100,6 +100,8 @@ const READ_METHODS: &[&str] = &[
     "agents.workspace.get",
     "agent.identity.get",
     "skills.status",
+    "skills.library.list",
+    "skills.library.read",
     "diagnostics.capabilities",
     "diagnostics.lanes",
     "diagnostics.stability",
@@ -148,6 +150,8 @@ const READ_METHODS: &[&str] = &[
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "skills.library.save",
+    "skills.library.mutate",
     "session.reactions.set",
     "session.suggestions.add",
     "session.typing",
@@ -1476,6 +1480,7 @@ async fn handle_connection(
             |verified_key_id| crate::gateway::session_feedback::Principal {
                 verified_key_id,
                 admin: has_scope(&scopes, ADMIN_SCOPE),
+                writer: has_scope(&scopes, WRITE_SCOPE),
             },
         );
     let live_updates = wire == Wire::V4

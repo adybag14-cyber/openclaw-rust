@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 192
+- Rust method count: 196
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 192
-- Shared methods: 148
-- Coverage vs upstream: 26.43%
+- Rust method count: 196
+- Shared methods: 152
+- Coverage vs upstream: 27.14%
 
 ### Missing In Rust
 
@@ -294,10 +294,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
-- `skills.library.list`
-- `skills.library.mutate`
-- `skills.library.read`
-- `skills.library.save`
 - `skills.library.upload`
 - `skills.proposals.apply`
 - `skills.proposals.create`
@@ -484,9 +480,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 192
-- Shared methods: 159
-- Coverage vs upstream: 27.09%
+- Rust method count: 196
+- Shared methods: 163
+- Coverage vs upstream: 27.77%
 
 ### Missing In Rust
 
@@ -776,10 +772,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
-- `skills.library.list`
-- `skills.library.mutate`
-- `skills.library.read`
-- `skills.library.save`
 - `skills.library.upload`
 - `skills.proposals.apply`
 - `skills.proposals.create`

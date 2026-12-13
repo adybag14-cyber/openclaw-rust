@@ -34,6 +34,7 @@ pub(crate) fn is_feedback(method: &str) -> bool {
 pub(crate) struct Principal {
     pub(crate) verified_key_id: String,
     pub(crate) admin: bool,
+    pub(crate) writer: bool,
 }
 
 impl Principal {
@@ -503,6 +504,7 @@ mod tests {
     fn principal(key: &str) -> Principal {
         Principal {
             verified_key_id: key.repeat(64),
+            writer: false,
             admin: false,
         }
     }

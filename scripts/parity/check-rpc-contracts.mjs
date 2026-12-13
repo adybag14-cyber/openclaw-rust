@@ -2,6 +2,7 @@
 // TypeBox result schemas, not a local copy of those schemas.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
@@ -44,4 +45,27 @@ for (const input of inputs) {
     }
   }
   console.log("Validated",count,"RPC result samples against",input);
+  // Skill library results are TypeScript-only. Independently check
+  // parameter schemas and the tree-v1 digest, not a nonexistent result schema.
+  const skillLines=lines.filter(line=>line.includes("library-fixture:"));
+  assert.equal(skillLines.length,1);
+  const {requests,reads}=JSON.parse(skillLines[0].split("library-fixture:")[1]);
+  const operations=["Save","List","Save","Read","Mutate","Mutate"];
+  assert.equal(requests.length,operations.length);
+  for(const [index,op] of operations.entries()){
+    const schema=contracts["SkillsLibrary"+op+"ParamsSchema"];
+    assert(schema);
+    assert(contracts.Value.Check(schema,requests[index]),"library params: "+op);
+  }
+  const hash=data=>createHash("sha256").update(data).digest("hex");
+  assert.equal(reads.length,2);
+  for(const {entry,content,files} of reads){
+    const manifest=[{path:"SKILL.md",content},...files]
+      .sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0)
+      .map(({path,content})=>({path,sha256:hash(content),sizeBytes:Buffer.byteLength(content),executable:false}));
+    assert.equal(entry.revision,hash(JSON.stringify(["openclaw.skill-library.tree.v1",manifest])));
+    const label=entry.slug.replace(/-+/g,"_").slice(0,9).replace(/_+$/,"");
+    assert.equal(entry.name,"s_"+label+"_"+entry.skillId.replaceAll("-","").slice(0,20));
+  }
+  console.log("Validated six library requests and two revision trees");
 }

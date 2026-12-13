@@ -2,6 +2,7 @@
 // build scripts. The offline registry extractor never requires this tool.
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 
@@ -22,9 +23,20 @@ const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], 
 const schema = resolve(packages,"gateway-protocol/src/schema");
 const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
+// Older releases place TypeBox definitions and build-generated checks
+// in one source. Import only the original schema expressions. No generated
+// validator is faked or executed, no upstream source file is edited.
+if (existsSync(resolve(schema,"skill-library-schemas.ts"))) {
+  statements.push('export * from "./skill-library-schemas.ts";');
+} else {
+  const skill = readFileSync(resolve(schema,"skill-library.ts"),"utf8");
+  const end = skill.indexOf("export type SkillLibraryFile = ");
+  assert(end > 0 && skill.slice(0,end).includes("export const SkillsLibraryUploadParamsSchema"));
+  statements.push(skill.slice(0,end));
+}
 statements.push('export {Value} from "typebox/value";');
 statements.push('export {calculateUsageCost} from "../../../llm-core/src/usage-cost.ts";');
 await build({ ...base, outfile:resolve(output,pin+".mjs"),
-  stdin:{ contents: statements.join("\n"), resolveDir:schema } });
+  stdin:{ loader:"ts", contents: statements.join("\n"), resolveDir:schema } });
 await build({ ...base, outfile:resolve(output,pin+"-client.mjs"),
   entryPoints:[resolve(packages,"gateway-client/src/client.ts")] });

@@ -50,7 +50,26 @@ for (const [deviceIdentity, scope] of [
     assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
     assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("skills.library.list"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("skills.library.save"),!!deviceIdentity && scope==="operator.write");
     if (deviceIdentity) {
+      const skill={slug:"sdk-notes",expectedRevision:null,
+        content:"---\nname: sdk-notes\ndescription: Only an SDK example\n---\nBody"};
+      if(scope==="operator.write"){
+        const created=await client.request("skills.library.save",skill);
+        assert.equal(created.target,"personal");
+        const {skillId,revision}=created.entry;
+        const own=await client.request("skills.library.list",{scope:"mine"});
+        assert(own.entries.some(entry=>entry.skillId===skillId && entry.canEdit));
+        const copy=await client.request("skills.library.read",{skillId,revision});
+        assert.equal(copy.content,skill.content);
+        const deleted=await client.request("skills.library.mutate",{skillId,expectedRevision:revision,action:"remove"});
+        assert.equal(deleted.state,"removed");
+      }else{
+        await assert.rejects(client.request("skills.library.save",skill),/operator.write/i);
+        const list=await client.request("skills.library.list",{});
+        assert.deepEqual(list.entries,[]);
+      }
       const {profile} = await client.request("users.self",{});
       assert.match(profile.id,/^[a-f0-9]{64}$/u);
       const key="ui.localSdk";
