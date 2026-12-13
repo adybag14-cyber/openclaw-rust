@@ -1,6 +1,8 @@
 //! Local, bounded statistics from direct text responses only. This meter
 //! never reads credentials, conversations, system prompts or tool results.
+mod sessions;
 use super::*;
+pub(super) use sessions::Scope;
 use std::collections::BTreeMap;
 
 const KEEP: usize = 8192;
@@ -18,6 +20,8 @@ struct Ledger {
 struct Entry {
     day: i64,
     agent: String,
+    tag: [u8; 32],
+    model: String,
     value: Totals,
 }
 
@@ -155,22 +159,34 @@ fn observe(model: &str, requested: &str, response: &Value) -> Totals {
 }
 
 impl Meter {
-    pub(super) async fn record(&self, agent: &str, model: &str, tier: &str, response: &Value) {
-        let value = observe(model, tier, response);
-        self.insert((now_ms() / 86_400_000) as i64, agent, value)
-            .await;
+    pub(super) async fn record(&self, scope: &Scope, model: &str, tier: &str, response: &Value) {
+        self.push(Entry {
+            day: (now_ms() / 86_400_000) as i64,
+            agent: scope.agent.clone(),
+            tag: scope.tag,
+            model: model.into(),
+            value: observe(model, tier, response),
+        })
+        .await
     }
+    #[cfg(test)]
     async fn insert(&self, day: i64, agent: &str, value: Totals) {
+        self.push(Entry {
+            day,
+            agent: agent.into(),
+            tag: [0; 32],
+            model: "fixture".into(),
+            value,
+        })
+        .await;
+    }
+    async fn push(&self, item: Entry) {
         let mut ledger = self.ledger.lock().await;
         if ledger.entries.len() == KEEP {
             ledger.entries.pop_front();
             ledger.capped = true;
         }
-        ledger.entries.push_back(Entry {
-            day,
-            agent: agent.to_owned(),
-            value,
-        });
+        ledger.entries.push_back(item);
     }
     pub(super) async fn report(&self, window: &UsageWindow, scope: Option<&str>) -> Value {
         let ledger = self.ledger.lock().await;

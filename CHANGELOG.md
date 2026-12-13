@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Join direct token and cost receipts to retained session instances. Keep moderation actions separate from actual messages and use full filtered totals across pages.
 - Meter direct OpenAI text turns from real response counters with UTC windows, agent filters and pinned Fast/long-context rate estimates. Stop reporting security actions as tokens.
 - Support opt-in inline Astra transcription with complete-response checks. Require a gateway credential for agent runs and admin authority for voice transcription.
 - Add direct stateless OpenAI Responses turns for eight GPT-6 profiles, including opt-in GPT-6.3 Astra Persistent tool continuation. Local v4 chat remains loopback-only.

@@ -601,14 +601,14 @@ impl<'a> Turn<'a> {
         &mut self,
         messages: &[Value],
         meter: &openai_meter::Meter,
-        agent: &str,
+        scope: &openai_meter::Scope,
     ) -> Result<OpenAiChatCompletionResponse, String> {
         let endpoint = if self.responses {
             Endpoint::Responses
         } else {
             Endpoint::Chat
         };
-        self.send_to(endpoint, messages, meter, agent).await
+        self.send_to(endpoint, messages, meter, scope).await
     }
 
     // endpoint is selected solely by complete(); tests inject loopback.
@@ -617,7 +617,7 @@ impl<'a> Turn<'a> {
         endpoint: Endpoint,
         messages: &[Value],
         meter: &openai_meter::Meter,
-        agent: &str,
+        scope: &openai_meter::Scope,
     ) -> Result<OpenAiChatCompletionResponse, String> {
         let payload = self.request(messages)?;
         let response = post_json(self.runtime, endpoint, payload).await?;
@@ -625,7 +625,7 @@ impl<'a> Turn<'a> {
         // output later fails validation. Count once per provider response.
         meter
             .record(
-                agent,
+                scope,
                 self.body["model"].as_str().ok_or(BAD_OPTIONS)?,
                 self.body["service_tier"].as_str().unwrap_or("default"),
                 &response,
@@ -1044,6 +1044,7 @@ mod tests {
             call("call_1"),call("call_2")
         ]);
         let meter = openai_meter::Meter::default();
+        let scope = openai_meter::Scope::test();
         let exchange = async {
             let (wire, completion) = tokio::join!(
                 local_chat::tests::fixture_contract(
@@ -1051,7 +1052,7 @@ mod tests {
                     reply(outputs.clone()),
                     Some("responses")
                 ),
-                turn.send_to(endpoint, &context, &meter, "main")
+                turn.send_to(endpoint, &context, &meter, &scope)
             );
             let choices = completion.unwrap().choices;
             assert_eq!(choices[0].message.tool_calls.len(), 2);
@@ -1064,7 +1065,7 @@ mod tests {
                     reply(json!([answer()])),
                     Some("responses")
                 ),
-                turn.send_to(endpoint, &context, &meter, "main")
+                turn.send_to(endpoint, &context, &meter, &scope)
             );
             assert_eq!(
                 completion.unwrap().choices[0].message.content,
@@ -1121,6 +1122,7 @@ mod tests {
         let endpoint = Endpoint::Fixture(listener.local_addr().unwrap(), false);
         let context = messages();
         let meter = openai_meter::Meter::default();
+        let scope = openai_meter::Scope::test();
         let exchange = async {
             tokio::join!(
                 local_chat::tests::fixture_contract(
@@ -1129,7 +1131,7 @@ mod tests {
                         "usage":{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010},"service_tier":"priority"}),
                     Some("chat/completions")
                 ),
-                turn.send_to(endpoint, &context, &meter, "main")
+                turn.send_to(endpoint, &context, &meter, &scope)
             )
         };
         let (wire, result) = tokio::time::timeout(Duration::from_secs(5), exchange)

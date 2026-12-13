@@ -9983,134 +9983,7 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        let params = match decode_params::<SessionsUsageParams>(&req.params) {
-            Ok(v) => v,
-            Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
-        };
-        let session_key = normalize_session_key_input(params.session_key.or(params.key));
-        let window = resolve_usage_window(params.start_date, params.end_date, None);
-        let usage = self
-            .sessions
-            .usage(
-                session_key.as_deref(),
-                params.limit,
-                Some((window.start_day, window.end_day)),
-                params.include_context_weight.unwrap_or(false),
-            )
-            .await;
-        let total_tokens = usage.iter().map(|item| item.total_requests).sum::<u64>();
-        let total_allow = usage.iter().map(|item| item.allowed_count).sum::<u64>();
-        let total_review = usage.iter().map(|item| item.review_count).sum::<u64>();
-        let total_block = usage.iter().map(|item| item.blocked_count).sum::<u64>();
-
-        let mut by_agent_totals = HashMap::<String, u64>::new();
-        let mut by_channel_totals = HashMap::<String, u64>::new();
-        for item in &usage {
-            if let Some(agent_id) = &item.agent_id {
-                let next = by_agent_totals.entry(agent_id.clone()).or_insert(0);
-                *next += item.total_requests;
-            }
-            if let Some(channel) = &item.channel {
-                let next = by_channel_totals.entry(channel.clone()).or_insert(0);
-                *next += item.total_requests;
-            }
-        }
-        let by_agent = by_agent_totals
-            .into_iter()
-            .map(|(agent_id, total_tokens)| {
-                json!({
-                    "agentId": agent_id,
-                    "totals": {
-                        "input": 0,
-                        "output": 0,
-                        "cacheRead": 0,
-                        "cacheWrite": 0,
-                        "totalTokens": total_tokens,
-                        "totalCost": 0.0,
-                        "inputCost": 0.0,
-                        "outputCost": 0.0,
-                        "cacheReadCost": 0.0,
-                        "cacheWriteCost": 0.0,
-                        "missingCostEntries": 0
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        let by_channel = by_channel_totals
-            .into_iter()
-            .map(|(channel, total_tokens)| {
-                json!({
-                    "channel": channel,
-                    "totals": {
-                        "input": 0,
-                        "output": 0,
-                        "cacheRead": 0,
-                        "cacheWrite": 0,
-                        "totalTokens": total_tokens,
-                        "totalCost": 0.0,
-                        "inputCost": 0.0,
-                        "outputCost": 0.0,
-                        "cacheReadCost": 0.0,
-                        "cacheWriteCost": 0.0,
-                        "missingCostEntries": 0
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-
-        let updated_at = now_ms();
-        RpcDispatchOutcome::Handled(json!({
-            "updatedAt": updated_at,
-            "generatedAtMs": updated_at,
-            "sessionKey": session_key,
-            "startDate": window.start_date,
-            "endDate": window.end_date,
-            "range": {
-                "startDate": window.start_date,
-                "endDate": window.end_date,
-                "days": window.days
-            },
-            "totals": {
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "totalTokens": total_tokens,
-                "totalCost": 0.0,
-                "inputCost": 0.0,
-                "outputCost": 0.0,
-                "cacheReadCost": 0.0,
-                "cacheWriteCost": 0.0,
-                "missingCostEntries": 0
-            },
-            "aggregates": {
-                "messages": {
-                    "total": total_tokens,
-                    "user": 0,
-                    "assistant": 0,
-                    "toolCalls": 0,
-                    "toolResults": 0,
-                    "errors": 0
-                },
-                "tools": {
-                    "totalCalls": 0,
-                    "uniqueTools": 0,
-                    "tools": []
-                },
-                "byModel": [],
-                "byProvider": [],
-                "byAgent": by_agent,
-                "byChannel": by_channel,
-                "daily": []
-            },
-            "actions": {
-                "allow": total_allow,
-                "review": total_review,
-                "block": total_block
-            },
-            "sessions": usage,
-            "count": usage.len()
-        }))
+        self.session_cost_summary(req).await
     }
 
     async fn handle_sessions_usage_timeseries(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
@@ -10742,12 +10615,20 @@ impl RpcDispatcher {
         let tool_policy = resolve_tool_runtime_policy_config(&config);
         let tools =
             discovery::allowed_definitions(&tool_policy, &resolved.model_provider, &resolved.model);
-        let mut direct = openai_direct::Turn::begin(
+        let direct = openai_direct::Turn::begin(
             &provider_runtime,
             &resolved.model,
             &tools,
             resolved.thinking.as_deref(),
         )?;
+        let mut direct = if let Some(turn) = direct {
+            Some((
+                turn,
+                openai_meter::Scope::capture(&self.sessions, &session_key).await?,
+            ))
+        } else {
+            None
+        };
         let sandbox_root = workspace_root.join(".sandbox");
         let tool_runtime = ToolRuntimeHost::new(workspace_root, sandbox_root, tool_policy)
             .await
@@ -10757,10 +10638,8 @@ impl RpcDispatcher {
 
         for step in 0..AGENT_LLM_TOOL_LOOP_MAX_STEPS {
             let step_count = step.saturating_add(1);
-            let completion = if let Some(turn) = direct.as_mut() {
-                let agent = resolve_agent_id_from_session_key_input(&session_key)
-                    .map_err(|_| "invalid session agent")?;
-                turn.complete(&messages, &self.openai_meter, &agent).await?
+            let completion = if let Some((turn, scope)) = direct.as_mut() {
+                turn.complete(&messages, &self.openai_meter, scope).await?
             } else {
                 invoke_openai_chat_completion(&provider_runtime, &resolved.model, &messages, &tools)
                     .await?
@@ -28117,108 +27996,6 @@ impl SessionRegistry {
         result
     }
 
-    async fn usage(
-        &self,
-        session_key: Option<&str>,
-        limit: Option<usize>,
-        window: Option<(i64, i64)>,
-        include_context_weight: bool,
-    ) -> Vec<SessionUsageView> {
-        let lim = limit.unwrap_or(100).clamp(1, 1_000);
-        let guard = self.entries.lock().await;
-        let mut items = guard
-            .values()
-            .filter(|entry| session_key.map(|k| k == entry.key).unwrap_or(true))
-            .cloned()
-            .collect::<Vec<_>>();
-        items.sort_by(|a, b| {
-            b.total_requests
-                .cmp(&a.total_requests)
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-        });
-        items
-            .into_iter()
-            .filter_map(|entry| {
-                let (
-                    total_requests,
-                    allowed_count,
-                    review_count,
-                    blocked_count,
-                    last_action,
-                    last_risk_score,
-                    updated_at_ms,
-                ) = if let Some((start_day, end_day)) = window {
-                    let mut total_requests = 0_u64;
-                    let mut allowed_count = 0_u64;
-                    let mut review_count = 0_u64;
-                    let mut blocked_count = 0_u64;
-                    let mut last_action = None;
-                    let mut last_risk_score = 0_u8;
-                    let mut updated_at_ms = entry.updated_at_ms;
-                    for event in &entry.history {
-                        let day = (event.at_ms / 86_400_000) as i64;
-                        if day < start_day || day > end_day {
-                            continue;
-                        }
-                        if event.kind != SessionHistoryKind::Decision {
-                            continue;
-                        }
-                        total_requests += 1;
-                        match event.action {
-                            Some(DecisionAction::Allow) => allowed_count += 1,
-                            Some(DecisionAction::Review) => review_count += 1,
-                            Some(DecisionAction::Block) => blocked_count += 1,
-                            None => {}
-                        }
-                        last_action = event.action;
-                        last_risk_score = event.risk_score.unwrap_or(0);
-                        updated_at_ms = event.at_ms;
-                    }
-                    if total_requests == 0 && session_key.is_none() {
-                        return None;
-                    }
-                    (
-                        total_requests,
-                        allowed_count,
-                        review_count,
-                        blocked_count,
-                        last_action,
-                        last_risk_score,
-                        updated_at_ms,
-                    )
-                } else {
-                    (
-                        entry.total_requests,
-                        entry.allowed_count,
-                        entry.review_count,
-                        entry.blocked_count,
-                        entry.last_action,
-                        entry.last_risk_score,
-                        entry.updated_at_ms,
-                    )
-                };
-
-                Some(SessionUsageView {
-                    key: entry.key,
-                    kind: entry.kind,
-                    agent_id: entry.agent_id,
-                    channel: entry.channel,
-                    label: entry.label,
-                    spawned_by: entry.spawned_by,
-                    total_requests,
-                    allowed_count,
-                    review_count,
-                    blocked_count,
-                    last_action,
-                    last_risk_score,
-                    updated_at_ms,
-                    context_weight: include_context_weight.then_some(Value::Null),
-                })
-            })
-            .take(lim)
-            .collect()
-    }
-
     async fn usage_timeseries(
         &self,
         session_key: &str,
@@ -30074,21 +29851,6 @@ struct SessionsCompactParams {
     key: Option<String>,
     #[serde(rename = "maxLines", alias = "max_lines")]
     max_lines: Option<usize>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct SessionsUsageParams {
-    #[serde(rename = "sessionKey", alias = "session_key")]
-    session_key: Option<String>,
-    key: Option<String>,
-    limit: Option<usize>,
-    #[serde(rename = "startDate", alias = "start_date")]
-    start_date: Option<String>,
-    #[serde(rename = "endDate", alias = "end_date")]
-    end_date: Option<String>,
-    #[serde(rename = "includeContextWeight", alias = "include_context_weight")]
-    include_context_weight: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -37894,14 +37656,18 @@ mod tests {
                     payload
                         .pointer("/totals/totalTokens")
                         .and_then(serde_json::Value::as_u64),
-                    Some(1)
+                    Some(0)
                 );
                 assert_eq!(
                     payload
                         .pointer("/aggregates/messages/total")
                         .and_then(serde_json::Value::as_u64),
-                    Some(1)
+                    Some(0)
                 );
+                // A security decision remains visible as an action, never
+                // as a fabricated message or provider token.
+                assert_eq!(payload["actions"]["allow"], 1);
+                assert_eq!(payload["sessions"][0]["totalRequests"], 1);
                 assert!(payload.pointer("/sessions/0/contextWeight").is_some());
             }
             _ => panic!("expected ranged usage handled"),

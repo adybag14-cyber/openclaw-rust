@@ -747,6 +747,9 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "agent"
                 | "edge.voice.transcribe"
                 | "usage.cost"
+                | "sessions.usage"
+                | "sessions.usage.logs"
+                | "sessions.usage.timeseries"
         )
 }
 
@@ -2352,6 +2355,9 @@ mod tests {
             "agent",
             " Edge.Voice.Transcribe ",
             "usage.cost",
+            "sessions.usage",
+            "sessions.usage.logs",
+            "sessions.usage.timeseries",
         ] {
             assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
             assert!(!private_data_denied(

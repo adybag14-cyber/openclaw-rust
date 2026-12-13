@@ -129,7 +129,8 @@ By default the scope is `main`, last 30 UTC days. Use `agentId` for
 one agent, **or** `agentScope: "all"` for authorized aggregate use.
 The ledger keeps the newest 8,192 entries in the current process only.
 `coverage.evicted` marks an incomplete retained window. It stores day,
-agent and totals, never requests, audio, model text or credentials.
+agent, model, totals and a one-way session-instance tag, never requests,
+audio, model text or credentials.
 Network failures without a response, other providers, local chat and
 transcription are outside this ledger. A completed HTTP response without
 usable usage data counts as missing rather than estimated zero usage.
@@ -143,6 +144,21 @@ recognizes default, Fast/priority and flex rates; unknown rates do not get a
 default price. A valid provider-reported cost replaces the estimated total,
 not the estimated component rates. No estimated or reported amount is a
 quota balance.
+
+The local `sessions.usage` view joins that ledger to retained sessions
+by a digest of the key and instance ID. Resetting a key does not transfer
+the old charges to the new conversation. Retained replies for old or
+deleted instances can still contribute to the process-level `usage.cost`.
+`sessions.usage` separates messages, tool results and security decisions
+from provider tokens. It supports an exact key, agent selection, UTC dates
+or preset ranges, literal key/title/label search, selected days and sessions,
+sorting by cost, recency, tokens or messages, and bounded offset pages.
+Totals and breakdowns cover all matching rows, not just the displayed page.
+The default scope is the main agent unless a key selects a different one.
+No transcript-text search or historical family merge is performed by this
+endpoint. Unsupported overview, time-zone and archive options are rejected.
+The existing `sessions.usage.timeseries` and `sessions.usage.logs` are
+separate history-event views, not provider billing or call logs.
 
 ## Verification
 

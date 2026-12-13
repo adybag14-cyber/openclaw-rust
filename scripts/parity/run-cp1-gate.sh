@@ -19,6 +19,7 @@ tests=(
   "gateway::openai_direct::tests::"
   "gateway::openai_audio::tests::"
   "gateway::openai_meter::tests::"
+  "gateway::openai_meter::sessions::tests::"
   "gateway_server::tests::audio_upload_requires_an_authenticated_admin"
   "gateway::memory_provider::tests::"
   "gateway::workspace::tests::"
