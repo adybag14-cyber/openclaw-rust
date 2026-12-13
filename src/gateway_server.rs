@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::gateway::local_chat::companion;
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
@@ -63,6 +64,8 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "sessions.companion.ask",
+    "sessions.companion.state",
     "sessions.catalog.list",
     "sessions.catalog.read",
     "sessions.catalog.route",
@@ -181,6 +184,7 @@ const WRITE_METHODS: &[&str] = &[
     "voicewake.set",
     "node.invoke",
     "chat.send",
+    "sessions.companion.reset",
     "chat.predict",
     "sessions.title.prepare",
     "chat.abort",
@@ -791,6 +795,9 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "sessions.companion.ask"
+                | "sessions.companion.state"
+                | "sessions.companion.reset"
                 | "sessions.title.prepare"
                 | "chat.predict"
                 | "sessions.catalog.list"
@@ -1534,6 +1541,9 @@ async fn handle_connection(
                     *name,
                     "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
                 ) || local_chat.is_some())
+                    && (!companion::handles(name)
+                        || (role == "operator"
+                            && local_chat.is_some_and(|chat| chat.has_companion())))
                     && (!matches!(*name, "chat.predict" | "sessions.title.prepare")
                         || local_chat.is_some_and(|chat| chat.offers_suggestions()))
                     && (!matches!(*name, "sessions.groups.defaults" | "sessions.groups.update")
@@ -1602,9 +1612,17 @@ async fn handle_connection(
     );
 
     let mut subscriptions = crate::gateway::session_streams::Streams::for_device(principal);
+    let mut sidecar = companion::Sidecar::default();
     'connection: loop {
         let inbound = tokio::select! {
             next=read.next()=>match next{Some(frame)=>frame,None=>break},
+            answer=sidecar.next()=>{
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                let Some(frame)=sidecar.finish(answer,local_chat).await else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
             updates=subscriptions.next()=>{
                 let Ok(frames)=updates else{break};
                 if live_settings.lock().await.auth!=settings.auth{break;}
@@ -1671,6 +1689,15 @@ async fn handle_connection(
                             continue;
                         }
                         let outcome = if wire == Wire::V4
+                            && role == "operator"
+                            && companion::handles(&method)
+                        {
+                            let Some(outcome) = sidecar.dispatch(&req, local_chat).await else {
+                                continue;
+                            };
+                            outcome
+                        } else if wire == Wire::V4
+                            && role == "operator"
                             && matches!(method.as_str(), "chat.predict" | "sessions.title.prepare")
                         {
                             state
@@ -1749,6 +1776,12 @@ async fn handle_connection(
                         } else {
                             state.rpc.handle_request(&req).await
                         };
+                        if (companion::handles(&method)
+                            || matches!(method.as_str(), "chat.predict" | "sessions.title.prepare"))
+                            && live_settings.lock().await.auth != settings.auth
+                        {
+                            break;
+                        }
                         let response = match outcome {
                             RpcDispatchOutcome::Handled(result) => {
                                 state.rpc.invalidate_subscription_rows(&req, &result);
@@ -1787,6 +1820,7 @@ async fn handle_connection(
         }
     }
 
+    drop(sidecar);
     if let Some(chat) = local_chat {
         chat.disconnected(&conn_id).await;
     }
@@ -2565,6 +2599,9 @@ mod tests {
             "users.prefs.get",
             "users.prefs.set",
             "cron.acknowledgeFailure",
+            " Sessions.Companion.Ask ",
+            "sessions.companion.reset",
+            "sessions.companion.state",
             " Chat.Predict ",
             "Sessions.Title.Prepare",
             " Projects.List ",
@@ -2678,6 +2715,14 @@ mod tests {
     }
 
     async fn chat_connect(url: &str, scope: &str) -> Result<crate::CliGatewayWsStream> {
+        chat_connect_features(url, scope, false).await
+    }
+
+    async fn chat_connect_features(
+        url: &str,
+        scope: &str,
+        companion: bool,
+    ) -> Result<crate::CliGatewayWsStream> {
         let mut ws = connect_ws_with_retry(url).await?;
         let challenge = next_wire(&mut ws).await?;
         assert_eq!(challenge["event"], "connect.challenge");
@@ -2696,7 +2741,125 @@ mod tests {
         let features = hello["payload"]["features"]["methods"].as_array().unwrap();
         assert!(!features.contains(&json!("sessions.title.prepare")));
         assert!(!features.contains(&json!("chat.predict")));
+        assert_eq!(
+            features.contains(&json!("sessions.companion.ask")),
+            companion
+        );
+        assert_eq!(
+            features.contains(&json!("sessions.companion.reset")),
+            companion && scope == "operator.write"
+        );
         Ok(ws)
+    }
+
+    #[tokio::test]
+    async fn v4_local_chat_round_trip_cancels_companion_without_blocking_socket() -> Result<()> {
+        use crate::gateway::local_chat::tests::fixture;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let mut config = test_gateway(bind);
+        config.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            model: "test-local".into(),
+            enable_companion: true,
+            enable_suggestions: false,
+        });
+        let server = GatewayServer::new(
+            config,
+            "security.decision".into(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut reader = chat_connect_features(&url, "operator.read", true).await?;
+        let mut writer = chat_connect_features(&url, "operator.write", true).await?;
+        let send = |id: &str, method: &str, params: Value| {
+            Message::Text(json!({"type":"req","id":id,"method":method,"params":params}).to_string())
+        };
+        writer
+            .send(send(
+                "m",
+                "chat.send",
+                json!({"sessionKey":"main","idempotencyKey":"root","message":"Normal turn"}),
+            ))
+            .await?;
+        assert_eq!(next_wire(&mut writer).await?["ok"], true);
+        let http =
+            |text: &str| json!({"choices":[{"message":{"role":"assistant","content":text}}]});
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            fixture(&listener, http("Main answer")),
+        )
+        .await??;
+        assert_eq!(next_wire(&mut writer).await?["payload"]["state"], "final");
+        let ask = || {
+            send(
+                "s",
+                "sessions.companion.ask",
+                json!({"sessionKey":"main","question":"Detail?","askId":"q"}),
+            )
+        };
+        reader.send(ask()).await?;
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            fixture(&listener, http("Reader answer")),
+        )
+        .await??;
+        assert_eq!(
+            next_wire(&mut reader).await?["payload"]["answer"],
+            "Reader answer"
+        );
+        let reset = || {
+            send(
+                "reset",
+                "sessions.companion.reset",
+                json!({"sessionKey":"main","cancelAskId":"q"}),
+            )
+        };
+        reader.send(reset()).await?;
+        assert_eq!(next_wire(&mut reader).await?["ok"], false);
+        writer.send(ask()).await?;
+        // Withhold the model response. The same socket must still be live.
+        let (_pending, _) =
+            tokio::time::timeout(Duration::from_secs(4), listener.accept()).await??;
+        let state = || {
+            send(
+                "state",
+                "sessions.companion.state",
+                json!({"sessionKey":"main"}),
+            )
+        };
+        writer.send(state()).await?;
+        assert_eq!(
+            next_wire(&mut writer).await?["payload"]["exchanges"],
+            json!([])
+        );
+        writer.send(reset()).await?;
+        let ack = next_wire(&mut writer).await?;
+        assert_eq!(ack["id"], "reset");
+        assert_eq!(ack["payload"]["ok"], true);
+        let stopped = next_wire(&mut writer).await?;
+        assert_eq!(stopped["id"], "s");
+        assert_eq!(stopped["ok"], false);
+        reader.send(state()).await?;
+        assert_eq!(
+            next_wire(&mut reader).await?["payload"]["exchanges"][0]["answer"],
+            "Reader answer"
+        );
+        drop(reader);
+        drop(writer);
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
     }
 
     #[tokio::test]
@@ -2710,6 +2873,7 @@ mod tests {
         config.server.local_chat = Some(crate::config::LocalChatConfig {
             address: listener.local_addr()?,
             enable_suggestions: false,
+            enable_companion: false,
             model: "test-local".into(),
         });
         let mock = tokio::spawn(async move {
@@ -2833,6 +2997,7 @@ mod tests {
         gateway.server.local_chat = Some(crate::config::LocalChatConfig {
             address: listener.local_addr()?,
             enable_suggestions: true,
+            enable_companion: true,
             model: "sdk-test".into(),
         });
         let mock = tokio::spawn(async move {
@@ -2841,6 +3006,7 @@ mod tests {
                 "SDK loopback response",
                 "SDK integration test",
                 "What's next?",
+                "A separate view",
             ] {
                 inputs.push(
                     crate::gateway::local_chat::tests::fixture(
@@ -2887,6 +3053,11 @@ mod tests {
         assert_eq!(input[0]["messages"][0]["content"], "SDK loopback question");
         assert_eq!(input[1]["messages"][1]["content"], "Name the session");
         assert_eq!(input[2]["messages"][2]["content"], "SDK loopback response");
+        assert_eq!(input[3]["messages"][2]["content"], "Summarize");
+        assert!(input[3]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("SDK loopback response"));
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 //! chat-completions server. Unlike the legacy local receipt path, the final
 //! event always comes from a real response. No ambient credentials, tools,
 //! redirects, proxy discovery, channel delivery or external model selection.
+pub(crate) mod companion;
 use super::*;
 use crate::config::LocalChatConfig;
 use crate::gateway_wire::Wire;
@@ -20,6 +21,7 @@ pub(crate) struct LocalChat {
     rpc: Arc<RpcDispatcher>,
     ledger: Mutex<Ledger>,
     suggestion_slot: tokio::sync::Semaphore,
+    companion_slots: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Default)]
@@ -360,6 +362,7 @@ impl LocalChat {
             rpc,
             ledger: Mutex::new(Ledger::default()),
             suggestion_slot: tokio::sync::Semaphore::new(1),
+            companion_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         }))
     }
 
@@ -1201,6 +1204,7 @@ pub(crate) mod tests {
             address: "127.0.0.1:8888".parse().unwrap(),
             model: "fixture".into(),
             enable_suggestions: false,
+            enable_companion: false,
         }
     }
 

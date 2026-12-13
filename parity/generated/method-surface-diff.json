@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
-  "upstreamRevision": "f608ac04f16201e90e07fbfe5d3c7571d4c1b34a",
-  "rustCount": 207,
+  "upstreamRevision": "80291b90e6842cebf59376e13674c4937bb76e9a",
+  "rustCount": 210,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 207,
-      "intersectionCount": 163,
-      "coveragePercent": 29.11,
+      "rustCount": 210,
+      "intersectionCount": 166,
+      "coveragePercent": 29.64,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -229,9 +229,6 @@
         "sessions.catalog.import",
         "sessions.catalog.startTerminal",
         "sessions.cleanup",
-        "sessions.companion.ask",
-        "sessions.companion.reset",
-        "sessions.companion.state",
         "sessions.diff",
         "sessions.dispatch",
         "sessions.files.assets",
@@ -456,9 +453,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 207,
-      "intersectionCount": 174,
-      "coveragePercent": 29.64,
+      "rustCount": 210,
+      "intersectionCount": 177,
+      "coveragePercent": 30.15,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -692,9 +689,6 @@
         "sessions.catalog.import",
         "sessions.catalog.startTerminal",
         "sessions.cleanup",
-        "sessions.companion.ask",
-        "sessions.companion.reset",
-        "sessions.companion.state",
         "sessions.diff",
         "sessions.dispatch",
         "sessions.files.assets",

@@ -8,16 +8,16 @@ This is an exact method-name comparison, not behavioral parity. For current
 registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
-- Upstream revision: f608ac04f16201e90e07fbfe5d3c7571d4c1b34a
-- Rust method count: 207
+- Upstream revision: 80291b90e6842cebf59376e13674c4937bb76e9a
+- Rust method count: 210
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 207
-- Shared methods: 163
-- Coverage vs upstream: 29.11%
+- Rust method count: 210
+- Shared methods: 166
+- Coverage vs upstream: 29.64%
 
 ### Missing In Rust
 
@@ -241,9 +241,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.catalog.import`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
-- `sessions.companion.ask`
-- `sessions.companion.reset`
-- `sessions.companion.state`
 - `sessions.diff`
 - `sessions.dispatch`
 - `sessions.files.assets`
@@ -469,9 +466,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 207
-- Shared methods: 174
-- Coverage vs upstream: 29.64%
+- Rust method count: 210
+- Shared methods: 177
+- Coverage vs upstream: 30.15%
 
 ### Missing In Rust
 
@@ -707,9 +704,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.catalog.import`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
-- `sessions.companion.ask`
-- `sessions.companion.reset`
-- `sessions.companion.state`
 - `sessions.diff`
 - `sessions.dispatch`
 - `sessions.files.assets`

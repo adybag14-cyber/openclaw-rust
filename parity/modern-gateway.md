@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 174 / 584 | 163 / 557 |
-| main snapshot on 2026-12-13 | [f608ac0](https://github.com/openclaw/openclaw/tree/f608ac04f16201e90e07fbfe5d3c7571d4c1b34a) | 174 / 587 | 163 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 177 / 584 | 166 / 557 |
+| main snapshot on 2026-12-13 | [80291b9](https://github.com/openclaw/openclaw/tree/80291b90e6842cebf59376e13674c4937bb76e9a) | 177 / 587 | 166 / 560 |
 
-These are exact-name intersections with 207 registered local routes, up from
+These are exact-name intersections with 210 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -24,7 +24,7 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   an additional ephemeral Ed25519 proof. Tests call health, list scheduler
   jobs, request chat startup, check discovery, enforce read-only scope and
   exercise session creation with a signed operator.write client. An actual HTTP loopback fixture
-  answers a text turn, a title and a prediction; the client checks scope, incognito handling, the event, retried receipt, history
+  answers a text turn, a title, a prediction and a side question; the client checks scope, incognito handling, the event, retried receipt, history
   and search result. The operator subset accepts protocol 4. The live Rust
   CLI consumes the upstream response envelope, including symbolic errors.
 - A supplied device proof must be v3, match the key hash and connection nonce,
@@ -386,6 +386,7 @@ administrator's existing configuration, not to a chat frame:
 address = "127.0.0.1:8080"
 model = "replace-with-the-loaded-model-id"
 enable_suggestions = false
+enable_companion = false
 ```
 
 Use an authenticated standalone server bound to loopback. The address must
@@ -397,6 +398,19 @@ or model. This path sends the prompt and up to 32 recent local-chat messages
 (48,000 characters) to that local service. Use a service you trust. The
 feature is disabled without the static config and requires a restart to
 change. Test fixtures bind ephemeral ports; they do not load real weights.
+
+For separate text-only side questions, opt into `enable_companion = true`.
+Authenticated v4 operators with read scope can use `sessions.companion.ask`
+and `sessions.companion.state` against an idle, existing local chat. The
+configured model receives the local text context, supplied selection and
+previous side exchanges. These are **not** turns in the main chat.
+Each socket can retain up to four histories of 24 exchanges or 64 KiB each.
+A changed text context or session generation invalidates the history. It is
+not saved or shared between connections. Write scope allows
+`sessions.companion.reset`, including cancellation by matching `cancelAskId`.
+At most two model calls globally (one per socket), 30 seconds each. Closing
+the socket drops the pending request; computation may continue in the model
+server. No image attachment, alternate model, tools or remote account.
 
 Optional composer help requires `enable_suggestions = true` and a v4
 authenticated operator with write scope. The fixed local model can suggest a
@@ -486,7 +500,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 103 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 107 RPC/event
 result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 The library check separately validates six request samples against each

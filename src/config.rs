@@ -32,6 +32,9 @@ pub struct LocalChatConfig {
     /// Explicit permission for bounded, non-persistent composer requests.
     #[serde(default)]
     pub enable_suggestions: bool,
+    /// Allow text-only ephemeral side chats for authenticated v4 operators.
+    #[serde(default)]
+    pub enable_companion: bool,
     pub address: std::net::SocketAddr,
     pub model: String,
 }
