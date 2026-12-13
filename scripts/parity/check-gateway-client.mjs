@@ -19,8 +19,12 @@ for (const [deviceIdentity, scope] of [
 ]) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const turn = Promise.withResolvers();
+  const feed = Promise.withResolvers();
+  const changed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
+      if (event.event === "session.message" && event.payload?.messageId === "sdk-turn:assistant") feed.resolve(event.payload);
+      if (event.event === "sessions.changed" && event.payload?.reason === "new") changed.resolve(event.payload);
       if (event.event === "chat" && event.payload?.runId === "sdk-turn") turn.resolve(event.payload);
     },
     url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
@@ -64,6 +68,12 @@ for (const [deviceIdentity, scope] of [
     assert.match(page.snapshotRevision, /^sha256:/u);
     const chat = await client.request("chat.startup", { sessionKey: "main" });
     assert(Array.isArray(chat.messages));
+    assert(hello.features.events.includes("session.message"));
+    assert(hello.features.methods.includes("sessions.subscribe"));
+    const live = await client.request("sessions.subscribe", {rowMode:"sidebar",limit:2,includeMessageBodies:false});
+    assert.equal(live.subscribed,true);
+    assert(Array.isArray(live.list.sessions));
+    await assert.rejects(client.request("sessions.subscribe", {includeMessageBodies:true}),/specific session/i);
     const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
     assert(hello.features.methods.includes("sessions.groups.list"));
     assert(!hello.features.methods.includes("sessions.groups.defaults"));
@@ -94,12 +104,23 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual((await client.request("sessions.search",{ query:"not here", sessionKeys:[key] })).results,[]);
       await assert.rejects(client.request("sessions.create", {cwd:"."}), /invalid|unsupported|unknown/i);
       assert(hello.features.methods.includes("chat.send"));
+      const createdEvent=await Promise.race([changed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing roster update")),3000).unref())]);
+      assert.equal(createdEvent.sessionKey,key);
+      assert(!("message" in createdEvent));
+      const watch={key,subscriptionId:"SDK"};
+      const opened=await client.request("sessions.messages.subscribe",{...watch,initialHistory:{limit:5}});
+      assert.equal(opened.initialHistory.ok,true);
+      assert.deepEqual(opened.initialHistory.payload.messages,[]);
       await assert.rejects(client.request("sessions.send",{key:"agent:main:session:absent",message:"No"}),/not found/i);
       const params={ sessionKey:key, sessionId:created.sessionId, message:"SDK loopback question", idempotencyKey:"sdk-turn" };
       assert.equal((await client.request("chat.send",params)).status,"started");
       const done=await Promise.race([
         turn.promise, new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing chat event")),5000).unref())
       ]);
+      const pushed=await Promise.race([feed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing subscriber body")),3000).unref())]);
+      assert.equal(pushed.sessionKey,key);
+      assert.equal(pushed.message.content,done.message.content);
+      assert.equal((await client.request("sessions.messages.unsubscribe",watch)).subscribed,false);
       assert.equal(done.state,"final");
       assert.equal(done.message.content,"SDK loopback response");
       assert.equal((await client.request("chat.send",params)).status,"ok");

@@ -12,6 +12,7 @@ tests=(
   "gateway::session_ops::tests::"
   "gateway::session_groups::tests::"
   "gateway::session_list::tests::"
+  "gateway::session_streams::tests::"
   "gateway::session_branches::tests::"
   "gateway::discovery::"
   "gateway::config_lookup::tests::"

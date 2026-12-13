@@ -7,6 +7,7 @@ mod session_branches;
 mod session_groups;
 mod session_list;
 mod session_ops;
+pub(crate) mod session_streams;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -708,6 +709,24 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.groups.delete",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.subscribe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.messages.subscribe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.messages.unsubscribe",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1455,6 +1474,9 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.groups.update",
     "sessions.groups.rename",
     "sessions.groups.delete",
+    "sessions.subscribe",
+    "sessions.messages.subscribe",
+    "sessions.messages.unsubscribe",
     "sessions.list",
     "sessions.preview",
     "sessions.patch",
@@ -1966,6 +1988,9 @@ impl RpcDispatcher {
             "sessions.groups.update" => self.handle_session_groups(req, true).await,
             "sessions.groups.rename" => self.handle_session_groups(req, true).await,
             "sessions.groups.delete" => self.handle_session_groups(req, true).await,
+            "sessions.subscribe" => self.handle_subscription(req, None).await,
+            "sessions.messages.subscribe" => self.handle_subscription(req, None).await,
+            "sessions.messages.unsubscribe" => self.handle_subscription(req, None).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
@@ -27176,6 +27201,7 @@ fn apply_merge_patch(target: Value, patch: Value) -> Value {
 }
 
 struct SessionRegistry {
+    events: session_streams::Publisher,
     entries: Mutex<HashMap<String, SessionEntry>>,
     runtime: Mutex<SessionRuntimeState>,
 }
@@ -27260,6 +27286,7 @@ fn clear_auth_profile_override(entry: &mut SessionEntry) {
 impl SessionRegistry {
     fn new() -> Self {
         Self {
+            events: session_streams::Publisher::new(),
             entries: Mutex::new(HashMap::new()),
             runtime: Mutex::new(SessionRuntimeState {
                 store_path: SESSION_STORE_PATH.to_owned(),
@@ -27301,6 +27328,7 @@ impl SessionRegistry {
         persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups)?;
         runtime_guard.store_path = path;
         runtime_guard.groups = loaded.groups;
+        self.events.changed("store", None);
         *entries_guard = loaded
             .entries
             .into_iter()

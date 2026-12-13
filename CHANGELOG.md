@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Stream v4 roster updates and explicitly subscribed local transcripts with bounded queues and reconnect semantics.
 - Add a persisted sidebar group catalog, session category edits and scoped, revision-aware v4 list pages.
 - Support authenticated v4 sessions.send turns using the same local model and private event stream as chat.send.
 - Add atomic local text session forks, rewinds and branch list/switch with retained-tip limits and active-run checks.

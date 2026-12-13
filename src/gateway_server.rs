@@ -102,6 +102,9 @@ const READ_METHODS: &[&str] = &[
     "sessions.branches.list",
     "sessions.describe",
     "sessions.search",
+    "sessions.subscribe",
+    "sessions.messages.subscribe",
+    "sessions.messages.unsubscribe",
     "sessions.groups.list",
     "sessions.list",
     "sessions.preview",
@@ -1362,6 +1365,10 @@ async fn handle_connection(
         .local_chat
         .as_ref()
         .filter(|_| !matches!(settings.auth, ResolvedGatewayAuth::None));
+    let live_updates = wire == Wire::V4
+        && !matches!(settings.auth, ResolvedGatewayAuth::None)
+        && role == "operator"
+        && check_method(wire, "sessions.subscribe", &role, &scopes).is_none();
     if wire == Wire::V4 {
         let method = match settings.auth {
             ResolvedGatewayAuth::None => "none",
@@ -1378,14 +1385,27 @@ async fn handle_connection(
                 ) || local_chat.is_some())
                     && (!matches!(*name, "sessions.groups.defaults" | "sessions.groups.update")
                         || !matches!(settings.auth, ResolvedGatewayAuth::None))
+                    && (live_updates
+                        || !matches!(
+                            *name,
+                            "sessions.subscribe"
+                                | "sessions.messages.subscribe"
+                                | "sessions.messages.unsubscribe"
+                        ))
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
             })
             .collect();
-        let events: Vec<_> = supported_gateway_events(&state.decision_event)
+        let mut events: Vec<_> = supported_gateway_events(&state.decision_event)
             .into_iter()
             .filter(|event| has_event_scope(event, &role, &scopes))
             .collect();
+        if live_updates {
+            events.extend([
+                "sessions.changed".to_string(),
+                "session.message".to_string(),
+            ]);
+        }
         hello["protocol"] = json!(PROTOCOL);
         hello["server"] = json!({"version":env!("CARGO_PKG_VERSION"), "connId":conn_id});
         hello["auth"] = json!({"method":method,"role":role,"scopes":scopes});
@@ -1415,7 +1435,19 @@ async fn handle_connection(
         scopes.join(",")
     );
 
-    while let Some(inbound) = read.next().await {
+    let mut subscriptions = crate::gateway::session_streams::Streams::default();
+    'connection: loop {
+        let inbound = tokio::select! {
+            next=read.next()=>match next{Some(frame)=>frame,None=>break},
+            updates=subscriptions.next()=>{
+                let Ok(frames)=updates else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                for frame in frames{
+                    if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break 'connection;}
+                }
+                continue;
+            }
+        };
         let inbound = match inbound {
             Ok(message) => message,
             Err(err) => {
@@ -1435,6 +1467,9 @@ async fn handle_connection(
 
                 match frame_kind(&frame) {
                     FrameKind::Req => {
+                        if live_settings.lock().await.auth != settings.auth {
+                            break;
+                        }
                         let Some(req) = parse_rpc_request(&frame) else {
                             continue;
                         };
@@ -1465,7 +1500,20 @@ async fn handle_connection(
                             }
                             continue;
                         }
-                        let outcome = if method.starts_with("sessions.groups.") {
+                        let outcome = if matches!(
+                            method.as_str(),
+                            "sessions.subscribe"
+                                | "sessions.messages.subscribe"
+                                | "sessions.messages.unsubscribe"
+                        ) {
+                            state
+                                .rpc
+                                .handle_subscription(
+                                    &req,
+                                    live_updates.then_some(&mut subscriptions),
+                                )
+                                .await
+                        } else if method.starts_with("sessions.groups.") {
                             let admin = has_scope(&scopes, ADMIN_SCOPE)
                                 && !matches!(settings.auth, ResolvedGatewayAuth::None);
                             state.rpc.handle_session_groups(&req, admin).await
@@ -1488,6 +1536,7 @@ async fn handle_connection(
                         };
                         let response = match outcome {
                             RpcDispatchOutcome::Handled(result) => {
+                                state.rpc.invalidate_subscription_rows(&req, &result);
                                 let result = if wire == Wire::V4 && method == "models.list" {
                                     RpcDispatcher::public_model_catalog(result)
                                 } else {

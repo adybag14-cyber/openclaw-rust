@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 125 / 584 | 114 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 125 / 587 | 114 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 128 / 584 | 117 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 128 / 587 | 117 / 560 |
 
-These are exact-name intersections with 158 registered local routes, up from
+These are exact-name intersections with 161 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -61,6 +61,19 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
 
 ### Local operators and discovery
 
+- An authenticated v4 socket can opt in to `sessions.subscribe` for
+  roster invalidations (optionally with a current list), or to
+  `sessions.messages.subscribe` for one local, main-agent chat. The latter
+  accepts a named subscription, can include initial retained history, and
+  emits `session.message` for committed local model inputs and replies.
+  Messages are not included in roster notices. Subscribe to one specific
+  chat to receive its text; an operator with ordinary session read access
+  may already read the same retained history. Stop that stream with
+  `sessions.messages.unsubscribe`. Session changes are hints to refresh:
+  a reconnect can replay recent history using a cursor and message IDs.
+  Each connection has a 64-subscription limit. Lagging connections and
+  connections to a replaced session store must reconnect. No wildcard
+  message bodies, approvals, live tool output or nonlocal delivery streams.
 - The v4 `sessions.list` response uses public row projections, not
   the private local delivery/override record. It supports paging,
   updated-time ordering, label and group filtering, title/key search,
@@ -220,7 +233,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture

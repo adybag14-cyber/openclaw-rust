@@ -378,6 +378,7 @@ impl LocalChat {
         append(&mut row, &run_id, USER_SOURCE, message);
         let context = local_context(&row);
         install(&runtime, &mut entries, row)?;
+        registry.events.local_message(&entries[&key]);
         let (cancel, stopped) = oneshot::channel();
         while ledger.order.len() >= RUN_WINDOW {
             let Some(i) = ledger
@@ -632,6 +633,10 @@ impl LocalChat {
         let message =
             json!({"role":"assistant","content":text,"id":reply_id,"timestamp":row.updated_at_ms});
         install(&runtime, &mut entries, row)?;
+        self.rpc
+            .sessions
+            .events
+            .local_message(&entries[&job.session_key]);
         Ok(message)
     }
 }

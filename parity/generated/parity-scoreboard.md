@@ -13,11 +13,11 @@ Audit rows below refer to the historical feature checklist, not current upstream
 | Audit Partial | 0 |
 | Audit Deferred | 0 |
 | Audit Not Started | 0 |
-| Rust RPC Methods | 158 |
-| Base Coverage (%) | 20.36 |
-| Base Missing In Rust | 446 |
-| Handlers Coverage (%) | 21.29 |
-| Handlers Missing In Rust | 462 |
+| Rust RPC Methods | 161 |
+| Base Coverage (%) | 20.89 |
+| Base Missing In Rust | 443 |
+| Handlers Coverage (%) | 21.81 |
+| Handlers Missing In Rust | 459 |
 
 ## Delta vs Baseline
 
@@ -27,11 +27,11 @@ Audit rows below refer to the historical feature checklist, not current upstream
 | Partial | -9 |
 | Deferred | -3 |
 | Not Started | 0 |
-| Rust RPC Methods | +57 |
-| Base Coverage (%) | -79.64 |
-| Base Missing In Rust | +446 |
-| Handlers Coverage (%) | -78.71 |
-| Handlers Missing In Rust | +462 |
+| Rust RPC Methods | +60 |
+| Base Coverage (%) | -79.11 |
+| Base Missing In Rust | +443 |
+| Handlers Coverage (%) | -78.19 |
+| Handlers Missing In Rust | +459 |
 
 ## Subsystem Status Deltas
 
