@@ -4,6 +4,8 @@ mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
 mod session_branches;
+mod session_groups;
+mod session_list;
 mod session_ops;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -664,6 +666,48 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.fork",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.create",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.put",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.defaults",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.groups.update",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.groups.rename",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.delete",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1404,6 +1448,13 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.branches.switch",
     "sessions.rewind",
     "sessions.fork",
+    "sessions.groups.list",
+    "sessions.groups.create",
+    "sessions.groups.put",
+    "sessions.groups.defaults",
+    "sessions.groups.update",
+    "sessions.groups.rename",
+    "sessions.groups.delete",
     "sessions.list",
     "sessions.preview",
     "sessions.patch",
@@ -1908,6 +1959,13 @@ impl RpcDispatcher {
             "sessions.branches.switch" => self.handle_session_branch(req).await,
             "sessions.rewind" => self.handle_session_branch(req).await,
             "sessions.fork" => self.handle_session_branch(req).await,
+            "sessions.groups.list" => self.handle_session_groups(req, true).await,
+            "sessions.groups.create" => self.handle_session_groups(req, true).await,
+            "sessions.groups.put" => self.handle_session_groups(req, true).await,
+            "sessions.groups.defaults" => self.handle_session_groups(req, true).await,
+            "sessions.groups.update" => self.handle_session_groups(req, true).await,
+            "sessions.groups.rename" => self.handle_session_groups(req, true).await,
+            "sessions.groups.delete" => self.handle_session_groups(req, true).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
@@ -9334,6 +9392,12 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
+        if ["source", "group", "rowMode", "ifRowsRevision", "offset"]
+            .iter()
+            .any(|key| req.params.get(*key).is_some())
+        {
+            return self.list_v4(req).await;
+        }
         let params = match decode_params::<SessionsListParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9427,6 +9491,9 @@ impl RpcDispatcher {
                 .log_line(format!("session.runtime sync failed: {err}"))
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
+        }
+        if req.params.get("category").is_some() {
+            return self.edit_session_category(req).await;
         }
         let params = match decode_params::<SessionsPatchParams>(&req.params) {
             Ok(v) => v,
@@ -26779,6 +26846,7 @@ fn load_session_store_disk_state(
 fn persist_session_store_disk_state(
     path: &str,
     entries: &[SessionEntry],
+    groups: &session_groups::Catalog,
 ) -> Result<(), SessionRegistryError> {
     if session_store_path_is_memory(path) {
         return Ok(());
@@ -26792,6 +26860,7 @@ fn persist_session_store_disk_state(
     let snapshot = SessionStoreDiskState {
         version: 1,
         entries: values,
+        groups: groups.clone(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         SessionRegistryError::Invalid(format!("failed serializing session store: {err}"))
@@ -27119,12 +27188,15 @@ enum SessionRegistryError {
 #[derive(Debug, Clone)]
 struct SessionRuntimeState {
     store_path: String,
+    groups: session_groups::Catalog,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct SessionStoreDiskState {
     version: u32,
+    #[serde(skip_serializing_if = "session_groups::Catalog::is_empty")]
+    groups: session_groups::Catalog,
     entries: Vec<SessionEntry>,
 }
 
@@ -27132,6 +27204,7 @@ impl Default for SessionStoreDiskState {
     fn default() -> Self {
         Self {
             version: 1,
+            groups: session_groups::Catalog::default(),
             entries: Vec::new(),
         }
     }
@@ -27190,6 +27263,7 @@ impl SessionRegistry {
             entries: Mutex::new(HashMap::new()),
             runtime: Mutex::new(SessionRuntimeState {
                 store_path: SESSION_STORE_PATH.to_owned(),
+                groups: session_groups::Catalog::default(),
             }),
         }
     }
@@ -27202,19 +27276,36 @@ impl SessionRegistry {
             return Ok(());
         };
         let mut runtime_guard = self.runtime.lock().await;
-        if runtime_guard.store_path.eq_ignore_ascii_case(&path) {
+        if runtime_guard.store_path == path
+            || (cfg!(windows) && runtime_guard.store_path.eq_ignore_ascii_case(&path))
+        {
             return Ok(());
         }
         let loaded = load_session_store_disk_state(&path)?;
+        if loaded.version != 1
+            || loaded
+                .entries
+                .iter()
+                .map(|row| &row.key)
+                .collect::<HashSet<_>>()
+                .len()
+                != loaded.entries.len()
+        {
+            return Err(SessionRegistryError::Invalid(
+                "unsupported session store version or duplicate keys".to_owned(),
+            ));
+        }
+        loaded.groups.validate(&loaded.entries)?;
         let mut entries_guard = self.entries.lock().await;
-        runtime_guard.store_path = path.clone();
+        // Publish path, catalog and rows together only after successful I/O.
+        persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups)?;
+        runtime_guard.store_path = path;
+        runtime_guard.groups = loaded.groups;
         *entries_guard = loaded
             .entries
             .into_iter()
-            .map(|entry| (entry.key.clone(), entry))
-            .collect::<HashMap<_, _>>();
-        let snapshot = entries_guard.values().cloned().collect::<Vec<_>>();
-        persist_session_store_disk_state(&runtime_guard.store_path, &snapshot)?;
+            .map(|row| (row.key.clone(), row))
+            .collect();
         Ok(())
     }
 
@@ -27228,7 +27319,7 @@ impl SessionRegistry {
         }
         let entries = self.entries.lock().await;
         let rows = entries.values().cloned().collect::<Vec<_>>();
-        let _ = persist_session_store_disk_state(&runtime.store_path, &rows);
+        let _ = persist_session_store_disk_state(&runtime.store_path, &rows, &runtime.groups);
     }
 
     async fn record_decision(&self, request: &ActionRequest, decision: &Decision) {
@@ -28062,6 +28153,8 @@ struct SessionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     presentation_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     create_receipt: Option<session_ops::CreateReceipt>,
     label: Option<String>,
     spawned_by: Option<String>,
@@ -28109,6 +28202,7 @@ impl SessionEntry {
             last_account_id: None,
             last_thread_id: None,
             presentation_name: None,
+            category: None,
             create_receipt: None,
             label: None,
             spawned_by: None,

@@ -377,7 +377,7 @@ impl LocalChat {
         let session_id = row.session_id.clone();
         append(&mut row, &run_id, USER_SOURCE, message);
         let context = local_context(&row);
-        install(&runtime.store_path, &mut entries, row)?;
+        install(&runtime, &mut entries, row)?;
         let (cancel, stopped) = oneshot::channel();
         while ledger.order.len() >= RUN_WINDOW {
             let Some(i) = ledger
@@ -631,7 +631,7 @@ impl LocalChat {
         append(&mut row, &reply_id, ASSISTANT_SOURCE, text.clone());
         let message =
             json!({"role":"assistant","content":text,"id":reply_id,"timestamp":row.updated_at_ms});
-        install(&runtime.store_path, &mut entries, row)?;
+        install(&runtime, &mut entries, row)?;
         Ok(message)
     }
 }
@@ -656,10 +656,11 @@ fn append(row: &mut SessionEntry, id: &str, source: &str, text: String) {
 }
 
 pub(super) fn install(
-    path: &str,
+    runtime: &SessionRuntimeState,
     entries: &mut HashMap<String, SessionEntry>,
     row: SessionEntry,
 ) -> Result<(), &'static str> {
+    let path = &runtime.store_path;
     if !session_store_path_is_memory(path) {
         let rows = entries
             .values()
@@ -667,7 +668,7 @@ pub(super) fn install(
             .chain(std::iter::once(&row))
             .cloned()
             .collect::<Vec<_>>();
-        persist_session_store_disk_state(path, &rows)
+        persist_session_store_disk_state(path, &rows, &runtime.groups)
             .map_err(|_| "cannot save local transcript")?;
     }
     entries.insert(row.key.clone(), row);

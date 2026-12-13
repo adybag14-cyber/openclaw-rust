@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Add a persisted sidebar group catalog, session category edits and scoped, revision-aware v4 list pages.
 - Support authenticated v4 sessions.send turns using the same local model and private event stream as chat.send.
 - Add atomic local text session forks, rewinds and branch list/switch with retained-tip limits and active-run checks.
 - Connect opt-in authenticated v4 chat to a loopback text model; record real replies, reject conflicting retries, guard stale history and support session/run cancellation. No external actions or credentials in this path.

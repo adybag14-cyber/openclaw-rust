@@ -266,8 +266,7 @@ impl RpcDispatcher {
             if matches!(op, Operation::Fork(_)) && entries.contains_key(&entry.key) {
                 return Err(RpcDispatchOutcome::internal_error("session key collision"));
             }
-            install(&runtime.store_path, &mut entries, entry)
-                .map_err(RpcDispatchOutcome::internal_error)?;
+            install(&runtime, &mut entries, entry).map_err(RpcDispatchOutcome::internal_error)?;
         }
         Ok(answer)
     }

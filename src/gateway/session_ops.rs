@@ -17,6 +17,7 @@ struct Create {
     key: Option<String>,
     agent_id: Option<String>,
     idempotency_key: Option<String>,
+    category: Option<String>,
     label: Option<String>,
     display_name: Option<String>,
     thinking_level: Option<String>,
@@ -60,7 +61,7 @@ fn validate_key(key: &str, agent: Option<&str>) -> Result<String, RpcDispatchOut
     Ok(key)
 }
 
-fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
+pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
     let kind = match entry.kind {
         _ if entry.key == "global" => "global",
         SessionKind::Direct | SessionKind::Main => "direct",
@@ -84,6 +85,7 @@ fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
     // Explicit allowlist: no delivery endpoints, policy or auth profile state.
     for (name, value) in [
         ("agentId", &entry.agent_id),
+        ("category", &entry.category),
         ("label", &entry.label),
         ("displayName", &view.display_name),
         ("model", &entry.model_override),
@@ -118,7 +120,9 @@ fn created(row: &SessionEntry) -> RpcDispatchOutcome {
     }))
 }
 
-fn parse<T: serde::de::DeserializeOwned>(req: &RpcRequestFrame) -> Result<T, RpcDispatchOutcome> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(
+    req: &RpcRequestFrame,
+) -> Result<T, RpcDispatchOutcome> {
     if !req.params.is_object()
         || req
             .params
@@ -201,6 +205,10 @@ impl RpcDispatcher {
             }
         };
         let mut entry = SessionEntry::new(&key);
+        entry.category = match p.category.as_deref().map(session_groups::name).transpose() {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
         entry.label = p.label.map(|v| v.trim().to_owned());
         entry.presentation_name = p.display_name.map(|v| v.trim().to_owned());
         if let Some(value) = p.thinking_level {
@@ -280,7 +288,7 @@ fn messages(entry: &SessionEntry) -> Vec<Value> {
 
 impl SessionRegistry {
     async fn create_local(&self, entry: SessionEntry) -> RpcDispatchOutcome {
-        let runtime = self.runtime.lock().await;
+        let mut runtime = self.runtime.lock().await;
         let mut entries = self.entries.lock().await;
         if let Some(receipt) = &entry.create_receipt {
             if let Some(prior) = entries.values().find(|e| {
@@ -316,16 +324,23 @@ impl SessionRegistry {
                 return RpcDispatchOutcome::bad_request("session label already exists");
             }
         }
+        let mut groups = runtime.groups.clone();
+        if let Some(name) = &entry.category {
+            if let Err(error) = groups.register(name.clone()) {
+                return error;
+            }
+        }
         if !session_store_path_is_memory(&runtime.store_path) {
             let rows = entries
                 .values()
                 .chain(std::iter::once(&entry))
                 .cloned()
                 .collect::<Vec<_>>();
-            if persist_session_store_disk_state(&runtime.store_path, &rows).is_err() {
+            if persist_session_store_disk_state(&runtime.store_path, &rows, &groups).is_err() {
                 return RpcDispatchOutcome::internal_error("could not persist new session");
             }
         }
+        runtime.groups = groups;
         let result = created(&entry);
         entries.insert(entry.key.clone(), entry);
         result

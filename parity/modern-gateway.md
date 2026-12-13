@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 118 / 584 | 107 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 118 / 587 | 107 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 125 / 584 | 114 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 125 / 587 | 114 / 560 |
 
-These are exact-name intersections with 151 registered local routes, up from
+These are exact-name intersections with 158 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -61,6 +61,22 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
 
 ### Local operators and discovery
 
+- The v4 `sessions.list` response uses public row projections, not
+  the private local delivery/override record. It supports paging,
+  updated-time ordering, label and group filtering, title/key search,
+  optional previews and conditional sidebar refresh via `ifRowsRevision`.
+  A changed page is resent in full. There are no computed owner facets,
+  activity pulses or shared row dictionaries. Unsupported filters fail
+  instead of leaking unrelated rows. A blank group selects ungrouped rows.
+- `sessions.groups.list`, `.create`, `.put`, `.rename` and `.delete`
+  act on the same catalog and labels as `sessions.create` and category-only
+  `sessions.patch`. Deleting a group unsets matching categories and does
+  **not** delete the sessions. Reordering cannot discard a group with
+  members. The Rust implementation keeps `.defaults` and `.update`
+  preset metadata behind authenticated admin scope. Ordinary writers
+  cannot rename or remove a group with a private preset. A stored working
+  directory or worktree preference is metadata only; the local operator
+  never opens a directory, creates a worktree or runs commands for it.
 - `sessions.create` supports an ordinary local chat, generated or explicit
   `agent:<id>:webchat:dm:<id>`, `agent:<id>:session:<id>` or main key. It
   supports a label, display name, model and thinking level. Creation never
@@ -204,7 +220,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -216,7 +232,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 28 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 37 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

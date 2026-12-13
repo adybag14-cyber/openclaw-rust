@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 151
+- Rust method count: 158
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 151
-- Shared methods: 107
-- Coverage vs upstream: 19.11%
+- Rust method count: 158
+- Shared methods: 114
+- Coverage vs upstream: 20.36%
 
 ### Missing In Rust
 
@@ -291,13 +291,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.status`
 - `sessions.goal.clear`
 - `sessions.goal.update`
-- `sessions.groups.create`
-- `sessions.groups.defaults`
-- `sessions.groups.delete`
-- `sessions.groups.list`
-- `sessions.groups.put`
-- `sessions.groups.rename`
-- `sessions.groups.update`
 - `sessions.messages.subscribe`
 - `sessions.messages.unsubscribe`
 - `sessions.move`
@@ -525,9 +518,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 151
-- Shared methods: 118
-- Coverage vs upstream: 20.1%
+- Rust method count: 158
+- Shared methods: 125
+- Coverage vs upstream: 21.29%
 
 ### Missing In Rust
 
@@ -813,13 +806,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.status`
 - `sessions.goal.clear`
 - `sessions.goal.update`
-- `sessions.groups.create`
-- `sessions.groups.defaults`
-- `sessions.groups.delete`
-- `sessions.groups.list`
-- `sessions.groups.put`
-- `sessions.groups.rename`
-- `sessions.groups.update`
 - `sessions.messages.subscribe`
 - `sessions.messages.unsubscribe`
 - `sessions.move`

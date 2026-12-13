@@ -93,7 +93,12 @@ model = "loopback-fixture"
                 if time.monotonic() - started > 10:
                     raise
                 time.sleep(0.05)
-        key = call("sessions.create", {"displayName": "E2E local"})["key"]
+        key = call("sessions.create", {"displayName": "E2E local", "category": "Check"})["key"]
+        assert call("sessions.groups.list", {})["groups"][0]["name"] == "Check"
+        assert call("sessions.groups.rename", {"name": "Check", "to": "Live"})["updatedSessions"] == 1
+        page = call("sessions.list", {"rowMode": "sidebar", "group": "Live"})
+        assert page["sessions"][0]["key"] == key
+        assert call("sessions.groups.defaults", {})["defaults"] == []
         params = {"sessionKey": key, "idempotencyKey": "id1", "message": "first"}
         one = call("chat.send", params)
         assert one["receipt"]["status"] == "started"

@@ -102,6 +102,7 @@ const READ_METHODS: &[&str] = &[
     "sessions.branches.list",
     "sessions.describe",
     "sessions.search",
+    "sessions.groups.list",
     "sessions.list",
     "sessions.preview",
     "cron.get",
@@ -1375,6 +1376,8 @@ async fn handle_connection(
                     *name,
                     "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
                 ) || local_chat.is_some())
+                    && (!matches!(*name, "sessions.groups.defaults" | "sessions.groups.update")
+                        || !matches!(settings.auth, ResolvedGatewayAuth::None))
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
             })
@@ -1462,7 +1465,13 @@ async fn handle_connection(
                             }
                             continue;
                         }
-                        let outcome = if let Some(chat) = state.local_chat.as_ref().filter(|_| {
+                        let outcome = if method.starts_with("sessions.groups.") {
+                            let admin = has_scope(&scopes, ADMIN_SCOPE)
+                                && !matches!(settings.auth, ResolvedGatewayAuth::None);
+                            state.rpc.handle_session_groups(&req, admin).await
+                        } else if wire == Wire::V4 && method == "sessions.list" {
+                            state.rpc.list_v4(&req).await
+                        } else if let Some(chat) = state.local_chat.as_ref().filter(|_| {
                             matches!(
                                 method.as_str(),
                                 "sessions.branches.switch"
@@ -1786,9 +1795,18 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
             if !operator_scope_satisfied(scopes, required) {
                 return Some(format!("missing scope: {required}"));
             }
-            // The v4 handler explicitly restricts this to the local chat
-            // endpoint. Do not relax the legacy channel-routing method.
-            if method == "sessions.send" && required == WRITE_SCOPE && role == "operator" {
+            // v4 has dedicated local chat and group handlers. Presets
+            // require an authenticated administrator even for reads.
+            if matches!(
+                method,
+                "sessions.send"
+                    | "sessions.groups.create"
+                    | "sessions.groups.rename"
+                    | "sessions.groups.delete"
+                    | "sessions.groups.put"
+            ) && required == WRITE_SCOPE
+                && role == "operator"
+            {
                 return None;
             }
         }

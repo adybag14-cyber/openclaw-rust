@@ -64,13 +64,29 @@ for (const [deviceIdentity, scope] of [
     assert.match(page.snapshotRevision, /^sha256:/u);
     const chat = await client.request("chat.startup", { sessionKey: "main" });
     assert(Array.isArray(chat.messages));
-    const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry" };
+    const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
+    assert(hello.features.methods.includes("sessions.groups.list"));
+    assert(!hello.features.methods.includes("sessions.groups.defaults"));
+    assert(!hello.features.methods.includes("sessions.groups.update"));
+    await assert.rejects(client.request("sessions.groups.defaults",{}), /scope/i);
+    assert.deepEqual((await client.request("sessions.groups.list",{})).groups,[]);
     if (scope === "operator.read") {
       await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
       await assert.rejects(client.request("sessions.create", draft), /scope/i);
+      await assert.rejects(client.request("sessions.groups.create",{name:"Denied"}), /scope/i);
     } else {
       const created = await client.request("sessions.create", draft);
       assert.equal(created.runStarted,false);
+      assert.equal(created.entry.category,"SDK");
+      const group=await client.request("sessions.groups.rename",{name:"SDK",to:"SDK2"});
+      assert.equal(group.updatedSessions,1);
+      const filter={rowMode:"sidebar",group:"SDK2",limit:1,includeLastMessage:true};
+      const result=await client.request("sessions.list",filter);
+      assert.equal(result.sessions[0].key,created.key);
+      assert.equal(result.sessions[0].category,"SDK2");
+      const cache=await client.request("sessions.list",{...filter,ifRowsRevision:result.rowsRevision});
+      assert.equal(cache.rowsUnchanged,true);
+      assert.equal((await client.request("sessions.groups.delete",{name:"SDK2"})).updatedSessions,1);
       const key = created.key;
       assert.equal((await client.request("sessions.create", draft)).key,key);
       assert.equal((await client.request("sessions.describe",{ key })).session.displayName,draft.displayName);
