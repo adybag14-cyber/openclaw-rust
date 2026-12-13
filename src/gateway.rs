@@ -1,4 +1,5 @@
 mod chat_reads;
+mod config_commit;
 mod config_lookup;
 mod cron_runs;
 mod cron_v4;
@@ -8,9 +9,12 @@ mod memory_provider;
 mod openai_audio;
 mod openai_direct;
 mod openai_meter;
+mod projects;
 mod runtime_reports;
+mod session_batch;
 mod session_branches;
 pub(crate) mod session_feedback;
+mod session_files;
 mod session_groups;
 mod session_list;
 mod session_ops;
@@ -614,6 +618,30 @@ impl MethodRegistry {
                     min_role: "owner",
                 },
                 MethodSpec {
+                    name: "projects.list",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.register",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.rename",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.remove",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "config.get",
                     family: MethodFamily::Config,
                     requires_auth: true,
@@ -662,6 +690,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.patchmany",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "sessions.patch",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
@@ -669,6 +703,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.resolve",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.get",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.stat",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.set",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1553,6 +1611,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "chat.send",
     "chat.abort",
     "chat.inject",
+    "projects.list",
+    "projects.register",
+    "projects.rename",
+    "projects.remove",
     "config.get",
     "config.set",
     "config.patch",
@@ -1560,6 +1622,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "config.schema.lookup",
     "config.schema",
     "logs.tail",
+    "sessions.files.list",
+    "sessions.files.get",
+    "sessions.files.stat",
+    "sessions.files.set",
     "sessions.get",
     "sessions.describe",
     "sessions.create",
@@ -1587,6 +1653,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.messages.unsubscribe",
     "sessions.list",
     "sessions.preview",
+    "sessions.patchMany",
     "sessions.patch",
     "sessions.resolve",
     "sessions.reset",
@@ -1860,11 +1927,6 @@ impl RpcDispatcher {
         self.nodes.apply_runtime_config(runtime).await
     }
 
-    async fn sync_config_runtime_from_config(&self) -> Result<(), String> {
-        let runtime = self.config.config_runtime_config().await;
-        self.config.apply_runtime_config(runtime).await
-    }
-
     async fn sync_memory_runtime_from_config(&self) -> Result<(), String> {
         let runtime = self.config.memory_runtime_config().await;
         self.memory.apply_runtime_config(runtime).await
@@ -1879,9 +1941,6 @@ impl RpcDispatcher {
     where
         F: FnMut(&mut Value) -> Result<(), String>,
     {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            return Err(format!("config runtime unavailable: {err}"));
-        }
         for _ in 0..3 {
             let snapshot = self.config.get_snapshot().await;
             let mut config = snapshot.config.clone();
@@ -2085,13 +2144,21 @@ impl RpcDispatcher {
             "chat.send" => self.handle_chat_send(req).await,
             "chat.abort" => self.handle_chat_abort(req).await,
             "chat.inject" => self.handle_chat_inject(req).await,
-            "config.get" => self.handle_config_get(req).await,
+            "projects.list" => self.local_projects(req).await,
+            "projects.register" => self.local_projects(req).await,
+            "projects.rename" => self.local_projects(req).await,
+            "projects.remove" => self.local_projects(req).await,
+            "config.get" => self.config_view(req, true).await,
             "config.set" => self.handle_config_set(req).await,
             "config.patch" => self.handle_config_patch(req).await,
             "config.apply" => self.handle_config_apply(req).await,
             "config.schema.lookup" => self.handle_config_schema_lookup(req).await,
             "config.schema" => self.handle_config_schema(req).await,
             "logs.tail" => self.handle_logs_tail(req).await,
+            "sessions.files.list" => self.session_files(req).await,
+            "sessions.files.get" => self.session_files(req).await,
+            "sessions.files.stat" => self.session_files(req).await,
+            "sessions.files.set" => self.session_files(req).await,
             "sessions.get" => self.handle_sessions_get(req).await,
             "sessions.describe" => self.handle_sessions_describe(req).await,
             "sessions.create" => self.handle_sessions_create(req).await,
@@ -2119,6 +2186,7 @@ impl RpcDispatcher {
             "sessions.messages.unsubscribe" => self.handle_subscription(req, None).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
+            "sessions.patchmany" => self.patch_many(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
             "sessions.resolve" => self.handle_sessions_resolve(req).await,
             "sessions.reset" => self.handle_sessions_reset(req).await,
@@ -9278,42 +9346,11 @@ impl RpcDispatcher {
         }))
     }
 
-    async fn handle_config_get(&self, _req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
-        let snapshot = self.config.get_snapshot().await;
-        RpcDispatchOutcome::Handled(json!({
-            "exists": true,
-            "valid": true,
-            "path": snapshot.path,
-            "raw": snapshot.raw,
-            "config": snapshot.config,
-            "hash": snapshot.hash,
-            "updatedAtMs": snapshot.updated_at_ms
-        }))
-    }
-
     async fn handle_config_schema(&self, _req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         RpcDispatchOutcome::Handled(self.config.schema())
     }
 
     async fn handle_config_set(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9327,12 +9364,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9348,12 +9379,6 @@ impl RpcDispatcher {
     }
 
     async fn handle_config_patch(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9367,12 +9392,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9390,12 +9409,6 @@ impl RpcDispatcher {
     }
 
     async fn handle_config_apply(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9409,12 +9422,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9450,12 +9457,6 @@ impl RpcDispatcher {
             }
         };
 
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            warning_count = warning_count.saturating_add(1);
-            self.system
-                .log_line(format!("secrets.reload warning config: {err}"))
-                .await;
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             warning_count = warning_count.saturating_add(1);
             self.system
@@ -9661,8 +9662,8 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        if req.params.get("category").is_some() {
-            return self.edit_session_category(req).await;
+        if session_batch::sidebar_edit(&req.params) {
+            return self.patch_one(req).await;
         }
         let params = match decode_params::<SessionsPatchParams>(&req.params) {
             Ok(v) => v,
@@ -12373,6 +12374,7 @@ struct AgentIdentityState {
 
 #[derive(Debug, Clone)]
 struct AgentFileState {
+    last_writer: Option<String>,
     content: String,
     updated_at_ms: u64,
 }
@@ -12471,7 +12473,9 @@ impl AgentRegistry {
         let mut guard = self.state.lock().await;
         for (agent_id, entry) in &guard.entries {
             if let Some(next_entry) = next.entries.get_mut(agent_id) {
-                if agent_workspace_is_memory(&next_entry.workspace) {
+                if agent_workspace_is_memory(&next_entry.workspace)
+                    && entry.workspace == next_entry.workspace
+                {
                     next_entry.files = entry.files.clone();
                 }
             }
@@ -12781,6 +12785,7 @@ impl AgentRegistry {
         entry.files.insert(
             name.clone(),
             AgentFileState {
+                last_writer: None,
                 content,
                 updated_at_ms: now,
             },
@@ -13136,11 +13141,20 @@ fn agent_state_from_config(config: &Value) -> AgentState {
             })
         })
         .unwrap_or_else(|| DEFAULT_AGENT_ID.to_owned());
-    if !entries.contains_key(&default_id) {
-        entries.insert(default_id.clone(), default_agent_entry(&default_id));
-    }
-    if !entries.contains_key(&main_key) {
-        entries.insert(main_key.clone(), default_agent_entry(&main_key));
+    // An implicit main agent inherits the configured defaults too.
+    // Otherwise changing the workspace without an agents.list could
+    // incorrectly retain the previous in-memory workspace's documents.
+    for id in [&default_id, &main_key] {
+        entries.entry(id.clone()).or_insert_with(|| {
+            let mut entry = default_agent_entry(id);
+            if entry.id == DEFAULT_AGENT_ID {
+                if let Some(workspace) = &default_workspace {
+                    entry.workspace.clone_from(workspace);
+                }
+                entry.model.clone_from(&default_model);
+            }
+            entry
+        });
     }
 
     AgentState {
@@ -13759,11 +13773,6 @@ struct DevicePairRuntimeConfig {
 
 #[derive(Debug, Clone, Default)]
 struct NodePairRuntimeConfig {
-    store_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct ConfigRuntimeConfig {
     store_path: Option<String>,
 }
 
@@ -24750,8 +24759,7 @@ fn sort_and_dedup_strings(values: &mut Vec<String>) {
 }
 
 struct ConfigRegistry {
-    state: Mutex<ConfigState>,
-    runtime: Mutex<ConfigRuntimeState>,
+    state: Arc<Mutex<ConfigState>>,
 }
 
 #[derive(Debug, Clone)]
@@ -24765,7 +24773,6 @@ struct ConfigState {
 #[derive(Debug, Clone)]
 struct ConfigSnapshot {
     path: String,
-    raw: String,
     config: Value,
     hash: String,
     updated_at_ms: u64,
@@ -24778,62 +24785,18 @@ struct ConfigUpdateResult {
     hash: String,
 }
 
-#[derive(Debug, Clone)]
-struct ConfigRuntimeState {
-    store_path: String,
-}
-
 impl ConfigRegistry {
     fn new() -> Self {
         let config = default_gateway_config_document();
         let hash = hash_json_value(&config);
         Self {
-            state: Mutex::new(ConfigState {
+            state: Arc::new(Mutex::new(ConfigState {
                 path: CONFIG_STORE_PATH.to_owned(),
                 config,
                 hash,
                 updated_at_ms: now_ms(),
-            }),
-            runtime: Mutex::new(ConfigRuntimeState {
-                store_path: CONFIG_STORE_PATH.to_owned(),
-            }),
+            })),
         }
-    }
-
-    async fn apply_runtime_config(&self, runtime: ConfigRuntimeConfig) -> Result<(), String> {
-        let target_store_path = runtime
-            .store_path
-            .and_then(|value| normalize_optional_text(Some(value), 2048))
-            .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-
-        let current_store_path = { self.runtime.lock().await.store_path.clone() };
-        if current_store_path == target_store_path {
-            return Ok(());
-        }
-
-        let loaded = load_config_store_disk_state(&target_store_path)?;
-        let state = ConfigState {
-            path: target_store_path.clone(),
-            hash: loaded.hash.clone(),
-            updated_at_ms: loaded.updated_at_ms,
-            config: loaded.config,
-        };
-
-        {
-            let mut guard = self.state.lock().await;
-            *guard = state.clone();
-        }
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = target_store_path.clone();
-        }
-        persist_config_store_disk_state(&target_store_path, &state)?;
-        Ok(())
-    }
-
-    async fn persist_state_snapshot(&self, state: ConfigState) -> Result<(), String> {
-        let store_path = { self.runtime.lock().await.store_path.clone() };
-        persist_config_store_disk_state(&store_path, &state)
     }
 
     fn schema(&self) -> Value {
@@ -24844,135 +24807,10 @@ impl ConfigRegistry {
         let guard = self.state.lock().await;
         ConfigSnapshot {
             path: guard.path.clone(),
-            raw: serde_json::to_string_pretty(&guard.config).unwrap_or_else(|_| "{}".to_owned()),
             config: guard.config.clone(),
             hash: guard.hash.clone(),
             updated_at_ms: guard.updated_at_ms,
         }
-    }
-
-    async fn set(
-        &self,
-        raw: String,
-        base_hash: Option<String>,
-    ) -> Result<ConfigUpdateResult, String> {
-        let parsed = parse_config_raw(raw, "config.set")?;
-        let (result, snapshot, store_path) = {
-            let mut guard = self.state.lock().await;
-            require_base_hash(base_hash, &guard)?;
-            guard.config = parsed;
-            guard.hash = hash_json_value(&guard.config);
-            guard.updated_at_ms = now_ms();
-            let store_path = config_runtime_config_from_config(&guard.config)
-                .store_path
-                .and_then(|value| normalize_optional_text(Some(value), 2048))
-                .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-            guard.path = store_path.clone();
-            (
-                ConfigUpdateResult {
-                    path: guard.path.clone(),
-                    config: guard.config.clone(),
-                    hash: guard.hash.clone(),
-                },
-                guard.clone(),
-                store_path,
-            )
-        };
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = store_path;
-        }
-        let _ = self.persist_state_snapshot(snapshot).await;
-        Ok(result)
-    }
-
-    async fn patch(
-        &self,
-        raw: String,
-        base_hash: Option<String>,
-    ) -> Result<ConfigUpdateResult, String> {
-        let patch = parse_config_patch_raw(raw)?;
-        let (result, snapshot, store_path) = {
-            let mut guard = self.state.lock().await;
-            require_base_hash(base_hash, &guard)?;
-            let candidate = apply_merge_patch(guard.config.clone(), patch.clone());
-            let store_path = config_runtime_config_from_config(&candidate)
-                .store_path
-                .and_then(|value| normalize_optional_text(Some(value), 2048))
-                .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-            let next_config = if !guard.path.eq_ignore_ascii_case(&store_path) {
-                match load_config_store_disk_state(&store_path) {
-                    Ok(loaded) => apply_merge_patch(loaded.config, patch),
-                    Err(_) => candidate,
-                }
-            } else {
-                candidate
-            };
-            guard.config = next_config;
-            guard.hash = hash_json_value(&guard.config);
-            guard.updated_at_ms = now_ms();
-            guard.path = store_path.clone();
-            (
-                ConfigUpdateResult {
-                    path: guard.path.clone(),
-                    config: guard.config.clone(),
-                    hash: guard.hash.clone(),
-                },
-                guard.clone(),
-                store_path,
-            )
-        };
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = store_path;
-        }
-        let _ = self.persist_state_snapshot(snapshot).await;
-        Ok(result)
-    }
-
-    async fn reload_from_store(&self) -> Result<ConfigUpdateResult, String> {
-        let current_store_path = { self.runtime.lock().await.store_path.clone() };
-        if config_store_path_is_memory(&current_store_path) {
-            let guard = self.state.lock().await;
-            return Ok(ConfigUpdateResult {
-                path: guard.path.clone(),
-                config: guard.config.clone(),
-                hash: guard.hash.clone(),
-            });
-        }
-
-        let loaded = load_config_store_disk_state(&current_store_path)?;
-        let mut next_state = loaded;
-        let next_store_path = config_runtime_config_from_config(&next_state.config)
-            .store_path
-            .and_then(|value| normalize_optional_text(Some(value), 2048))
-            .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-        next_state.path = next_store_path.clone();
-        if !next_store_path.eq_ignore_ascii_case(&current_store_path)
-            && !config_store_path_is_memory(&next_store_path)
-        {
-            if let Ok(reloaded) = load_config_store_disk_state(&next_store_path) {
-                next_state = reloaded;
-            }
-            next_state.path = next_store_path.clone();
-        }
-
-        let result = ConfigUpdateResult {
-            path: next_state.path.clone(),
-            config: next_state.config.clone(),
-            hash: next_state.hash.clone(),
-        };
-
-        {
-            let mut guard = self.state.lock().await;
-            *guard = next_state.clone();
-        }
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = next_store_path;
-        }
-
-        Ok(result)
     }
 
     async fn cron_webhook_defaults(&self) -> CronWebhookDefaults {
@@ -25013,11 +24851,6 @@ impl ConfigRegistry {
     async fn node_pair_runtime_config(&self) -> NodePairRuntimeConfig {
         let guard = self.state.lock().await;
         node_pair_runtime_config_from_config(&guard.config)
-    }
-
-    async fn config_runtime_config(&self) -> ConfigRuntimeConfig {
-        let guard = self.state.lock().await;
-        config_runtime_config_from_config(&guard.config)
     }
 
     async fn web_login_runtime_config(&self) -> WebLoginRuntimeConfig {
@@ -25066,117 +24899,11 @@ fn default_gateway_config_document() -> Value {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfigStoreDiskState {
     config: Value,
     #[serde(rename = "updatedAtMs")]
     updated_at_ms: u64,
-}
-
-impl Default for ConfigStoreDiskState {
-    fn default() -> Self {
-        Self {
-            config: default_gateway_config_document(),
-            updated_at_ms: now_ms(),
-        }
-    }
-}
-
-impl From<ConfigState> for ConfigStoreDiskState {
-    fn from(value: ConfigState) -> Self {
-        Self {
-            config: value.config,
-            updated_at_ms: value.updated_at_ms,
-        }
-    }
-}
-
-impl ConfigStoreDiskState {
-    fn into_state(self, path: String) -> ConfigState {
-        let config = if self.config.is_object() {
-            self.config
-        } else {
-            default_gateway_config_document()
-        };
-        ConfigState {
-            hash: hash_json_value(&config),
-            updated_at_ms: self.updated_at_ms.max(1),
-            path,
-            config,
-        }
-    }
-}
-
-fn load_config_store_disk_state(path: &str) -> Result<ConfigState, String> {
-    if config_store_path_is_memory(path) {
-        return Ok(ConfigStoreDiskState::default().into_state(path.to_owned()));
-    }
-    let store_path = PathBuf::from(path);
-    if !store_path.exists() {
-        return Ok(ConfigStoreDiskState::default().into_state(path.to_owned()));
-    }
-    let raw = std::fs::read_to_string(&store_path).map_err(|err| {
-        format!(
-            "failed reading config store {}: {err}",
-            store_path.display()
-        )
-    })?;
-    let parsed = serde_json::from_str::<ConfigStoreDiskState>(&raw).or_else(|_| {
-        let config = serde_json::from_str::<Value>(&raw).map_err(|err| {
-            format!(
-                "failed parsing config store {}: {err}",
-                store_path.display()
-            )
-        })?;
-        Ok::<ConfigStoreDiskState, String>(ConfigStoreDiskState {
-            config,
-            updated_at_ms: now_ms(),
-        })
-    })?;
-    Ok(parsed.into_state(path.to_owned()))
-}
-
-fn persist_config_store_disk_state(path: &str, state: &ConfigState) -> Result<(), String> {
-    if config_store_path_is_memory(path) {
-        return Ok(());
-    }
-    let payload = serde_json::to_string_pretty(&ConfigStoreDiskState {
-        config: state.config.clone(),
-        updated_at_ms: state.updated_at_ms,
-    })
-    .map_err(|err| format!("failed serializing config store: {err}"))?;
-    let store_path = PathBuf::from(path);
-    if let Some(parent) = store_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            format!(
-                "failed creating config store directory {}: {err}",
-                parent.display()
-            )
-        })?;
-    }
-    let mut temp_path = store_path.clone();
-    let temp_name = format!(
-        ".{}.tmp",
-        store_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("config-store")
-    );
-    temp_path.set_file_name(temp_name);
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        format!(
-            "failed writing config temp store {}: {err}",
-            temp_path.display()
-        )
-    })?;
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        format!(
-            "failed replacing config store {}: {err}",
-            store_path.display()
-        )
-    })
 }
 
 fn config_store_path_is_memory(path: &str) -> bool {
@@ -25184,6 +24911,9 @@ fn config_store_path_is_memory(path: &str) -> bool {
 }
 
 fn parse_config_raw(raw: String, method: &str) -> Result<Value, String> {
+    if raw.len() > 4 * 1024 * 1024 {
+        return Err("config payload too large".into());
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!("invalid {method} params: raw (string) required"));
@@ -25196,19 +24926,11 @@ fn parse_config_raw(raw: String, method: &str) -> Result<Value, String> {
     Ok(parsed)
 }
 
-fn parse_config_patch_raw(raw: String) -> Result<Value, String> {
-    let patch = parse_config_raw(raw, "config.patch")?;
-    if !patch.is_object() {
-        return Err("config.patch raw must be an object".to_owned());
-    }
-    Ok(patch)
-}
-
 fn require_base_hash(base_hash: Option<String>, state: &ConfigState) -> Result<(), String> {
     let Some(base_hash) = normalize_optional_text(base_hash, 128) else {
         return Err("config base hash required; re-run config.get and retry".to_owned());
     };
-    if !base_hash.eq_ignore_ascii_case(&state.hash) {
+    if base_hash != state.hash {
         return Err("config changed since last load; re-run config.get and retry".to_owned());
     }
     Ok(())
@@ -25738,25 +25460,6 @@ fn node_pair_runtime_config_from_config(config: &Value) -> NodePairRuntimeConfig
         });
 
     NodePairRuntimeConfig { store_path }
-}
-
-fn config_runtime_config_from_config(config: &Value) -> ConfigRuntimeConfig {
-    let runtime = config.get("runtime").and_then(Value::as_object);
-    let config_obj = config.get("config").and_then(Value::as_object);
-    let store_path = config_obj
-        .and_then(|obj| {
-            read_config_string(
-                obj,
-                &["storePath", "store_path", "statePath", "state_path"],
-                2048,
-            )
-        })
-        .or_else(|| {
-            runtime.and_then(|obj| {
-                read_config_string(obj, &["configStorePath", "config_store_path"], 2048)
-            })
-        });
-    ConfigRuntimeConfig { store_path }
 }
 
 fn web_login_runtime_config_from_config(config: &Value) -> WebLoginRuntimeConfig {
@@ -27983,6 +27686,7 @@ impl SessionRegistry {
         entry.history.clear();
         entry.alternate_paths.clear();
         entry.feedback = Default::default();
+        entry.sidebar = Default::default();
         let reset = SessionReset {
             session: entry.to_view(false, false),
             reason,
@@ -28190,6 +27894,8 @@ struct SessionEntry {
     alternate_paths: Vec<Vec<SessionHistoryEvent>>,
     #[serde(default, skip_serializing_if = "session_feedback::Feedback::is_empty")]
     feedback: session_feedback::Feedback,
+    #[serde(default, skip_serializing_if = "session_batch::Sidebar::is_empty")]
+    sidebar: session_batch::Sidebar,
     history: VecDeque<SessionHistoryEvent>,
 }
 
@@ -28238,6 +27944,7 @@ impl SessionEntry {
             auth_profile_override_compaction_count: None,
             alternate_paths: Vec::new(),
             feedback: Default::default(),
+            sidebar: Default::default(),
             history: VecDeque::new(),
         }
     }

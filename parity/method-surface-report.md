@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 175
+- Rust method count: 184
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 175
-- Shared methods: 131
-- Coverage vs upstream: 23.39%
+- Rust method count: 184
+- Shared methods: 140
+- Coverage vs upstream: 25%
 
 ### Missing In Rust
 
@@ -216,12 +216,8 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `progressCard.refresh`
 - `projects.add`
 - `projects.checkoutOptions`
-- `projects.list`
 - `projects.moveSession`
 - `projects.moveSessionOptions`
-- `projects.register`
-- `projects.remove`
-- `projects.rename`
 - `projects.searchRemote`
 - `push.web.preferences.get`
 - `push.web.preferences.set`
@@ -263,13 +259,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.dispatch`
 - `sessions.files.assets`
 - `sessions.files.download`
-- `sessions.files.get`
-- `sessions.files.list`
 - `sessions.files.preview`
 - `sessions.files.preview.release`
 - `sessions.files.reveal`
-- `sessions.files.set`
-- `sessions.files.stat`
 - `sessions.github.action`
 - `sessions.github.confirm`
 - `sessions.github.options`
@@ -280,7 +272,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.goal.update`
 - `sessions.move`
 - `sessions.observer.visibility`
-- `sessions.patchMany`
 - `sessions.pluginPatch`
 - `sessions.processes.list`
 - `sessions.processes.stop`
@@ -501,9 +492,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 175
-- Shared methods: 142
-- Coverage vs upstream: 24.19%
+- Rust method count: 184
+- Shared methods: 151
+- Coverage vs upstream: 25.72%
 
 ### Missing In Rust
 
@@ -710,12 +701,8 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `progressCard.refresh`
 - `projects.add`
 - `projects.checkoutOptions`
-- `projects.list`
 - `projects.moveSession`
 - `projects.moveSessionOptions`
-- `projects.register`
-- `projects.remove`
-- `projects.rename`
 - `projects.searchRemote`
 - `push.web.preferences.get`
 - `push.web.preferences.set`
@@ -761,13 +748,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.dispatch`
 - `sessions.files.assets`
 - `sessions.files.download`
-- `sessions.files.get`
-- `sessions.files.list`
 - `sessions.files.preview`
 - `sessions.files.preview.release`
 - `sessions.files.reveal`
-- `sessions.files.set`
-- `sessions.files.stat`
 - `sessions.github.action`
 - `sessions.github.confirm`
 - `sessions.github.options`
@@ -778,7 +761,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.goal.update`
 - `sessions.move`
 - `sessions.observer.visibility`
-- `sessions.patchMany`
 - `sessions.pluginPatch`
 - `sessions.processes.list`
 - `sessions.processes.stop`

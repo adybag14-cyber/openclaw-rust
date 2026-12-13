@@ -46,13 +46,6 @@ struct Update {
     cwd: Value,
     worktree: bool,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Edit {
-    key: String,
-    agent_id: Option<String>,
-    category: Value,
-}
 
 enum Op {
     List,
@@ -364,47 +357,13 @@ impl RpcDispatcher {
         *rows = next;
         Ok(answer)
     }
-
-    pub(super) async fn edit_session_category(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        let Ok(p) = decode_params::<Edit>(&req.params) else {
-            return invalid("category must be edited separately");
-        };
-        let Ok(key) = local_chat::check_agent(&p.key, p.agent_id.as_deref()) else {
-            return invalid("local session required");
-        };
-        let label = match p.category {
-            Value::Null => None,
-            Value::String(s) => match name(&s) {
-                Ok(n) => Some(n),
-                Err(err) => return err,
-            },
-            _ => return invalid("invalid category"),
-        };
-        let mut state = self.sessions.runtime.lock().await;
-        let mut rows = self.sessions.entries.lock().await;
-        let Some(mut row) = rows.get(&key).cloned() else {
-            return invalid("unknown session");
-        };
-        let mut groups = state.groups.clone();
-        if let Some(n) = &label {
-            if let Err(err) = groups.register(n.clone()) {
-                return err;
-            }
-        }
-        row.category = label;
-        let result = json!({"ok":true,"key":key,"path":SESSION_STORE_PATH,"entry":session_ops::project(&row,false,false)});
-        let mut next = rows.clone();
-        next.insert(key, row);
-        if let Err(err) = save(&state.store_path, &next, &groups) {
-            return err;
-        }
-        state.groups = groups;
-        *rows = next;
-        RpcDispatchOutcome::Handled(result)
-    }
 }
 
-fn save(path: &str, rows: &HashMap<String, SessionEntry>, groups: &Catalog) -> ResultOf<()> {
+pub(super) fn save(
+    path: &str,
+    rows: &HashMap<String, SessionEntry>,
+    groups: &Catalog,
+) -> ResultOf<()> {
     if !session_store_path_is_memory(path) {
         persist_session_store_disk_state(path, &rows.values().cloned().collect::<Vec<_>>(), groups)
             .map_err(|_| RpcDispatchOutcome::internal_error("could not save group catalog"))?;

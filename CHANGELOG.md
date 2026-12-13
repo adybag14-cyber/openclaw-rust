@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Highlights
+- Support guarded sidebar batch edits, snoozed-session views and hash-checked in-memory text edits from existing main-agent chats.
+- Add a local project registry, admin-only config writes, read projections, redacted round trips and atomic save-before-publish revisions. Use a dedicated Rust store, not a generic JSON file.
 - Add private, bounded stability and lane reports, native runtime capabilities and wake-word routes. Share a v4-safe model projection across startup and discovery.
 - Join direct token and cost receipts to retained session instances. Keep moderation actions separate from actual messages and use full filtered totals across pages.
 - Meter direct OpenAI text turns from real response counters with UTC windows, agent filters and pinned Fast/long-context rate estimates. Stop reporting security actions as tokens.

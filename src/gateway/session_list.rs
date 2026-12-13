@@ -12,6 +12,8 @@ struct Filter {
     offset: Option<usize>,
     limit: Option<usize>,
     active_minutes: Option<u64>,
+    #[serde(default)]
+    snoozed_only: bool,
     sort_by: Option<String>,
     label: Option<String>,
     group: Option<String>,
@@ -81,7 +83,8 @@ impl Filter {
     }
 
     fn includes(&self, e: &SessionEntry, now: u64, query: &str) -> bool {
-        if self.archived == true
+        if self.snoozed_only != e.sidebar.snoozed(now)
+            || self.archived == true
             || self.include_global == Some(false) && is_global_session(e)
             || self.include_unknown == Some(false) && e.kind == SessionKind::Other
             || self.exclude_subagents && is_subagent_session_key(&e.key)

@@ -82,6 +82,7 @@ pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
         "key": entry.key, "sessionId":entry.session_id, "kind":kind,
         "updatedAt":entry.updated_at_ms,"hasMessages":texts().next().is_some()
     });
+    entry.sidebar.project(&mut row);
     // Explicit allowlist: no delivery endpoints, policy or auth profile state.
     for (name, value) in [
         ("agentId", &entry.agent_id),

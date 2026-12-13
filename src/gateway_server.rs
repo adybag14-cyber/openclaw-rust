@@ -105,6 +105,9 @@ const READ_METHODS: &[&str] = &[
     "diagnostics.stability",
     "voicewake.routing.get",
     "voicewake.get",
+    "sessions.files.get",
+    "sessions.files.list",
+    "sessions.files.stat",
     "sessions.get",
     "sessions.branches.list",
     "sessions.describe",
@@ -129,6 +132,7 @@ const READ_METHODS: &[&str] = &[
     "chat.message.get",
     "chat.startup",
     "chat.metadata",
+    "projects.list",
     "config.get",
     "config.schema",
     "config.schema.lookup",
@@ -749,7 +753,25 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "sessions.patchmany"
+                | "sessions.patch"
+                | "projects.list"
+                | "projects.register"
+                | "projects.rename"
+                | "projects.remove"
+                | "config.get"
+                | "config.set"
+                | "config.patch"
+                | "config.apply"
+                | "secrets.reload"
                 | "memory.get"
+                | "sessions.files.list"
+                | "sessions.files.get"
+                | "sessions.files.stat"
+                | "sessions.files.set"
+                | "agents.files.list"
+                | "agents.files.get"
+                | "agents.files.set"
                 | "agents.workspace.list"
                 | "agents.workspace.get"
                 | "agent"
@@ -1586,6 +1608,11 @@ async fn handle_connection(
                                     live_updates.then_some(&mut subscriptions),
                                 )
                                 .await
+                        } else if method == "config.get" {
+                            state
+                                .rpc
+                                .config_view(&req, has_scope(&scopes, ADMIN_SCOPE))
+                                .await
                         } else if crate::gateway::session_feedback::is_feedback(&method) {
                             state
                                 .rpc
@@ -1907,6 +1934,15 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    // Config writes can select a local store or change provider settings.
+    // Legacy clients must not bypass the v4 administrator boundary.
+    if matches!(
+        method,
+        "config.patch" | "config.apply" | "config.set" | "secrets.reload"
+    ) && !has_scope(scopes, ADMIN_SCOPE)
+    {
+        return Some(format!("missing scope: {ADMIN_SCOPE}"));
+    }
     if wire == Wire::V4 {
         if method == "connect" {
             return Some("connection already established".to_owned());
@@ -2357,13 +2393,58 @@ mod tests {
     }
 
     #[test]
+    fn config_mutations_require_admin_on_both_protocols() {
+        for wire in [super::Wire::Legacy, super::Wire::V4] {
+            for method in [
+                "config.set",
+                "config.patch",
+                "config.apply",
+                "secrets.reload",
+            ] {
+                assert!(super::check_method(
+                    wire,
+                    method,
+                    "operator",
+                    &[super::WRITE_SCOPE.into()]
+                )
+                .is_some());
+                assert!(super::check_method(
+                    wire,
+                    method,
+                    "operator",
+                    &[super::ADMIN_SCOPE.into()]
+                )
+                .is_none());
+            }
+        }
+    }
+
+    #[test]
     fn anonymous_readers_are_not_private_data_operators() {
         use super::{private_data_denied, ResolvedGatewayAuth};
         for name in [
             "agents.workspace.get",
             " Agents.Workspace.List ",
+            "sessions.files.list",
+            "sessions.files.get",
+            "sessions.files.set",
+            "sessions.files.stat",
+            "agents.files.list",
+            "agents.files.get",
+            "agents.files.set",
             "memory.get",
             " MEMORY.SEARCH ",
+            " Sessions.PatchMany ",
+            "sessions.patch",
+            " Projects.List ",
+            "projects.register",
+            "projects.rename",
+            "projects.remove",
+            " Config.Get ",
+            "config.set",
+            "config.patch",
+            "config.apply",
+            "secrets.reload",
             "agent",
             " Edge.Voice.Transcribe ",
             " Voicewake.Routing.Get ",

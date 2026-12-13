@@ -22,6 +22,9 @@ const groups = {
   "workspace-fixture:": ["AgentsWorkspaceList","AgentsWorkspaceList","AgentsWorkspaceGet"],
   "runs-fixture:": Array(4).fill("CronRunLogEntrySchema"),
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
+  "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],
+  "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
+  "projects-fixture:": ["ProjectsRegister","ProjectsRegister","ProjectsRename","ProjectsList","ProjectsRemove"],
   "config-fixture:": ["ConfigSchemaResponseSchema","ConfigSchemaLookup","ConfigSchemaLookup"],
 };
 for (const input of inputs) {

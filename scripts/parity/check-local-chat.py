@@ -99,6 +99,19 @@ model = "loopback-fixture"
         page = call("sessions.list", {"rowMode": "sidebar", "group": "Live"})
         assert page["sessions"][0]["key"] == key
         assert call("sessions.groups.defaults", {})["defaults"] == []
+        assert call("projects.list", {})["projects"][0]["source"] == "workspace"
+        scope = {"key": key, "expectedSessionId": page["sessions"][0]["sessionId"], "expectedCategory":"Live"}
+        batch = call("sessions.patchMany", {"targets":[scope], "patch":{"pinned":True}})
+        assert batch["outcomes"][0]["ok"]
+        assert call("sessions.list", {"rowMode":"sidebar"})["sessions"][0]["pinned"]
+        doc = {"sessionKey":key, "path":"USER.md"}
+        call("agents.files.set", {"agentId":"main","name":"USER.md","content":"local"})
+        first = call("sessions.files.get", doc)
+        edited = call("sessions.files.set", {**doc, "expectedHash":first["file"]["hash"],
+                                              "expectedSource":first["source"], "content":"edited"})
+        assert edited["file"]["kind"] == "modified"
+        assert call("sessions.files.get", doc)["file"]["content"] == "edited"
+        assert call("config.get", {})["valid"]
         params = {"sessionKey": key, "idempotencyKey": "id1", "message": "first"}
         one = call("chat.send", params)
         assert one["receipt"]["status"] == "started"

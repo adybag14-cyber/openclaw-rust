@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 142 / 584 | 131 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 142 / 587 | 131 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 151 / 584 | 140 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 151 / 587 | 140 / 560 |
 
-These are exact-name intersections with 175 registered local routes, up from
+These are exact-name intersections with 184 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -69,6 +69,37 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   sensitive hints work for the supported subset. `.` selects the root.
   The schema describes the gateway document, not the bootstrap TOML file.
 
+### Config revisions and local projects
+
+- Use an authenticated administrator for `config.set`, `config.patch`,
+  `config.apply` or `secrets.reload`. The WebSocket read view exposes only
+  selected UI, session and TTS fields, without the store path or raw document.
+  Administrator views and write replies mask recognized credential fields,
+  headers and credential-bearing URLs. Free text or a custom plugin's
+  arbitrary field is **not** a safe place for a secret.
+- Fetch a fresh `config.get` and pass its opaque `hash` as `baseHash`.
+  `__OPENCLAW_REDACTED__` preserves the hidden value at its original location,
+  not across stores or when an array containing secrets is edited. Write the
+  complete intended array explicitly instead. The current local `config.apply`
+  remains a merge with restart *request* metadata; it does not restart a host.
+- One writer per store. Use a trusted, private local directory, not a shared
+  tree. Supply `config.storePath` via `config.patch` with an absolute path
+  to a new file or a matching Rust store envelope (4 MiB limit). Repeat
+  this selection after starting a new process. Generic JSON, redirected
+  envelopes, symlinks and Windows reparse points are refused. This mode
+  neither converts an upstream config file nor encrypts the store. Explicitly
+  switching by patch opens the selected document or its defaults, not a copy
+  of the previous document. On failure the prior active state is retained.
+- `projects.list` returns workspace and registered rows on a single-owner
+  gateway. For an existing checkout, set `projects.allowedRoots` to trusted
+  absolute local directories. An admin can then `projects.register` its exact
+  root, `projects.rename` the record or `projects.remove` **only the record**.
+  Records use the same configuration revision and disk commit path. This
+  registry checks normal `.git` directory markers, not repository contents.
+  No Git subprocess, hooks, remotes, cloning, checkout deletion, worktree
+  indirection, multi-owner filtering, observed groups or path disclosure.
+  Names themselves are visible to authenticated readers.
+
 ### Local diagnostics and routing
 
 An authenticated reader can use `diagnostics.capabilities` for a non-invasive
@@ -116,8 +147,26 @@ OpenAI model details and v4-safe projection as a detailed `models.list`.
   A changed page is resent in full. There are no computed owner facets,
   activity pulses or shared row dictionaries. Unsupported filters fail
   instead of leaking unrelated rows. A blank group selects ungrouped rows.
+- Admins can change category, pin, explicit unread or snooze state on
+  existing main-agent chats via `sessions.patch` and `sessions.patchMany`.
+  Batches have at most 100 unique local targets. An expected session,
+  category or explicit unread timestamp can detect stale rows. Valid targets
+  commit together with the group catalog, with ordered per-target results
+  for missing or stale rows. Unsupported fields reject the request. There
+  are no batch permission, model, owner, archive or execution changes.
+  Future wake times hide a row from the active v4 list; use `snoozedOnly`
+  for that subset. Marks are explicit; there is no delivery/read tracking.
+- `sessions.files.list`, `.stat` and `.get` browse existing, whitelisted
+  UTF-8 documents (256 KiB per read) in the current main agent's **shared
+  in-memory** workspace. `.set` is admin-only and requires the old content
+  SHA-256; also pass `expectedSource` from the read to catch a session reset
+  or a change of workspace. The file browser lists available documents,
+  while `files` reflects edits last made from that session. No disk,
+  attachment, worktree or remote execution fallback; no caller-supplied
+  paths beyond exact supported document names. In-memory files do not
+  survive a workspace change or process restart.
 - `sessions.groups.list`, `.create`, `.put`, `.rename` and `.delete`
-  act on the same catalog and labels as `sessions.create` and category-only
+  act on the same catalog and labels as `sessions.create` and sidebar
   `sessions.patch`. Deleting a group unsets matching categories and does
   **not** delete the sessions. Reordering cannot discard a group with
   members. The Rust implementation keeps `.defaults` and `.update`
@@ -300,7 +349,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
@@ -313,8 +362,8 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 58 RPC/event
-result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
+13 gateway envelopes (including separate connect and hello checks) and 72 RPC/event
+result samples for chat, scratch, configuration, projects, sessions, files, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 
 Regenerate the static snapshot only from a reviewed clean revision. The

@@ -308,6 +308,15 @@ impl RpcDispatcher {
             }
             "sessions.create" | "sessions.fork" => "new",
             "sessions.patch" => "patch",
+            "sessions.patchmany" => {
+                if result["outcomes"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|o| o["ok"] == true))
+                {
+                    self.sessions.events.changed("patch", None);
+                }
+                return;
+            }
             "sessions.reset" => "reset",
             "sessions.delete" => "delete",
             "sessions.compact" => "compact",

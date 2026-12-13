@@ -20,7 +20,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog"].map(file =>
+const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 statements.push('export {Value} from "typebox/value";');
 statements.push('export {calculateUsageCost} from "../../../llm-core/src/usage-cost.ts";');
