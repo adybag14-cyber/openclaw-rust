@@ -17,6 +17,7 @@ tests=(
   "gateway::discovery::"
   "gateway::config_lookup::tests::"
   "gateway::cron_v4::tests::"
+  "gateway::cron_runs::tests::"
   "persistent_memory::isolation_tests::"
   "atomic_snapshot::tests::"
   "gateway_server::tests::standalone_gateway_serves_control_plane_rpcs_without_upstream_runtime"

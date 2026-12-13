@@ -1517,6 +1517,8 @@ async fn handle_connection(
                             let admin = has_scope(&scopes, ADMIN_SCOPE)
                                 && !matches!(settings.auth, ResolvedGatewayAuth::None);
                             state.rpc.handle_session_groups(&req, admin).await
+                        } else if wire == Wire::V4 && method == "cron.runs" {
+                            state.rpc.runs_v4(&req).await
                         } else if wire == Wire::V4 && method == "sessions.list" {
                             state.rpc.list_v4(&req).await
                         } else if let Some(chat) = state.local_chat.as_ref().filter(|_| {

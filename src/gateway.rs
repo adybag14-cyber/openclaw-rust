@@ -1,5 +1,6 @@
 mod chat_reads;
 mod config_lookup;
+mod cron_runs;
 mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
@@ -5624,6 +5625,16 @@ impl RpcDispatcher {
     }
 
     async fn handle_cron_runs(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        // Preserve the unversioned local {id,limit} reply/order. v4 requests
+        // always take the bounded, newest-first route including on single jobs.
+        if req.params.as_object().is_some_and(|object| {
+            !object.contains_key("id") && !object.contains_key("jobId")
+                || object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "id" | "jobId" | "limit"))
+        }) {
+            return self.runs_v4(req).await;
+        }
         if let Err(err) = self.sync_cron_runtime_from_config().await {
             return RpcDispatchOutcome::bad_request(err);
         }
@@ -13868,6 +13879,10 @@ enum CronRunStatus {
 #[derive(Debug, Clone, serde::Serialize)]
 struct CronRunLogEntry {
     ts: u64,
+    #[serde(rename = "runId")]
+    run_id: String,
+    #[serde(rename = "deliveryStatus")]
+    delivery_status: String,
     #[serde(rename = "jobId")]
     job_id: String,
     action: String,
@@ -13941,6 +13956,8 @@ struct CronStatusSnapshot {
 #[serde(default)]
 struct CronStoreDiskState {
     version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty", rename = "runReceipts")]
+    receipts: Vec<cron_runs::Receipt>,
     enabled: bool,
     jobs: Vec<CronJob>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -13953,6 +13970,7 @@ impl Default for CronStoreDiskState {
             version: 1,
             enabled: true,
             jobs: Vec::new(),
+            receipts: Vec::new(),
             scratch: Default::default(),
         }
     }
@@ -13975,16 +13993,36 @@ impl CronRegistry {
         &self,
         runtime: CronRuntimeConfig,
     ) -> Result<(), CronRegistryError> {
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        if runtime
+            .store_path
+            .as_deref()
+            .is_none_or(|path| path == current.store_path)
+            && runtime.enabled.is_none_or(|value| value == current.enabled)
+        {
+            return Ok(());
+        }
+        let mut guard = current.clone();
         if let Some(path) = runtime.store_path {
             if guard.store_path != path {
                 let loaded = load_cron_store_disk_state(&path)?;
+                let job_count = loaded.jobs.len();
+                if loaded.version != 1 {
+                    return Err(CronRegistryError::Invalid(
+                        "unsupported cron store version".to_owned(),
+                    ));
+                }
                 guard.store_path = path.clone();
                 guard.jobs = loaded
                     .jobs
                     .into_iter()
                     .map(|job| (job.id.clone(), job))
                     .collect::<HashMap<_, _>>();
+                if guard.jobs.len() != job_count {
+                    return Err(CronRegistryError::Invalid(
+                        "duplicate job ID in cron store".to_owned(),
+                    ));
+                }
                 let active_job_ids = guard.jobs.keys().cloned().collect::<HashSet<_>>();
                 guard.scratch = loaded
                     .scratch
@@ -13992,7 +14030,7 @@ impl CronRegistry {
                     .filter(|(id, _)| active_job_ids.contains(id))
                     .collect();
                 // IDs can collide across stores. Never retain another store's run log.
-                guard.run_logs.clear();
+                cron_runs::restore(&mut guard, loaded.receipts)?;
                 if runtime.enabled.is_none() {
                     guard.enabled = loaded.enabled;
                 }
@@ -14002,6 +14040,7 @@ impl CronRegistry {
             guard.enabled = enabled;
         }
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(())
     }
 
@@ -14074,9 +14113,11 @@ impl CronRegistry {
                 ..CronJobState::default()
             },
         };
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         guard.jobs.insert(id, job.clone());
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(job)
     }
 
@@ -14086,7 +14127,8 @@ impl CronRegistry {
         patch: CronUpdatePatchInput,
     ) -> Result<CronJob, CronRegistryError> {
         let now = now_ms();
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         let updated_job = {
             let Some(job) = guard.jobs.get_mut(job_id) else {
                 return Err(CronRegistryError::NotFound(format!(
@@ -14147,11 +14189,13 @@ impl CronRegistry {
             job.clone()
         };
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(updated_job)
     }
 
     async fn remove(&self, job_id: &str) -> Result<CronRemoveResult, CronRegistryError> {
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         if guard.jobs.remove(job_id).is_none() {
             return Err(CronRegistryError::NotFound(format!(
                 "cron job not found: {job_id}"
@@ -14159,6 +14203,7 @@ impl CronRegistry {
         }
         guard.scratch.remove(job_id);
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(CronRemoveResult {
             ok: true,
             id: job_id.to_owned(),
@@ -14172,7 +14217,8 @@ impl CronRegistry {
         mode: CronRunMode,
     ) -> Result<CronRunExecution, CronRegistryError> {
         let now = now_ms();
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         let (entry, system_event_text, job_snapshot, should_disable, should_delete) = {
             let Some(job) = guard.jobs.get_mut(job_id) else {
                 return Err(CronRegistryError::NotFound(format!(
@@ -14235,7 +14281,20 @@ impl CronRegistry {
                 }
             }
             job.updated_at_ms = now;
+            let mut nonce = [0u8; 16];
+            getrandom::getrandom(&mut nonce)
+                .map_err(|_| CronRegistryError::Invalid("cannot allocate run ID".to_owned()))?;
             let entry = CronRunLogEntry {
+                run_id: BASE64_URL_SAFE_NO_PAD.encode(nonce),
+                delivery_status: if status == CronRunStatus::Ok
+                    && (job.notify == Some(true)
+                        || job.delivery.as_ref().is_some_and(|d| d.mode != "none"))
+                {
+                    "unknown"
+                } else {
+                    "not-requested"
+                }
+                .to_owned(),
                 ts: now,
                 job_id: job_id.to_owned(),
                 action: "finished".to_owned(),
@@ -14258,14 +14317,7 @@ impl CronRegistry {
             )
         };
 
-        let logs = guard
-            .run_logs
-            .entry(job_id.to_owned())
-            .or_insert_with(VecDeque::new);
-        if logs.len() >= MAX_CRON_RUN_LOGS_PER_JOB {
-            let _ = logs.pop_front();
-        }
-        logs.push_back(entry.clone());
+        cron_runs::append(&mut guard, entry.clone());
 
         if should_delete {
             let _ = guard.jobs.remove(job_id);
@@ -14278,6 +14330,7 @@ impl CronRegistry {
         }
 
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
 
         Ok(CronRunExecution {
             entry,
@@ -26665,7 +26718,10 @@ fn load_cron_store_disk_state(path: &str) -> Result<CronStoreDiskState, CronRegi
         return Ok(CronStoreDiskState::default());
     }
     let store_path = PathBuf::from(path);
-    if !store_path.exists() {
+    if !store_path
+        .try_exists()
+        .map_err(|err| CronRegistryError::Invalid(format!("could not inspect cron store: {err}")))?
+    {
         return Ok(CronStoreDiskState::default());
     }
     let raw = std::fs::read_to_string(&store_path).map_err(|err| {
@@ -26697,51 +26753,14 @@ fn persist_cron_store_disk_state(state: &CronState) -> Result<(), CronRegistryEr
         version: 1,
         enabled: state.enabled,
         jobs,
+        receipts: cron_runs::retain(state),
         scratch: state.scratch.clone().into_iter().collect(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         CronRegistryError::Invalid(format!("failed serializing cron store: {err}"))
     })?;
-    let store_path = PathBuf::from(&state.store_path);
-    if let Some(parent) = store_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                CronRegistryError::Invalid(format!(
-                    "failed creating cron store parent directory {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-    }
-
-    let mut temp_path = store_path.clone();
-    let temp_extension = format!(
-        "{}.tmp.{}",
-        store_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json"),
-        now_ms()
-    );
-    temp_path.set_extension(temp_extension);
-
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        CronRegistryError::Invalid(format!(
-            "failed writing cron store temp file {}: {err}",
-            temp_path.display()
-        ))
-    })?;
-
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        CronRegistryError::Invalid(format!(
-            "failed moving cron store temp file into place {}: {err}",
-            store_path.display()
-        ))
-    })?;
-    Ok(())
+    crate::atomic_snapshot::replace(Path::new(&state.store_path), payload.as_bytes())
+        .map_err(|err| CronRegistryError::Invalid(format!("could not save cron store: {err}")))
 }
 
 fn send_store_path_is_memory(path: &str) -> bool {
@@ -50312,6 +50331,8 @@ mod tests {
         };
         let entry = CronRunLogEntry {
             ts: now_ms(),
+            run_id: "synthetic".to_owned(),
+            delivery_status: "unknown".to_owned(),
             job_id: job.id.clone(),
             action: "finished".to_owned(),
             status: Some(CronRunStatus::Ok),

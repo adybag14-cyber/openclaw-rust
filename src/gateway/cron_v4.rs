@@ -360,10 +360,10 @@ impl List {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn frame(method: &str, params: Value) -> RpcRequestFrame {
+    pub(in crate::gateway) fn frame(method: &str, params: Value) -> RpcRequestFrame {
         RpcRequestFrame {
             id: "local-cron-test".into(),
             method: method.into(),
@@ -371,7 +371,11 @@ mod tests {
         }
     }
 
-    async fn call(rpc: &RpcDispatcher, method: &str, params: Value) -> Value {
+    pub(in crate::gateway) async fn call(
+        rpc: &RpcDispatcher,
+        method: &str,
+        params: Value,
+    ) -> Value {
         match rpc.handle_request(&frame(method, params)).await {
             RpcDispatchOutcome::Handled(v) => v,
             RpcDispatchOutcome::Error { message, .. } => {
@@ -381,7 +385,7 @@ mod tests {
         }
     }
 
-    async fn add(rpc: &RpcDispatcher, name: &str, enabled: bool) -> Value {
+    pub(in crate::gateway) async fn add(rpc: &RpcDispatcher, name: &str, enabled: bool) -> Value {
         call(
             rpc,
             "cron.add",

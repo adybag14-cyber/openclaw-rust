@@ -48,6 +48,16 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   snapshot revisions. Supported jobs are still at, every and cron only.
   Names sort by Unicode lowercased text rather than locale-specific ICU;
   delivery previews are rejected, not synthesized.
+- `cron.runs` accepts a job ID or an all-job page with status, delivery,
+  agent, run ID, query, direction and offset filters. One local dispatch
+  receipt is not an agent transcript or evidence of successful delivery.
+  Both views omit upstream-only diagnostics and delivery traces. The local
+  queue keeps up to 500 runs per job and 4,096 total. Deleted jobs age out
+  of memory and are not persisted. File-backed jobs save only IDs, timing
+  and statuses for each run, not copies of task text; after a restart the
+  summary and session fields may be absent. Old version-1 stores without
+  run metadata still load. Invalid snapshots or failed replacements leave
+  the current scheduler state intact.
 - `chat.startup`, `chat.history` and `chat.message.get` read one local session.
   A history cursor returns a delta or an explicit reset on a changed prefix.
   The existing 400-event retained window applies. `chat.metadata` provides
@@ -233,7 +243,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -245,7 +255,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 37 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 41 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

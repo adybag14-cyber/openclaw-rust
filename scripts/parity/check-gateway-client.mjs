@@ -65,6 +65,9 @@ for (const [deviceIdentity, scope] of [
     assert.equal((await client.request("health", {})).ok, true);
     const page = await client.request("cron.list", { limit: 1, compact: true });
     assert.equal(page.total, 0);
+    const runs = await client.request("cron.runs", { scope:"all", view:"summary", limit:2 });
+    assert.deepEqual(runs,{entries:[],total:0,offset:0,limit:2,hasMore:false,nextOffset:null});
+    await assert.rejects(client.request("cron.runs", {limit:201}),/invalid/i);
     assert.match(page.snapshotRevision, /^sha256:/u);
     const chat = await client.request("chat.startup", { sessionKey: "main" });
     assert(Array.isArray(chat.messages));

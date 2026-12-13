@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Add bounded cron run metadata, filterable v4 pages and atomic scheduler snapshot commits.
 - Stream v4 roster updates and explicitly subscribed local transcripts with bounded queues and reconnect semantics.
 - Add a persisted sidebar group catalog, session category edits and scoped, revision-aware v4 list pages.
 - Support authenticated v4 sessions.send turns using the same local model and private event stream as chat.send.
