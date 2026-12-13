@@ -3,7 +3,10 @@
 ## Unreleased
 
 ### Highlights
-- No unreleased changes.
+- Add a shared-secret OpenClaw gateway v4 operator subset alongside the unversioned local protocol. Reject invalid proofs, unsupported profile binding and empty configured secrets.
+- Require the gateway credential on protected standalone control HTTP endpoints and webhooks. Anonymous access is loopback-only.
+- Add job lookup, revisioned scratch, filtered scheduler pages, schema lookup, session-local chat startup, metadata, message lookup and cursor reads.
+- Audit the current core and appended gateway method descriptors, report missing methods explicitly, and add a live upstream client interoperability harness.
 
 ## v1.7.14 - 2026-02-28
 

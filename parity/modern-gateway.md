@@ -1,0 +1,113 @@
+# OpenClaw v4 gateway interoperability
+
+## Test inputs
+
+The runtime is a Rust implementation, not a bundled copy of the upstream
+TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/openclaw):
+
+| Input | Git commit | Core names matched | Advertised names matched |
+| --- | --- | ---: | ---: |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 107 / 584 | 97 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 107 / 587 | 97 / 560 |
+
+These are exact-name intersections with 140 registered local routes, up from
+100 core and 90 advertised matches on the pre-change tree. A name match says
+nothing about side effects or payload completeness. The denominator includes
+the appended and central tables, excludes runtime plugins, and distinguishes
+unadvertised methods from the public list. Earlier snapshots used a different
+surface. Do not interpret a changed denominator as removed Rust handlers.
+
+## What now works
+
+- An upstream **GatewayClient** from each pin connects to a loopback Rust
+  standalone server, both with just the configured shared token and with
+  an additional ephemeral Ed25519 proof. Tests call health, list scheduler
+  jobs, request chat startup, and verify denial of an administrative write
+  under a read-only scope. The operator subset accepts protocol 4. The live Rust
+  CLI consumes the upstream response envelope, including symbolic errors.
+- A supplied device proof must be v3, match the key hash and connection nonce,
+  be within two minutes, and cover the declared client metadata and scopes.
+  It never substitutes for the gateway token/password. There is no pairing
+  database, device-token issuance, worker or node admission on this v4 path.
+  Explicit unsupported profile selectors are rejected, not silently ignored.
+- The original unversioned WebSocket and HTTP envelopes remain available.
+  HTTP data endpoints **including webhook ingestion** now use
+  `Authorization: Bearer <gateway credential>` when authenticated. The
+  control page accepts that credential in memory only. Do not expose plain
+  HTTP or unencrypted WebSockets to an untrusted network. An intentionally
+  anonymous gateway is restricted to loopback.
+- `cron.get`, `cron.scratch.get` and `cron.scratch.set` operate on the selected
+  local scheduler store. Scratch is admin-only, never returned in job listings,
+  bounded to 256 KiB of UTF-8, and supports compare-and-swap. A stale revision
+  returns `ok:false` and the current revision. Clearing a prior value retains
+  its revision tombstone until job deletion. The local JSON store is not an
+  upstream SQLite database. Do not point it at an upstream data directory.
+- `cron.list` supports filtering, compact rows, bounded offset pages and
+  snapshot revisions. Supported jobs are still at, every and cron only.
+  Names sort by Unicode lowercased text rather than locale-specific ICU;
+  delivery previews are rejected, not synthesized.
+- `chat.startup`, `chat.history` and `chat.message.get` read one local session.
+  A history cursor returns a delta or an explicit reset on a changed prefix.
+  The existing 400-event retained window applies. `chat.metadata` provides
+  the local model catalogue and conditional command revisions. Shared-profile
+  history, pending inputs, short-ID startup and model-account previews are
+  not implemented here. The local command list is empty.
+- `config.schema.lookup` reads only the documented local schema, never
+  current secret values. Dotted properties, array indices, wildcards and
+  sensitive hints work for the supported subset. `.` selects the root.
+  The schema describes the gateway document, not the bootstrap TOML file.
+
+## Local use
+
+```bash
+cargo run --locked -- gateway --json compatibility
+cargo run --locked -- gateway call --method config.schema.lookup --params '{"path":"memory.recallTopK"}' --json
+cargo run --locked -- gateway call --method cron.list --params '{"compact":true,"limit":10}' --json
+```
+
+The local call path creates a new dispatcher per invocation. For stateful jobs
+or sessions use a single configured standalone service and pass `--live-service`
+to `gateway call`. Supply the credential via the normal configuration, not shell
+history. A stock gateway requiring device enrollment may reject a Rust CLI
+without that enrollment; the v4 operator checks do not bypass that policy.
+
+## Reproduce
+
+Start with a **trusted** clean checkout in `UPSTREAM` at one of the commits
+above. Node 26.12.1, esbuild 0.28.2, TypeBox 1.4.5, ws 8.23.0, ipaddr.js 2.5.0
+and @noble/hashes 2.4.0 were used. Provision these dependencies in a disposable
+`OUT/node_modules` from reviewed locks. They are test-only, not runtime Rust
+requirements. No upstream project bootstrap or package install occurs in the
+scripts. The client and TypeBox tests intentionally execute only the trusted
+local bundles passed by their caller.
+
+```bash
+PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
+node --test scripts/parity/gateway-registry.test.mjs
+node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
+node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: >"$OUT/trace.log"
+node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
+node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
+OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked -- --test-threads=2
+cargo test --locked --features sqlite-state -- --test-threads=2
+```
+
+Use an absolute `OUT`. The real client test runs against a disposable server,
+not a user's live gateway. Against **both** pins, the TypeBox harness validated
+13 gateway envelopes (including separate connect and hello checks) and 13 RPC
+result samples for chat, scratch and configuration. The fixture trace contains
+only synthetic inputs; the health payload is reduced to its success flag.
+
+Regenerate the static snapshot only from a reviewed clean revision. The
+PowerShell scripts generate deterministic UTF-8/LF reports and preserve the
+historical audit baseline:
+
+```powershell
+node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upstream-gateway.json
+./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
+./scripts/parity/build-scoreboard.ps1
+```

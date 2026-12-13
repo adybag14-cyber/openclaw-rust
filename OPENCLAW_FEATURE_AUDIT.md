@@ -1,5 +1,7 @@
 # OpenClaw Rust Rewrite Feature Audit
 
+> Historical checklist. See [modern gateway validation](parity/modern-gateway.md) for the current upstream comparison.
+
 Date: 2026-02-22  
 Audit basis: `openclaw/openclaw` `main` docs and README in this workspace
 

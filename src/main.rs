@@ -2,7 +2,10 @@ mod bridge;
 mod channels;
 mod config;
 mod gateway;
+mod gateway_catalog;
+mod gateway_identity;
 mod gateway_server;
+mod gateway_wire;
 mod memory;
 mod persistent_memory;
 mod protocol;
@@ -163,6 +166,8 @@ enum GatewaySubcommand {
     Health,
     /// List supported RPC methods.
     Methods,
+    /// Compare exact RPC names with the embedded upstream gateway snapshot.
+    Compatibility,
     /// Call any RPC method directly.
     Call(GatewayCallArgs),
 }
@@ -514,6 +519,20 @@ async fn run_gateway_command(cli: Cli, args: GatewayArgs) -> Result<()> {
         GatewaySubcommand::Run => run_runtime(cli).await,
         GatewaySubcommand::Status => run_status_command(StatusArgs { json: args.json }).await,
         GatewaySubcommand::Health => run_health_command(HealthArgs { json: args.json }).await,
+        GatewaySubcommand::Compatibility => {
+            let data = gateway_catalog::compatibility();
+            if args.json {
+                print_json_value(&data);
+            } else {
+                println!(
+                    "OpenClaw {} (protocol {}): {}/{} core names matched, {}/{} advertised. Name overlap is not full feature parity.",
+                    data["revision"].as_str().unwrap_or_default(), data["upstreamProtocol"],
+                    data["matchedCoreNames"], data["coreMethods"],
+                    data["matchedAdvertisedNames"], data["advertisedMethods"],
+                );
+            }
+            Ok(())
+        }
         GatewaySubcommand::Methods => {
             let methods = gateway::supported_rpc_methods();
             if args.json {
@@ -575,45 +594,23 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
     let handshake_timeout = Duration::from_millis(cfg.gateway.server.handshake_timeout_ms.max(500));
     let challenge =
         gateway_ws_read_next_json(&mut ws, handshake_timeout, "connect.challenge").await?;
-    if challenge.get("event").and_then(Value::as_str) != Some("connect.challenge") {
+    if challenge["type"] != "event"
+        || challenge["event"] != "connect.challenge"
+        || challenge["payload"]["nonce"]
+            .as_str()
+            .is_none_or(|n| n.trim().is_empty())
+    {
         return Err(anyhow!(
             "invalid gateway handshake: expected connect.challenge event"
         ));
     }
 
     let connect_id = next_cli_request_id("connect");
-    let mut connect_request = json!({
-        "type": "req",
-        "id": connect_id,
-        "method": "connect",
-        "params": {
-            "role": "operator",
-            "scopes": ["operator.admin"],
-            "client": {
-                "id": "openclaw-agent-rs.cli",
-                "version": env!("CARGO_PKG_VERSION"),
-                "mode": "cli"
-            }
-        }
-    });
-    if let Some(token) = cfg
-        .gateway
-        .token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        connect_request["params"]["auth"]["token"] = Value::String(token.to_owned());
-    }
-    if let Some(password) = cfg
-        .gateway
-        .password
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        connect_request["params"]["auth"]["password"] = Value::String(password.to_owned());
-    }
+    let connect_request = gateway_wire::cli_connect(
+        &connect_id,
+        cfg.gateway.token.as_deref(),
+        cfg.gateway.password.as_deref(),
+    );
     ws.send(Message::Text(connect_request.to_string()))
         .await
         .map_err(|err| anyhow!("gateway connect request send failed: {err}"))?;
@@ -626,8 +623,7 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
     {
         let code = connect_response
             .pointer("/error/code")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
+            .unwrap_or(&Value::Null);
         let message = connect_response
             .pointer("/error/message")
             .and_then(Value::as_str)
@@ -637,6 +633,7 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
         ));
     }
 
+    gateway_wire::check_hello(&connect_response).map_err(anyhow::Error::msg)?;
     let request_id = next_cli_request_id(method);
     let request = json!({
         "type": "req",
@@ -650,10 +647,7 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
     let response =
         gateway_ws_wait_for_response(&mut ws, &request_id, Duration::from_secs(30)).await?;
     if !response.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-        let code = response
-            .pointer("/error/code")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1);
+        let code = response.pointer("/error/code").unwrap_or(&Value::Null);
         let message = response
             .pointer("/error/message")
             .and_then(Value::as_str)
@@ -667,7 +661,12 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
             "live gateway rpc {method} failed: code={code} message={message}"
         ));
     }
-    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    if response["type"] != connect_response["type"] {
+        return Err(anyhow!("gateway changed protocol during request"));
+    }
+    Ok(protocol::parse_rpc_response(&response)
+        .ok_or_else(|| anyhow!("invalid gateway response"))?
+        .result)
 }
 
 async fn gateway_ws_wait_for_response(
@@ -686,7 +685,10 @@ async fn gateway_ws_wait_for_response(
         let remaining = deadline.saturating_duration_since(now);
         let frame =
             gateway_ws_read_next_json(ws, remaining, &format!("response id {response_id}")).await?;
-        if frame.get("id").and_then(Value::as_str) == Some(response_id) {
+        if frame.get("id").and_then(Value::as_str) == Some(response_id)
+            && protocol::frame_kind(&frame) == protocol::FrameKind::Resp
+            && frame["ok"].is_boolean()
+        {
             return Ok(frame);
         }
     }

@@ -11,10 +11,11 @@ RUN apt-get update \
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY parity/manifest/upstream-gateway.json ./parity/manifest/upstream-gateway.json
 
 ENV CARGO_BUILD_JOBS=1
 ENV RUSTFLAGS="-Ccodegen-units=1"
-RUN cargo build --release
+RUN cargo build --release --locked
 
 FROM debian:bullseye-slim
 

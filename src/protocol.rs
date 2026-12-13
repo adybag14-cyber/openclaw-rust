@@ -262,7 +262,7 @@ pub fn parse_frame_text(text: &str) -> Result<Value, serde_json::Error> {
 pub fn frame_kind(frame: &Value) -> FrameKind {
     match frame.get("type").and_then(Value::as_str) {
         Some("req") => FrameKind::Req,
-        Some("resp") => FrameKind::Resp,
+        Some("resp" | "res") => FrameKind::Resp,
         Some("event") => FrameKind::Event,
         Some("error") => FrameKind::Error,
         _ => {
@@ -369,7 +369,12 @@ pub fn parse_rpc_response(frame: &Value) -> Option<RpcResponseFrame> {
         .unwrap_or("unknown")
         .to_owned();
     let ok = frame.get("ok").and_then(Value::as_bool);
-    let result = frame.get("result").cloned().unwrap_or(Value::Null);
+    let key = if frame["type"] == "res" {
+        "payload"
+    } else {
+        "result"
+    };
+    let result = frame.get(key).cloned().unwrap_or(Value::Null);
     let error = parse_rpc_error(frame);
     Some(RpcResponseFrame {
         id,

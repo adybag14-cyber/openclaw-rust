@@ -11,11 +11,18 @@ provider runtime, persistence, performance strategy, and release layout), see:
 
 - `PROJECT_OVERVIEW.md`
 
-## Current parity status (February 28, 2026)
+## Upstream compatibility (December 13, 2026)
 
-- End-to-end Rust parity program status: **complete**.
-- Feature audit scoreboard: `22 implemented`, `0 partial`, `0 deferred`.
-- RPC method-surface parity: `133` Rust methods, `100%` coverage vs upstream base + handlers.
+This is a partial Rust implementation. The previous 100% result described an older
+gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
+counts exact names only; branches, plugins, providers and payload behavior need separate testing.
+
+- The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
+- See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
+- Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
+
+### February 2026 milestone (historical)
+
 - Runtime audit: blanket dead-code suppression removed; only targeted transcript-entry allowance remains in `tool_runtime` for parity/test inspection fields.
 - Memory integrations shipped in the `1.6.6` baseline:
   - Added a native Rust `zvec`-style persistent vector memory engine (`src/persistent_memory.rs`) with bounded on-disk storage and cosine top-k recall.
@@ -66,10 +73,6 @@ provider runtime, persistence, performance strategy, and release layout), see:
   - `/tts status|providers|provider|on|off|speak` for Telegram-native TTS runtime control and audio clip delivery.
 - Runtime defender hardening extensions including EDR telemetry ingestion and runtime binary attestation checks.
 
-Rust is now the primary runtime implementation for required parity surfaces; this
-repository tracks post-parity optimization and hardening work rather than parity
-bootstrapping.
-
 ## Ubuntu 20.04 setup
 
 ```bash
@@ -95,6 +98,7 @@ cargo run -- security audit --deep --json
 cargo run -- status --json
 cargo run -- health --json
 cargo run -- tools catalog --json
+cargo run -- gateway --json compatibility
 cargo run -- gateway call --method tools.catalog --params '{"includePlugins":false}' --json
 cargo run -- agent --message "status check" --wait --json
 cargo run -- message send --to "+15551234567" --message "hello" --channel telegram --json
@@ -195,7 +199,7 @@ systemctl --user status openclaw-agent-rs.service
 - `gateway.password`: optional shared-secret password for gateway auth.
 - `gateway.runtime_mode`: `bridge_client` or `standalone_server`.
 - `gateway.server.bind`: standalone server bind address.
-- `gateway.server.http_bind`: optional standalone control HTTP bind address (`/health`, `/status`, `/rpc/methods`, `POST /rpc`).
+- `gateway.server.http_bind`: optional standalone control HTTP bind address (`/health`, `/status`, `/rpc/methods`, `POST /rpc`). Data routes and webhooks require a Bearer credential when token or password auth is configured. Restrict cleartext HTTP to loopback.
 - `gateway.server.auth_mode`: `auto`, `none`, `token`, or `password`.
 - `gateway.server.handshake_timeout_ms`: max connect handshake duration.
 - `gateway.server.event_queue_capacity`: per-connection outbound event queue cap.

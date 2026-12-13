@@ -3,6 +3,7 @@ param(
   [string]$OutFile = ""
 )
 
+. (Join-Path $PSScriptRoot "write-parity-text.ps1")
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -41,7 +42,7 @@ if ($OutFile -and $OutFile.Trim().Length -gt 0) {
   if ($parent -and -not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
   }
-  Set-Content -LiteralPath $OutFile -Value $json
+  Write-ParityText -Path $OutFile -Text $json
 }
 
 Write-Output $json

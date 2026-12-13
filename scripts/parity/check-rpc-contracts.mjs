@@ -1,0 +1,30 @@
+// Compare Rust's actual synthetic dispatcher replies to exported upstream
+// TypeBox result schemas, not a local copy of those schemas.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [, , log, ...inputs] = process.argv;
+assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
+const lines = readFileSync(log,"utf8").split(/\r?\n/u);
+const groups = {
+  "chat-fixture:": ["ChatMessageGet","ChatMessageGet","ChatHistoryCursor","ChatHistoryCursor","ChatHistoryCursor"],
+  "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
+  "config-fixture:": ["ConfigSchemaResponseSchema","ConfigSchemaLookup","ConfigSchemaLookup"],
+};
+for (const input of inputs) {
+  const contracts = await import(pathToFileURL(input).href);
+  let count = 0;
+  for (const [key, names] of Object.entries(groups)) {
+    const matches = lines.filter(line => line.includes(key));
+    assert.equal(matches.length,1,"expected a single " + key);
+    const values = JSON.parse(matches[0].slice(matches[0].indexOf(key)+key.length));
+    assert.equal(values.length,names.length);
+    for (const [index,name] of names.entries()) {
+      const schema = contracts[name.endsWith("Schema") ? name : name+"ResultSchema"];
+      assert(schema,"missing upstream result schema: "+name);
+      assert(contracts.Value.Check(schema,values[index]), name+"["+index+"] failed");
+      count++;
+    }
+  }
+  console.log("Validated",count,"RPC result samples against",input);
+}

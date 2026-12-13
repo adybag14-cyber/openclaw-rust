@@ -5,17 +5,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::gateway_catalog::{self, PROTOCOL};
+use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout, MissedTickBehavior};
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::accept_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
@@ -25,8 +29,8 @@ use crate::config::{
 };
 use crate::gateway::{supported_rpc_methods, RpcDispatchOutcome, RpcDispatcher};
 use crate::protocol::{
-    decision_event_frame, frame_kind, parse_frame_text, parse_rpc_request,
-    rpc_error_response_frame, rpc_success_response_frame, FrameKind, RpcRequestFrame,
+    decision_event_frame, frame_kind, parse_frame_text, parse_rpc_request, FrameKind,
+    RpcRequestFrame,
 };
 use crate::scheduler::{SessionScheduler, SessionSchedulerConfig, SubmitOutcome};
 use crate::security::ActionEvaluator;
@@ -93,6 +97,7 @@ const READ_METHODS: &[&str] = &[
     "voicewake.get",
     "sessions.list",
     "sessions.preview",
+    "cron.get",
     "cron.list",
     "cron.status",
     "cron.runs",
@@ -101,8 +106,12 @@ const READ_METHODS: &[&str] = &[
     "node.list",
     "node.describe",
     "chat.history",
+    "chat.message.get",
+    "chat.startup",
+    "chat.metadata",
     "config.get",
     "config.schema",
+    "config.schema.lookup",
     "talk.config",
     "auth.oauth.providers",
 ];
@@ -204,6 +213,7 @@ struct ConnectedClient {
 }
 
 struct ServerState {
+    started: std::time::Instant,
     decision_event: String,
     rpc: Arc<RpcDispatcher>,
     drivers: Arc<DriverRegistry>,
@@ -318,6 +328,7 @@ impl GatewayServer {
         let live_settings = Arc::new(Mutex::new(LiveServerSettings::from_gateway(&self.gateway)));
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
+            started: std::time::Instant::now(),
             decision_event: self.decision_event.clone(),
             rpc: self.rpc.clone(),
             drivers: self.drivers.clone(),
@@ -328,7 +339,7 @@ impl GatewayServer {
         });
         let cron_due_task = self.spawn_cron_due_task(state.rpc.clone());
         let tick_task = self.spawn_tick_task(state.broadcaster.clone());
-        let http_task = self.spawn_control_http_task(state.clone());
+        let http_task = self.spawn_control_http_task(state.clone(), live_settings.clone());
 
         tokio::pin!(shutdown);
         loop {
@@ -447,6 +458,7 @@ impl GatewayServer {
     fn spawn_control_http_task(
         &self,
         state: Arc<ServerState>,
+        live_settings: Arc<Mutex<LiveServerSettings>>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let bind = self.gateway.server.http_bind.clone()?;
         if bind.trim().is_empty() {
@@ -469,8 +481,11 @@ impl GatewayServer {
                 match listener.accept().await {
                     Ok((stream, remote_addr)) => {
                         let state = state.clone();
+                        let settings = live_settings.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_control_http_connection(stream, state).await {
+                            if let Err(err) =
+                                handle_control_http_connection(stream, state, settings).await
+                            {
                                 warn!(
                                     "standalone gateway control-http connection {} failed: {err}",
                                     remote_addr
@@ -565,10 +580,32 @@ impl GatewayBroadcaster {
 async fn handle_control_http_connection(
     mut stream: tokio::net::TcpStream,
     state: Arc<ServerState>,
+    settings: Arc<Mutex<LiveServerSettings>>,
 ) -> Result<()> {
-    let Some(request) = read_control_http_request(&mut stream).await? else {
+    let Some(request) = timeout(
+        Duration::from_secs(15),
+        read_control_http_request(&mut stream),
+    )
+    .await
+    .context("control HTTP read timeout")??
+    else {
         return Ok(());
     };
+    let is_ui =
+        request.method == "GET" && matches!(request.path.as_str(), "/" | "/ui" | "/control");
+    // All data routes share the configured gateway credential, including
+    // webhooks. A public shell never embeds secrets or account data.
+    let auth = settings.lock().await.auth.clone();
+    if !is_ui && !control_authorized(&auth, &request, stream.peer_addr()?.ip().is_loopback()) {
+        return write_http_json_response(
+            &mut stream,
+            401,
+            &json!({
+                "ok":false,"error":{"code":401,"message":"gateway authorization required"}
+            }),
+        )
+        .await;
+    }
 
     if request.method == "POST" {
         if let Some(route) = parse_channel_webhook_route(&request.path) {
@@ -645,11 +682,30 @@ async fn handle_control_http_connection(
     }
 }
 
-#[derive(Debug)]
 struct ControlHttpRequest {
     method: String,
     path: String,
     body: Vec<u8>,
+    bearer: Option<String>,
+    browser_origin: bool,
+}
+
+fn control_authorized(
+    auth: &ResolvedGatewayAuth,
+    request: &ControlHttpRequest,
+    local: bool,
+) -> bool {
+    match auth {
+        ResolvedGatewayAuth::None => local && !request.browser_origin,
+        ResolvedGatewayAuth::Token(expected) | ResolvedGatewayAuth::Password(expected) => request
+            .bearer
+            .as_deref()
+            .is_some_and(|actual| secret_matches(actual, expected)),
+    }
+}
+
+fn secret_matches(actual: &str, expected: &str) -> bool {
+    !expected.is_empty() && bool::from(expected.as_bytes().ct_eq(actual.as_bytes()))
 }
 
 #[derive(Debug, Clone)]
@@ -867,17 +923,53 @@ fn find_http_header_terminator(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-fn parse_http_content_length(headers: &str) -> Option<usize> {
-    for line in headers.lines() {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                if let Ok(parsed) = value.trim().parse::<usize>() {
-                    return Some(parsed);
-                }
+fn parse_http_content_length(headers: &str) -> Result<usize> {
+    let mut size = None;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            anyhow::bail!("invalid control HTTP header");
+        };
+        if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            anyhow::bail!("control HTTP only accepts fixed-length request bodies");
+        }
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            if size.is_some() || !value.trim().bytes().all(|b| b.is_ascii_digit()) {
+                anyhow::bail!("invalid control HTTP length");
             }
+            let parsed = value
+                .trim()
+                .parse::<usize>()
+                .context("invalid control HTTP length")?;
+            if parsed > CONTROL_HTTP_MAX_REQUEST_BYTES {
+                anyhow::bail!("control HTTP request exceeds max size");
+            }
+            size = Some(parsed);
         }
     }
-    None
+    Ok(size.unwrap_or(0))
+}
+
+fn control_headers(headers: &str) -> Result<(Option<String>, bool)> {
+    let mut bearer = None;
+    let mut browser_origin = false;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            anyhow::bail!("invalid control HTTP header");
+        };
+        if name.trim().eq_ignore_ascii_case("origin") {
+            browser_origin = true;
+        }
+        if name.trim().eq_ignore_ascii_case("authorization") {
+            let Some((scheme, value)) = value.trim().split_once(' ') else {
+                anyhow::bail!("invalid control HTTP authorization");
+            };
+            if bearer.is_some() || !scheme.eq_ignore_ascii_case("bearer") {
+                anyhow::bail!("invalid control HTTP authorization");
+            }
+            bearer = Some(value.trim().to_owned());
+        }
+    }
+    Ok((bearer, browser_origin))
 }
 
 async fn read_control_http_request(
@@ -903,7 +995,7 @@ async fn read_control_http_request(
         if header_info.is_none() {
             if let Some((header_end, separator_len)) = find_http_header_terminator(&buffer) {
                 let headers = String::from_utf8_lossy(&buffer[..header_end]);
-                let content_length = parse_http_content_length(&headers).unwrap_or(0);
+                let content_length = parse_http_content_length(&headers)?;
                 header_info = Some((header_end, separator_len, content_length));
             }
         }
@@ -941,7 +1033,7 @@ async fn read_control_http_request(
         .unwrap_or(path_raw)
         .trim()
         .to_owned();
-    let content_length = parse_http_content_length(&headers).unwrap_or(0);
+    let content_length = parse_http_content_length(&headers)?;
     let body_start = header_end + separator_len;
     if buffer.len() < body_start + content_length {
         anyhow::bail!("truncated control-http request body");
@@ -951,7 +1043,14 @@ async fn read_control_http_request(
     } else {
         buffer[body_start..body_start + content_length].to_vec()
     };
-    Ok(Some(ControlHttpRequest { method, path, body }))
+    let (bearer, browser_origin) = control_headers(&headers)?;
+    Ok(Some(ControlHttpRequest {
+        method,
+        path,
+        body,
+        bearer,
+        browser_origin,
+    }))
 }
 
 async fn dispatch_http_rpc(rpc: &RpcDispatcher, request: RpcRequestFrame) -> Value {
@@ -1011,6 +1110,7 @@ async fn write_http_response(
     let status_text = match status_code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "OK",
@@ -1053,6 +1153,11 @@ fn control_ui_html() -> String {
     <main>
       <h1>OpenClaw Rust Control Surface</h1>
       <div class="panel">
+        <label>Gateway token or password <input id="credential" type="password" autocomplete="off"></label>
+        <button type="button" id="refresh">Refresh</button>
+        <div class="hint">Use only over loopback or HTTPS. Credentials are not saved.</div>
+      </div>
+      <div class="panel">
         <h2>Health</h2>
         <pre id="health">loading...</pre>
       </div>
@@ -1067,19 +1172,31 @@ fn control_ui_html() -> String {
       <div class="hint">This UI is served by the Rust standalone gateway HTTP control surface.</div>
     </main>
     <script>
-      async function load(id, url) {
+      async function load(id, url, headers) {
         const el = document.getElementById(id);
         try {
-          const res = await fetch(url, { cache: "no-store" });
+          const res = await fetch(url, { headers, cache: "no-store", redirect: "error" });
           const data = await res.json();
           el.textContent = JSON.stringify(data, null, 2);
         } catch (err) {
           el.textContent = String(err);
         }
       }
-      load("health", "/health");
-      load("status", "/status");
-      load("methods", "/rpc/methods");
+      function refresh() {
+        const input = document.getElementById("credential");
+        const value = input.value.trim();
+        input.value = "";
+        if (value && !window.isSecureContext) {
+          document.getElementById("status").textContent = "Please use loopback or HTTPS.";
+          return;
+        }
+        const headers = value ? { Authorization: "Bearer " + value } : {};
+        load("health", "/health", headers);
+        load("status", "/status", headers);
+        load("methods", "/rpc/methods", headers);
+      }
+      document.getElementById("refresh").addEventListener("click", refresh);
+      refresh();
     </script>
   </body>
 </html>"#;
@@ -1092,17 +1209,36 @@ async fn handle_connection(
     state: Arc<ServerState>,
     live_settings: Arc<Mutex<LiveServerSettings>>,
 ) -> Result<()> {
-    let ws = accept_async(stream)
-        .await
-        .with_context(|| format!("websocket upgrade failed for {remote_addr}"))?;
-    let conn_id = format!("conn-{}", now_ms());
+    const MAX_PAYLOAD: usize = 25 * 1024 * 1024;
+    let settings = { live_settings.lock().await.clone() };
+    let timeout_ms = Duration::from_millis(settings.handshake_timeout_ms);
+    let ws_config = WebSocketConfig {
+        max_message_size: Some(MAX_PAYLOAD),
+        max_write_buffer_size: MAX_PAYLOAD * 2,
+        ..WebSocketConfig::default()
+    };
+    let ws = timeout(
+        timeout_ms,
+        accept_async_with_config(stream, Some(ws_config)),
+    )
+    .await
+    .context("websocket upgrade timed out")?
+    .with_context(|| format!("websocket upgrade failed for {remote_addr}"))?;
+    let mut random = [0u8; 32];
+    getrandom::getrandom(&mut random)
+        .map_err(|e| anyhow::anyhow!("gateway entropy unavailable: {e}"))?;
+    let conn_id = format!(
+        "conn-{:032x}",
+        u128::from_le_bytes(random[..16].try_into()?)
+    );
+    let nonce = format!("{:032x}", u128::from_le_bytes(random[16..].try_into()?));
     let (mut write, mut read) = ws.split();
 
     let challenge = json!({
         "type": "event",
         "event": "connect.challenge",
         "payload": {
-            "nonce": format!("nonce-{}", now_ms()),
+            "nonce": nonce,
             "ts": now_ms()
         }
     });
@@ -1111,52 +1247,54 @@ async fn handle_connection(
         .await
         .context("failed sending connect challenge")?;
 
-    let settings = { live_settings.lock().await.clone() };
-    let inbound = timeout(
-        Duration::from_millis(settings.handshake_timeout_ms),
-        read.next(),
-    )
-    .await
-    .context("connect handshake timed out")?
-    .ok_or_else(|| anyhow::anyhow!("connection closed before connect handshake"))?
-    .context("failed receiving connect handshake frame")?;
+    let inbound = timeout(timeout_ms, read.next())
+        .await
+        .context("connect handshake timed out")?
+        .ok_or_else(|| anyhow::anyhow!("connection closed before connect handshake"))?
+        .context("failed receiving connect handshake frame")?;
     let handshake_text = inbound
         .to_text()
         .context("connect handshake frame must be text")?;
     let handshake_frame = parse_frame_text(handshake_text).context("invalid connect JSON frame")?;
     let connect_req = parse_rpc_request(&handshake_frame)
         .ok_or_else(|| anyhow::anyhow!("connect handshake must be rpc request frame"))?;
-    if normalize_method(&connect_req.method) != "connect" {
-        let response = rpc_error_response_frame(
-            &connect_req.id,
-            400,
-            "invalid handshake: first request must be connect",
-            None,
-        );
-        write.send(Message::Text(response.to_string())).await?;
-        write
-            .send(Message::Close(Some(close_frame(
-                1008,
-                "invalid handshake: first request must be connect",
-            ))))
-            .await?;
-        return Ok(());
-    }
-
-    let connect_params: ConnectParamsPayload =
-        serde_json::from_value(connect_req.params.clone())
-            .map_err(|err| anyhow::anyhow!("invalid connect params: {err}"))?;
-    let role = normalize_role(connect_params.role.as_deref())
-        .ok_or_else(|| anyhow::anyhow!("invalid role"))?;
-    let scopes = normalize_scopes(connect_params.scopes);
-    if let Err(reason) = authorize_connect(&settings.auth, connect_params.auth.as_ref()) {
-        let response = rpc_error_response_frame(&connect_req.id, 400, reason, None);
-        write.send(Message::Text(response.to_string())).await?;
-        write
-            .send(Message::Close(Some(close_frame(1008, reason))))
-            .await?;
-        return Ok(());
-    }
+    let wire = Wire::requested(&connect_req.params);
+    let checked = wire.check_request(&handshake_frame).and_then(|_| {
+        if normalize_method(&connect_req.method) != "connect" {
+            return Err("invalid handshake: first request must be connect");
+        }
+        wire.check_connect(&connect_req.params)?;
+        if matches!(settings.auth, ResolvedGatewayAuth::None) && !remote_addr.ip().is_loopback() {
+            return Err("authentication required for remote peers");
+        }
+        if connect_req.params.get("device").is_some() {
+            if wire != Wire::V4 || matches!(settings.auth, ResolvedGatewayAuth::None) {
+                return Err("device proof requires an authenticated v4 connection");
+            }
+            crate::gateway_identity::verify(&connect_req.params, &nonce, now_ms())?;
+        }
+        let params: ConnectParamsPayload =
+            serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
+        let role = normalize_role(params.role.as_deref()).ok_or("invalid role")?;
+        authorize_connect(&settings.auth, params.auth.as_ref())?;
+        Ok((role, normalize_scopes(params.scopes), params.client))
+    });
+    let (role, scopes, client) = match checked {
+        Ok(value) => value,
+        Err(reason) => {
+            let details = if reason.starts_with("protocol mismatch") {
+                Some(json!({"expectedProtocol":PROTOCOL}))
+            } else {
+                None
+            };
+            let response = wire.error(&connect_req.id, 400, reason, details);
+            write.send(Message::Text(response.to_string())).await?;
+            write
+                .send(Message::Close(Some(close_frame(1008, reason))))
+                .await?;
+            return Ok(());
+        }
+    };
 
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
     let writer = tokio::spawn(async move {
@@ -1167,6 +1305,59 @@ async fn handle_connection(
         }
     });
 
+    let mut hello = json!({
+        "type": "hello-ok",
+        "protocol": 1,
+        "server": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "runtime": "openclaw-agent-rs",
+            "connId": conn_id,
+            "host": remote_addr.ip().to_string(),
+            "clientId": client
+                .as_ref()
+                .and_then(|client| client.id.as_deref())
+                .unwrap_or("unknown"),
+        },
+        "features": {
+            "methods": supported_rpc_methods(),
+            "events": supported_gateway_events(&state.decision_event)
+        },
+        "policy": {
+            "maxPayload": MAX_PAYLOAD,
+            "maxBufferedBytes": MAX_PAYLOAD * 2,
+            "tickIntervalMs": settings.tick_interval_ms.max(1)
+        }
+    });
+    if wire == Wire::V4 {
+        let method = match settings.auth {
+            ResolvedGatewayAuth::None => "none",
+            ResolvedGatewayAuth::Token(_) => "token",
+            ResolvedGatewayAuth::Password(_) => "password",
+        };
+        let methods: Vec<_> = supported_rpc_methods()
+            .iter()
+            .copied()
+            .filter(|name| {
+                gateway_catalog::policy(name).is_some_and(|(_, public)| public)
+                    && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
+            })
+            .collect();
+        let events: Vec<_> = supported_gateway_events(&state.decision_event)
+            .into_iter()
+            .filter(|event| has_event_scope(event, &role, &scopes))
+            .collect();
+        hello["protocol"] = json!(PROTOCOL);
+        hello["server"] = json!({"version":env!("CARGO_PKG_VERSION"), "connId":conn_id});
+        hello["auth"] = json!({"method":method,"role":role,"scopes":scopes});
+        hello["features"] = json!({"methods":methods,"events":events});
+        hello["snapshot"] = json!({
+            "presence":[], "health":{},
+            "stateVersion":{"presence":0,"health":0},
+            "uptimeMs":state.started.elapsed().as_millis() as u64
+        });
+    }
+    let hello_resp = wire.success(&connect_req.id, hello);
+    out_tx.send(Message::Text(hello_resp.to_string())).await?;
     state
         .broadcaster
         .register(
@@ -1177,33 +1368,6 @@ async fn handle_connection(
         )
         .await;
 
-    let hello = json!({
-        "type": "hello-ok",
-        "protocol": 1,
-        "server": {
-            "version": env!("CARGO_PKG_VERSION"),
-            "runtime": "openclaw-agent-rs",
-            "connId": conn_id,
-            "host": remote_addr.ip().to_string(),
-            "clientId": connect_params
-                .client
-                .as_ref()
-                .and_then(|client| client.id.as_deref())
-                .unwrap_or("unknown"),
-        },
-        "features": {
-            "methods": supported_rpc_methods(),
-            "events": supported_gateway_events(&state.decision_event)
-        },
-        "policy": {
-            "maxPayload": 25 * 1024 * 1024,
-            "maxBufferedBytes": 50 * 1024 * 1024,
-            "tickIntervalMs": settings.tick_interval_ms
-        }
-    });
-    let hello_resp = rpc_success_response_frame(&connect_req.id, hello);
-    out_tx.send(Message::Text(hello_resp.to_string())).await?;
-
     info!(
         "standalone gateway connected conn_id={} role={} scopes={}",
         conn_id,
@@ -1212,7 +1376,13 @@ async fn handle_connection(
     );
 
     while let Some(inbound) = read.next().await {
-        let inbound = inbound.context("websocket inbound error")?;
+        let inbound = match inbound {
+            Ok(message) => message,
+            Err(err) => {
+                debug!("gateway connection {conn_id} closed: {err}");
+                break;
+            }
+        };
         match inbound {
             Message::Text(text) => {
                 let frame = match parse_frame_text(&text) {
@@ -1229,22 +1399,25 @@ async fn handle_connection(
                             continue;
                         };
                         let method = normalize_method(&req.method);
-                        if let Some(message) = authorize_gateway_method(&method, &role, &scopes) {
-                            let response = rpc_error_response_frame(&req.id, 400, &message, None);
+                        if let Some(message) = wire
+                            .check_request(&frame)
+                            .err()
+                            .map(String::from)
+                            .or_else(|| check_method(wire, &method, &role, &scopes))
+                        {
+                            let response = wire.error(&req.id, 400, &message, None);
                             let _ = out_tx.send(Message::Text(response.to_string())).await;
                             continue;
                         }
 
                         let response = match state.rpc.handle_request(&req).await {
-                            RpcDispatchOutcome::Handled(result) => {
-                                rpc_success_response_frame(&req.id, result)
-                            }
+                            RpcDispatchOutcome::Handled(result) => wire.success(&req.id, result),
                             RpcDispatchOutcome::Error {
                                 code,
                                 message,
                                 details,
-                            } => rpc_error_response_frame(&req.id, code, &message, details),
-                            RpcDispatchOutcome::NotHandled => rpc_error_response_frame(
+                            } => wire.error(&req.id, code, &message, details),
+                            RpcDispatchOutcome::NotHandled => wire.error(
                                 &req.id,
                                 400,
                                 &format!("unknown method: {}", req.method),
@@ -1253,10 +1426,10 @@ async fn handle_connection(
                         };
                         let _ = out_tx.send(Message::Text(response.to_string())).await;
                     }
-                    FrameKind::Event => {
+                    FrameKind::Event if wire == Wire::Legacy => {
                         let _ = process_event_frame(state.clone(), frame).await;
                     }
-                    FrameKind::Resp | FrameKind::Error | FrameKind::Unknown => {}
+                    FrameKind::Event | FrameKind::Resp | FrameKind::Error | FrameKind::Unknown => {}
                 }
             }
             Message::Ping(payload) => {
@@ -1449,20 +1622,9 @@ fn resolve_gateway_auth(gateway: &GatewayConfig) -> ResolvedGatewayAuth {
         .to_owned();
     match mode {
         GatewayAuthMode::None => ResolvedGatewayAuth::None,
-        GatewayAuthMode::Token => {
-            if token.is_empty() {
-                ResolvedGatewayAuth::None
-            } else {
-                ResolvedGatewayAuth::Token(token)
-            }
-        }
-        GatewayAuthMode::Password => {
-            if password.is_empty() {
-                ResolvedGatewayAuth::None
-            } else {
-                ResolvedGatewayAuth::Password(password)
-            }
-        }
+        // Missing explicit credentials must fail closed during live reload.
+        GatewayAuthMode::Token => ResolvedGatewayAuth::Token(token),
+        GatewayAuthMode::Password => ResolvedGatewayAuth::Password(password),
         GatewayAuthMode::Auto => {
             if !password.is_empty() {
                 ResolvedGatewayAuth::Password(password)
@@ -1489,7 +1651,7 @@ fn authorize_connect(
             if provided.is_empty() {
                 return Err("missing gateway token");
             }
-            if provided != expected {
+            if !secret_matches(provided, expected) {
                 return Err("gateway token mismatch");
             }
             Ok(())
@@ -1502,12 +1664,48 @@ fn authorize_connect(
             if provided.is_empty() {
                 return Err("missing gateway password");
             }
-            if provided != expected {
+            if !secret_matches(provided, expected) {
                 return Err("gateway password mismatch");
             }
             Ok(())
         }
     }
+}
+
+// Port of shared/operator-scope-compat. This is an additional restriction;
+// the Rust role and method checks still run even for a compatible grant.
+fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
+    has_scope(scopes, ADMIN_SCOPE)
+        || (required.starts_with("operator.")
+            && (has_scope(scopes, required)
+                || (matches!(
+                    required,
+                    READ_SCOPE
+                        | "operator.talk"
+                        | "operator.cron"
+                        | "operator.sessions.read"
+                        | "operator.sessions.write"
+                ) && has_scope(scopes, WRITE_SCOPE))
+                || (required == "operator.sessions.read"
+                    && (has_scope(scopes, READ_SCOPE)
+                        || has_scope(scopes, "operator.sessions.write")))))
+}
+
+fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    if wire == Wire::V4 {
+        if method == "connect" {
+            return Some("connection already established".to_owned());
+        }
+        if let Some((required, _)) = gateway_catalog::policy(method) {
+            if required == "node" && role != "node" {
+                return Some("unauthorized role".to_owned());
+            }
+            if !operator_scope_satisfied(scopes, required) {
+                return Some(format!("missing scope: {required}"));
+            }
+        }
+    }
+    authorize_gateway_method(method, role, scopes)
 }
 
 fn authorize_gateway_method(method: &str, role: &str, scopes: &[String]) -> Option<String> {
@@ -1845,7 +2043,7 @@ mod tests {
     async fn http_get_json_once(bind: &str, path: &str) -> Result<Value> {
         let mut stream = TcpStream::connect(bind).await?;
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {bind}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {bind}\r\nAuthorization: Bearer cp1-token\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).await?;
         let mut raw = Vec::new();
@@ -1874,7 +2072,7 @@ mod tests {
         let mut stream = TcpStream::connect(bind).await?;
         let body = serde_json::to_vec(payload)?;
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {bind}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {bind}\r\nAuthorization: Bearer cp1-token\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
@@ -1920,6 +2118,223 @@ mod tests {
                 "method {method} should be writable by operator.write scope"
             );
         }
+    }
+
+    #[test]
+    fn control_auth_and_bounded_fixed_length_requests() {
+        use super::{
+            control_authorized, control_headers, parse_http_content_length, ControlHttpRequest,
+            ResolvedGatewayAuth,
+        };
+        let basic = "POST /rpc HTTP/1.1";
+        let mut req = ControlHttpRequest {
+            method: "POST".into(),
+            path: "/rpc".into(),
+            body: vec![],
+            bearer: None,
+            browser_origin: false,
+        };
+        assert!(control_authorized(&ResolvedGatewayAuth::None, &req, true));
+        assert!(!control_authorized(&ResolvedGatewayAuth::None, &req, false));
+        req.browser_origin = true;
+        assert!(!control_authorized(&ResolvedGatewayAuth::None, &req, true));
+        for auth in [
+            ResolvedGatewayAuth::Token("fixture".into()),
+            ResolvedGatewayAuth::Password("fixture".into()),
+        ] {
+            req.bearer = Some("wrong".into());
+            assert!(!control_authorized(&auth, &req, true));
+            req.bearer = Some("fixture".into());
+            assert!(control_authorized(&auth, &req, true));
+        }
+        let bearer = format!("{basic}\r\nAuthorization: Bearer test");
+        assert_eq!(
+            control_headers(&bearer).unwrap(),
+            (Some("test".into()), false)
+        );
+        assert!(control_headers(&format!("{bearer}\r\nauthorization: Bearer other")).is_err());
+        for h in [
+            "Content-Length: -1",
+            "Transfer-Encoding: chunked",
+            "Content-Length: 18446744073709551615",
+            "Content-Length: 4\r\ncontent-length: 2",
+        ] {
+            assert!(parse_http_content_length(&format!("{basic}\r\n{h}")).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_configured_secret_does_not_enable_anonymous_access() {
+        let mut cfg = test_gateway("127.0.0.1:0".into());
+        cfg.token = None;
+        for mode in [GatewayAuthMode::Token, GatewayAuthMode::Password] {
+            cfg.server.auth_mode = mode;
+            assert!(super::authorize_connect(&super::resolve_gateway_auth(&cfg), None).is_err());
+        }
+    }
+
+    async fn next_wire(ws: &mut crate::CliGatewayWsStream) -> Result<Value> {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing response"))??;
+        Ok(serde_json::from_str(frame.to_text()?)?)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally built, trusted OpenClaw gateway-client module and Node 22+"]
+    async fn upstream_gateway_client_v4_interop() -> Result<()> {
+        let input = std::env::var("OPENCLAW_TEST_GATEWAY_CLIENT")?;
+        let module = std::path::Path::new(&input);
+        anyhow::ensure!(
+            module.is_absolute() && module.is_file(),
+            "use a trusted absolute module path"
+        );
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let server = GatewayServer::new(
+            test_gateway(bind),
+            "security.decision".to_owned(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut command = tokio::process::Command::new("node");
+        command
+            .arg("scripts/parity/check-gateway-client.mjs")
+            .arg(module)
+            .arg(url)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let result = tokio::time::timeout(Duration::from_secs(40), command.status()).await;
+        shutdown_tx.send(()).ok();
+        task.await??;
+        anyhow::ensure!(result??.success(), "upstream gateway client failed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn v4_negotiate_authorize_dispatch_and_call_cli() -> Result<()> {
+        use crate::gateway_wire::cli_connect;
+        use clap::Parser;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let server = GatewayServer::new(
+            test_gateway(bind),
+            "security.decision".to_owned(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        let mut trace = Vec::new();
+        let mut connect = cli_connect("v4", Some("cp1-token"), None);
+        connect["params"]["scopes"] = json!(["operator.read"]);
+        let mut previous_nonce = Value::Null;
+        for (field, bad) in [
+            ("maxProtocol", json!(3)),
+            ("role", json!("node")),
+            ("auth", json!({"token":"invalid"})),
+            ("client", json!({"id":"test"})),
+        ] {
+            let mut ws = connect_ws_with_retry(&url).await?;
+            let nonce = next_wire(&mut ws).await?["payload"]["nonce"].clone();
+            assert_ne!(nonce, previous_nonce);
+            previous_nonce = nonce;
+            let mut rejected = connect.clone();
+            rejected["params"][field] = bad;
+            ws.send(Message::Text(rejected.to_string())).await?;
+            let error = next_wire(&mut ws).await?;
+            assert_eq!(error["ok"], false);
+            assert_eq!(error["type"], "res");
+            assert_eq!(error["error"]["code"], "INVALID_REQUEST");
+            assert!(!error.to_string().contains("cp1-token"));
+            trace.push(error);
+            assert!(ws
+                .next()
+                .await
+                .is_some_and(|frame| matches!(frame, Ok(Message::Close(_)))));
+        }
+
+        let mut ws = connect_ws_with_retry(&url).await?;
+        let challenge = next_wire(&mut ws).await?;
+        assert_eq!(challenge["event"], "connect.challenge");
+        trace.push(challenge);
+        ws.send(Message::Text(connect.to_string())).await?;
+        trace.push(connect);
+        let hello = next_wire(&mut ws).await?;
+        crate::gateway_wire::check_hello(&hello).map_err(anyhow::Error::msg)?;
+        assert_eq!(hello["payload"]["auth"]["method"], "token");
+        assert!(hello.get("result").is_none());
+        let names = hello["payload"]["features"]["methods"].as_array().unwrap();
+        assert!(names.contains(&json!("health")));
+        for private in ["config.patch", "sessions.get", "chat.send"] {
+            assert!(!names.contains(&json!(private)));
+        }
+        trace.push(hello);
+
+        for (method, allowed) in [
+            ("config.patch", false),
+            ("connect", false),
+            ("health", true),
+        ] {
+            let frame = json!({"type":"req","id":method,"method":method,"params":{}});
+            ws.send(Message::Text(frame.to_string())).await?;
+            trace.push(frame);
+            let response = next_wire(&mut ws).await?;
+            assert_eq!(response["id"], method);
+            assert_eq!(response["type"], "res");
+            assert_eq!(response["ok"], allowed);
+            assert_eq!(response.get("payload").is_some(), allowed);
+            assert_eq!(response.get("error").is_some(), !allowed);
+            let mut sample = response;
+            if allowed {
+                sample["payload"] = json!({"ok":sample["payload"]["ok"]});
+            }
+            trace.push(sample);
+        }
+        ws.close(None).await?;
+        // Emit only synthetic frames, never real settings or credentials.
+        println!("wire-fixture:{}", serde_json::to_string(&trace)?);
+
+        let cli = crate::Cli::try_parse_from([
+            "openclaw-agent-rs",
+            "--gateway-url",
+            &url,
+            "--gateway-token",
+            "cp1-token",
+            "--config",
+            "tests/nonexistent-v4-test.toml",
+            "gateway",
+            "call",
+            "--live-service",
+            "--method",
+            "health",
+        ])?;
+        let actual = crate::dispatch_gateway_rpc_live(&cli, "health", json!({})).await?;
+        assert!(
+            actual.is_object(),
+            "CLI must consume payload, not legacy result"
+        );
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
     }
 
     #[tokio::test]
@@ -2000,6 +2415,19 @@ mod tests {
         let health = http_get_json(&http_bind, "/health").await?;
         assert_eq!(health.pointer("/ok").and_then(Value::as_bool), Some(true));
         assert!(health.pointer("/result").is_some());
+
+        for endpoint in ["/health", "/rpc", "/webhooks/telegram"] {
+            let mut stream = TcpStream::connect(&http_bind).await?;
+            let method = if endpoint == "/health" { "GET" } else { "POST" };
+            let request = format!(
+                "{method} {endpoint} HTTP/1.1\r\nHost: {http_bind}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await?;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await?;
+            assert!(bytes.starts_with(b"HTTP/1.1 401 Unauthorized"));
+            assert!(!String::from_utf8_lossy(&bytes).contains("cp1-token"));
+        }
 
         let status = http_get_json(&http_bind, "/status").await?;
         assert_eq!(status.pointer("/ok").and_then(Value::as_bool), Some(true));

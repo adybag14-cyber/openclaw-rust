@@ -7,6 +7,7 @@ param(
   [switch]$IncludeGeneratedAt
 )
 
+. (Join-Path $PSScriptRoot "write-parity-text.ps1")
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -80,18 +81,23 @@ function Compare-Surfaces {
 }
 
 $surfaces = [ordered]@{}
-if (Test-Path -LiteralPath $upstreamBaseOut) {
+if ($Surface -in @("base", "both")) {
   [string[]]$upstreamBase = Get-Content -LiteralPath $upstreamBaseOut -Raw | ConvertFrom-Json
   $surfaces["base"] = Compare-Surfaces -UpstreamMethods $upstreamBase -RustMethods $rustMethods
 }
-if (Test-Path -LiteralPath $upstreamHandlersOut) {
+if ($Surface -in @("handlers", "both")) {
   [string[]]$upstreamHandlers = Get-Content -LiteralPath $upstreamHandlersOut -Raw | ConvertFrom-Json
   $surfaces["handlers"] = Compare-Surfaces -UpstreamMethods $upstreamHandlers -RustMethods $rustMethods
 }
 
+$revision = $null
+if (Test-Path -LiteralPath (Join-Path $UpstreamRepoPath ".git")) {
+  $revision = (& git -C $UpstreamRepoPath rev-parse HEAD)
+  if ($LASTEXITCODE -ne 0) { throw "Cannot resolve upstream revision" }
+}
 $result = [ordered]@{
   rustGatewayPath = $RustGatewayPath
-  upstreamRepoPath = $UpstreamRepoPath
+  upstreamRevision = $revision
   rustCount = @($rustMethods).Count
   surfaces = $surfaces
 }
@@ -99,7 +105,7 @@ if ($IncludeGeneratedAt) {
   $result["generatedAtUtc"] = [DateTime]::UtcNow.ToString("o")
 }
 
-$result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $diffOut
+Write-ParityText -Path $diffOut -Text ($result | ConvertTo-Json -Depth 5)
 
 function Format-List {
   param([string[]]$Items)
@@ -138,12 +144,17 @@ Generated (UTC): $(if ($result.Contains("generatedAtUtc")) { $result.generatedAt
 
 ## Summary
 
+This is an exact method-name comparison, not behavioral parity. For current
+registries, base is the advertised core list; handlers includes hidden and
+centrally registered core methods. Runtime plugin additions are not counted.
+
+- Upstream revision: $revision
 - Rust method count: $($result.rustCount)
 - Surfaces compared: $(@($surfaces.Keys).Count)
 
 $($sections -join "`n`n")
 "@
 
-$report | Set-Content -LiteralPath $reportOut
+Write-ParityText -Path $reportOut -Text $report
 
 Write-Output ($result | ConvertTo-Json -Depth 5)

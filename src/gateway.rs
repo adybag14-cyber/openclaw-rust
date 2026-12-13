@@ -1,3 +1,6 @@
+mod chat_reads;
+mod config_lookup;
+mod cron_v4;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -560,6 +563,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "config.schema.lookup",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "config.schema",
                     family: MethodFamily::Config,
                     requires_auth: true,
@@ -734,6 +743,24 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "cron.get",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "cron.scratch.get",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "cron.scratch.set",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
                     name: "cron.list",
                     family: MethodFamily::Cron,
                     requires_auth: true,
@@ -766,6 +793,24 @@ impl MethodRegistry {
                 MethodSpec {
                     name: "cron.runs",
                     family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.message.get",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.startup",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.metadata",
+                    family: MethodFamily::Message,
                     requires_auth: true,
                     min_role: "client",
                 },
@@ -1209,6 +1254,9 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "skills.install",
     "skills.update",
     "secrets.reload",
+    "cron.get",
+    "cron.scratch.get",
+    "cron.scratch.set",
     "cron.list",
     "cron.status",
     "cron.add",
@@ -1259,6 +1307,9 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "exec.approval.request",
     "exec.approval.waitDecision",
     "exec.approval.resolve",
+    "chat.message.get",
+    "chat.startup",
+    "chat.metadata",
     "chat.history",
     "send",
     "poll",
@@ -1269,6 +1320,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "config.set",
     "config.patch",
     "config.apply",
+    "config.schema.lookup",
     "config.schema",
     "logs.tail",
     "sessions.list",
@@ -1695,6 +1747,9 @@ impl RpcDispatcher {
             "skills.install" => self.handle_skills_install(req).await,
             "skills.update" => self.handle_skills_update(req).await,
             "secrets.reload" => self.handle_secrets_reload(req).await,
+            "cron.get" => self.handle_cron_read(req, false).await,
+            "cron.scratch.get" => self.handle_cron_read(req, true).await,
+            "cron.scratch.set" => self.handle_cron_write_scratch(req).await,
             "cron.list" => self.handle_cron_list(req).await,
             "cron.status" => self.handle_cron_status(req).await,
             "cron.add" => self.handle_cron_add(req).await,
@@ -1745,6 +1800,9 @@ impl RpcDispatcher {
             "exec.approval.request" => self.handle_exec_approval_request(req).await,
             "exec.approval.waitdecision" => self.handle_exec_approval_wait_decision(req).await,
             "exec.approval.resolve" => self.handle_exec_approval_resolve(req).await,
+            "chat.message.get" => self.handle_chat_message_get(req).await,
+            "chat.startup" => self.handle_chat_history(req).await,
+            "chat.metadata" => self.handle_chat_metadata(req).await,
             "chat.history" => self.handle_chat_history(req).await,
             "send" => self.handle_send(req).await,
             "poll" => self.handle_poll(req).await,
@@ -1755,6 +1813,7 @@ impl RpcDispatcher {
             "config.set" => self.handle_config_set(req).await,
             "config.patch" => self.handle_config_patch(req).await,
             "config.apply" => self.handle_config_apply(req).await,
+            "config.schema.lookup" => self.handle_config_schema_lookup(req).await,
             "config.schema" => self.handle_config_schema(req).await,
             "logs.tail" => self.handle_logs_tail(req).await,
             "sessions.list" => self.handle_sessions_list(req).await,
@@ -5254,19 +5313,20 @@ impl RpcDispatcher {
         if let Err(err) = self.sync_cron_runtime_from_config().await {
             return RpcDispatchOutcome::bad_request(err);
         }
-        let params = match decode_params::<CronListParams>(&req.params) {
+        let params = match decode_params::<cron_v4::List>(&req.params) {
             Ok(v) => v,
             Err(err) => {
                 return RpcDispatchOutcome::bad_request(format!("invalid cron.list params: {err}"));
             }
         };
-        let jobs = self
-            .cron
-            .list(params.include_disabled.unwrap_or(false))
-            .await;
-        RpcDispatchOutcome::Handled(json!({
-            "jobs": jobs
-        }))
+        if self.sync_agents_runtime_from_config().await.is_err() {
+            return RpcDispatchOutcome::internal_error("agents runtime unavailable");
+        }
+        let default_agent = self.agents.list().await.default_id;
+        match params.page(self.cron.list(true).await, &default_agent) {
+            Ok(page) => RpcDispatchOutcome::Handled(page),
+            Err(e) => RpcDispatchOutcome::bad_request(e),
+        }
     }
 
     async fn handle_cron_status(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
@@ -8345,74 +8405,6 @@ impl RpcDispatcher {
         }
         RpcDispatchOutcome::Handled(json!({
             "ok": true
-        }))
-    }
-
-    async fn handle_chat_history(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_session_runtime_from_config().await {
-            self.system
-                .log_line(format!("session.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("session runtime unavailable");
-        }
-        let params = match decode_params::<ChatHistoryParams>(&req.params) {
-            Ok(value) => value,
-            Err(err) => {
-                return RpcDispatchOutcome::bad_request(format!(
-                    "invalid chat.history params: {err}"
-                ));
-            }
-        };
-        let session_key = canonicalize_session_key(&params.session_key);
-        if session_key.is_empty() {
-            return RpcDispatchOutcome::bad_request("sessionKey is required");
-        }
-        let limit = params.limit.unwrap_or(200).clamp(1, 1_000);
-        let mut send_records = self
-            .sessions
-            .history(Some(&session_key), Some(limit))
-            .await
-            .into_iter()
-            .filter_map(|record| match record.kind {
-                SessionHistoryKind::Send => Some(record),
-                SessionHistoryKind::Decision => None,
-            })
-            .collect::<Vec<_>>();
-        send_records.reverse();
-        let mut messages = Vec::with_capacity(send_records.len());
-        let mut previous_id: Option<String> = None;
-        for (index, record) in send_records.into_iter().enumerate() {
-            let Some(text) = normalize_optional_text(record.text.or(record.command), 12_000) else {
-                continue;
-            };
-            let role = if record
-                .source
-                .as_deref()
-                .map(|value| value.eq_ignore_ascii_case("chat.inject"))
-                .unwrap_or(false)
-            {
-                "assistant"
-            } else {
-                "user"
-            };
-            let message_id = normalize_optional_text(record.request_id, 256)
-                .unwrap_or_else(|| format!("msg-{}-{index}", record.at_ms));
-            messages.push(json!({
-                "id": message_id,
-                "parentId": previous_id.clone(),
-                "role": role,
-                "timestamp": record.at_ms,
-                "content": text
-            }));
-            previous_id = Some(message_id);
-        }
-        let meta = self.sessions.chat_meta(&session_key).await;
-        RpcDispatchOutcome::Handled(json!({
-            "sessionKey": session_key,
-            "sessionId": meta.as_ref().map(|value| value.session_id.clone()),
-            "messages": messages,
-            "thinkingLevel": meta.as_ref().and_then(|value| value.thinking_level.clone()),
-            "verboseLevel": meta.as_ref().and_then(|value| value.verbose_level.clone())
         }))
     }
 
@@ -13449,6 +13441,7 @@ struct CronState {
     enabled: bool,
     store_path: String,
     jobs: HashMap<String, CronJob>,
+    scratch: HashMap<String, cron_v4::Scratch>,
     run_logs: HashMap<String, VecDeque<CronRunLogEntry>>,
 }
 
@@ -13758,6 +13751,8 @@ struct CronStoreDiskState {
     version: u32,
     enabled: bool,
     jobs: Vec<CronJob>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    scratch: std::collections::BTreeMap<String, cron_v4::Scratch>,
 }
 
 impl Default for CronStoreDiskState {
@@ -13766,6 +13761,7 @@ impl Default for CronStoreDiskState {
             version: 1,
             enabled: true,
             jobs: Vec::new(),
+            scratch: Default::default(),
         }
     }
 }
@@ -13777,6 +13773,7 @@ impl CronRegistry {
                 enabled: true,
                 store_path: CRON_STORE_PATH.to_owned(),
                 jobs: HashMap::new(),
+                scratch: HashMap::new(),
                 run_logs: HashMap::new(),
             }),
         }
@@ -13797,9 +13794,13 @@ impl CronRegistry {
                     .map(|job| (job.id.clone(), job))
                     .collect::<HashMap<_, _>>();
                 let active_job_ids = guard.jobs.keys().cloned().collect::<HashSet<_>>();
-                guard
-                    .run_logs
-                    .retain(|job_id, _| active_job_ids.contains(job_id));
+                guard.scratch = loaded
+                    .scratch
+                    .into_iter()
+                    .filter(|(id, _)| active_job_ids.contains(id))
+                    .collect();
+                // IDs can collide across stores. Never retain another store's run log.
+                guard.run_logs.clear();
                 if runtime.enabled.is_none() {
                     guard.enabled = loaded.enabled;
                 }
@@ -13964,6 +13965,7 @@ impl CronRegistry {
                 "cron job not found: {job_id}"
             )));
         }
+        guard.scratch.remove(job_id);
         persist_cron_store_disk_state(&guard)?;
         Ok(CronRemoveResult {
             ok: true,
@@ -14075,6 +14077,7 @@ impl CronRegistry {
 
         if should_delete {
             let _ = guard.jobs.remove(job_id);
+            guard.scratch.remove(job_id);
         } else if should_disable {
             if let Some(job) = guard.jobs.get_mut(job_id) {
                 job.enabled = false;
@@ -24553,14 +24556,7 @@ impl ConfigRegistry {
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "schema": {
-                "type": "object"
-            },
-            "uiHints": {},
-            "version": "rust-parity-1",
-            "generatedAt": now_ms().to_string()
-        })
+        config_lookup::full()
     }
 
     async fn get_snapshot(&self) -> ConfigSnapshot {
@@ -26505,6 +26501,7 @@ fn persist_cron_store_disk_state(state: &CronState) -> Result<(), CronRegistryEr
         version: 1,
         enabled: state.enabled,
         jobs,
+        scratch: state.scratch.clone().into_iter().collect(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         CronRegistryError::Invalid(format!("failed serializing cron store: {err}"))
@@ -27105,13 +27102,6 @@ struct SessionResolveQuery {
 }
 
 #[derive(Debug, Clone)]
-struct ChatSessionMeta {
-    session_id: String,
-    thinking_level: Option<String>,
-    verbose_level: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 struct SessionModelRuntimeState {
     provider_override: Option<String>,
     model_override: Option<String>,
@@ -27435,16 +27425,6 @@ impl SessionRegistry {
             .values()
             .find(|entry| entry.session_id.eq_ignore_ascii_case(session_id))
             .map(|entry| entry.key.clone())
-    }
-
-    async fn chat_meta(&self, session_key: &str) -> Option<ChatSessionMeta> {
-        let guard = self.entries.lock().await;
-        let entry = guard.get(session_key)?;
-        Some(ChatSessionMeta {
-            session_id: entry.session_id.clone(),
-            thinking_level: entry.thinking_level.clone(),
-            verbose_level: entry.verbose_level.clone(),
-        })
     }
 
     async fn resolve_query(&self, query: SessionResolveQuery) -> Option<String> {
@@ -29045,13 +29025,6 @@ struct SkillsUpdateParams {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct CronListParams {
-    #[serde(rename = "includeDisabled", alias = "include_disabled")]
-    include_disabled: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 struct CronStatusParams {}
 
 #[derive(Debug, Deserialize)]
@@ -29211,14 +29184,6 @@ struct UpdateRunParams {
     restart_delay_ms: Option<u64>,
     #[serde(rename = "timeoutMs", alias = "timeout_ms")]
     timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatHistoryParams {
-    #[serde(rename = "sessionKey", alias = "session_key")]
-    session_key: String,
-    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49777,7 +49742,7 @@ mod tests {
         assert!(matches!(out, RpcDispatchOutcome::Handled(_)));
     }
 
-    async fn patch_config_cron(dispatcher: &RpcDispatcher, patch: Value) {
+    pub(super) async fn patch_config_cron(dispatcher: &RpcDispatcher, patch: Value) {
         patch_config(dispatcher, patch).await;
     }
 
