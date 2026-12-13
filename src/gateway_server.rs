@@ -109,6 +109,8 @@ const READ_METHODS: &[&str] = &[
     "sessions.subscribe",
     "sessions.messages.subscribe",
     "sessions.messages.unsubscribe",
+    "session.reactions.list",
+    "session.suggestions.list",
     "sessions.groups.list",
     "sessions.list",
     "sessions.preview",
@@ -131,6 +133,10 @@ const READ_METHODS: &[&str] = &[
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "session.reactions.set",
+    "session.suggestions.add",
+    "session.typing",
+    "session.suggestions.resolve",
     "sessions.fork",
     "sessions.create",
     "sessions.abort",
@@ -1316,19 +1322,29 @@ async fn handle_connection(
         if matches!(settings.auth, ResolvedGatewayAuth::None) && !remote_addr.ip().is_loopback() {
             return Err("authentication required for remote peers");
         }
-        if connect_req.params.get("device").is_some() {
+        let verified_key_id = if connect_req.params.get("device").is_some() {
             if wire != Wire::V4 || matches!(settings.auth, ResolvedGatewayAuth::None) {
                 return Err("device proof requires an authenticated v4 connection");
             }
             crate::gateway_identity::verify(&connect_req.params, &nonce, now_ms())?;
-        }
+            connect_req.params["device"]["id"]
+                .as_str()
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let params: ConnectParamsPayload =
             serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
         let role = normalize_role(params.role.as_deref()).ok_or("invalid role")?;
         authorize_connect(&settings.auth, params.auth.as_ref())?;
-        Ok((role, normalize_scopes(params.scopes), params.client))
+        Ok((
+            role,
+            normalize_scopes(params.scopes),
+            params.client,
+            verified_key_id,
+        ))
     });
-    let (role, scopes, client) = match checked {
+    let (role, scopes, client, verified_key_id) = match checked {
         Ok(value) => value,
         Err(reason) => {
             let details = if reason.starts_with("protocol mismatch") {
@@ -1381,6 +1397,14 @@ async fn handle_connection(
         .local_chat
         .as_ref()
         .filter(|_| !matches!(settings.auth, ResolvedGatewayAuth::None));
+    let principal = verified_key_id
+        .filter(|_| role == "operator")
+        .map(
+            |verified_key_id| crate::gateway::session_feedback::Principal {
+                verified_key_id,
+                admin: has_scope(&scopes, ADMIN_SCOPE),
+            },
+        );
     let live_updates = wire == Wire::V4
         && !matches!(settings.auth, ResolvedGatewayAuth::None)
         && role == "operator"
@@ -1408,6 +1432,7 @@ async fn handle_connection(
                                 | "sessions.messages.subscribe"
                                 | "sessions.messages.unsubscribe"
                         ))
+                    && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
                     && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
@@ -1417,6 +1442,13 @@ async fn handle_connection(
             .into_iter()
             .filter(|event| has_event_scope(event, &role, &scopes))
             .collect();
+        if live_updates && principal.is_some() {
+            events.extend([
+                "session.reaction".to_string(),
+                "session.suggestion".to_string(),
+                "session.typing".to_string(),
+            ]);
+        }
         if live_updates {
             events.extend([
                 "sessions.changed".to_string(),
@@ -1452,7 +1484,7 @@ async fn handle_connection(
         scopes.join(",")
     );
 
-    let mut subscriptions = crate::gateway::session_streams::Streams::default();
+    let mut subscriptions = crate::gateway::session_streams::Streams::for_device(principal);
     'connection: loop {
         let inbound = tokio::select! {
             next=read.next()=>match next{Some(frame)=>frame,None=>break},
@@ -1533,6 +1565,11 @@ async fn handle_connection(
                                     &req,
                                     live_updates.then_some(&mut subscriptions),
                                 )
+                                .await
+                        } else if crate::gateway::session_feedback::is_feedback(&method) {
+                            state
+                                .rpc
+                                .handle_feedback(&req, subscriptions.principal.as_ref())
                                 .await
                         } else if method.starts_with("sessions.groups.") {
                             let admin = has_scope(&scopes, ADMIN_SCOPE)

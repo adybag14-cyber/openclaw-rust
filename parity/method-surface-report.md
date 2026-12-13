@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 165
+- Rust method count: 171
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 165
-- Shared methods: 121
-- Coverage vs upstream: 21.61%
+- Rust method count: 171
+- Shared methods: 127
+- Coverage vs upstream: 22.68%
 
 ### Missing In Rust
 
@@ -247,12 +247,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.members.remove`
 - `session.members.setAccess`
 - `session.publicShare.set`
-- `session.reactions.list`
-- `session.reactions.set`
-- `session.suggestions.add`
-- `session.suggestions.list`
-- `session.suggestions.resolve`
-- `session.typing`
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
@@ -511,9 +505,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 165
-- Shared methods: 132
-- Coverage vs upstream: 22.49%
+- Rust method count: 171
+- Shared methods: 138
+- Coverage vs upstream: 23.51%
 
 ### Missing In Rust
 
@@ -755,12 +749,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.members.remove`
 - `session.members.setAccess`
 - `session.publicShare.set`
-- `session.reactions.list`
-- `session.reactions.set`
-- `session.suggestions.add`
-- `session.suggestions.list`
-- `session.suggestions.resolve`
-- `session.typing`
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`

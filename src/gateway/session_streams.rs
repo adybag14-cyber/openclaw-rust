@@ -11,11 +11,13 @@ struct Update {
     key: Option<String>,
     reason: &'static str,
     message: Option<Value>,
+    notice: Option<session_feedback::Notice>,
     at: u64,
 }
 
 pub(super) struct Publisher {
     next: AtomicU64,
+    pub(super) typing: session_feedback::TypingLimits,
     events: broadcast::Sender<Arc<Update>>,
 }
 
@@ -23,6 +25,7 @@ impl Publisher {
     pub(super) fn new() -> Self {
         Self {
             next: AtomicU64::new(1),
+            typing: Default::default(),
             events: broadcast::channel(CAPACITY).0,
         }
     }
@@ -37,8 +40,26 @@ impl Publisher {
             key,
             reason,
             message,
+            notice: None,
             at: now_ms(),
         }));
+    }
+
+    pub(super) fn feedback(&self, key: String, notice: session_feedback::Notice) -> bool {
+        if self.events.receiver_count() == 0 {
+            return false;
+        }
+        let serial = self.next.fetch_add(1, Ordering::SeqCst);
+        self.events
+            .send(Arc::new(Update {
+                serial,
+                key: Some(key),
+                reason: "feedback",
+                message: None,
+                notice: Some(notice),
+                at: now_ms(),
+            }))
+            .is_ok()
     }
 
     pub(super) fn changed(&self, reason: &'static str, key: Option<&str>) {
@@ -78,12 +99,20 @@ impl Publisher {
 
 #[derive(Default)]
 pub(crate) struct Streams {
+    pub(crate) principal: Option<session_feedback::Principal>,
     receiver: Option<broadcast::Receiver<Arc<Update>>>,
     catalog: Option<u64>,
     keys: HashMap<(String, Option<String>), u64>,
 }
 
 impl Streams {
+    pub(crate) fn for_device(principal: Option<session_feedback::Principal>) -> Self {
+        Self {
+            principal,
+            ..Self::default()
+        }
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Vec<Value>, ()> {
         let Some(reader) = self.receiver.as_mut() else {
             return std::future::pending().await;
@@ -101,6 +130,14 @@ impl Streams {
                     .iter()
                     .any(|((key, _), start)| key == k && *start <= update.serial)
             });
+            if let Some(notice) = &update.notice {
+                if watching && notice.visible(self.principal.as_ref()) {
+                    return Ok(vec![
+                        json!({"type":"event","event":notice.event,"payload":notice.payload}),
+                    ]);
+                }
+                continue;
+            }
             let mut frames = Vec::new();
             if watching {
                 if let Some(message) = &update.message {

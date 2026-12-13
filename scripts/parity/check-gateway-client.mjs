@@ -21,8 +21,12 @@ for (const [deviceIdentity, scope] of [
   const turn = Promise.withResolvers();
   const feed = Promise.withResolvers();
   const changed = Promise.withResolvers();
+  const reacted = Promise.withResolvers();
+  const proposed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
+      if(event.event==="session.reaction" && event.payload?.action==="added") reacted.resolve(event.payload);
+      if(event.event==="session.suggestion" && event.payload?.action==="added") proposed.resolve(event.payload);
       if (event.event === "session.message" && event.payload?.messageId === "sdk-turn:assistant") feed.resolve(event.payload);
       if (event.event === "sessions.changed" && event.payload?.reason === "new") changed.resolve(event.payload);
       if (event.event === "chat" && event.payload?.runId === "sdk-turn") turn.resolve(event.payload);
@@ -88,6 +92,9 @@ for (const [deviceIdentity, scope] of [
     assert.equal(live.subscribed,true);
     assert(Array.isArray(live.list.sessions));
     await assert.rejects(client.request("sessions.subscribe", {includeMessageBodies:true}),/specific session/i);
+    assert.equal(hello.features.methods.includes("session.reactions.list"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("session.suggestions.add"),!!deviceIdentity && scope==="operator.write");
+    if(!deviceIdentity) await assert.rejects(client.request("session.reactions.list",{sessionKey:"main"}),/signed/i);
     const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
     assert(hello.features.methods.includes("sessions.groups.list"));
     assert(!hello.features.methods.includes("sessions.groups.defaults"));
@@ -134,6 +141,20 @@ for (const [deviceIdentity, scope] of [
       const pushed=await Promise.race([feed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing subscriber body")),3000).unref())]);
       assert.equal(pushed.sessionKey,key);
       assert.equal(pushed.message.content,done.message.content);
+      const typing={sessionKey:key,sessionId:created.sessionId,typing:true};
+      assert.equal((await client.request("session.typing",typing)).broadcast,true);
+      assert.equal((await client.request("session.typing",{...typing,typing:false})).broadcast,true);
+      const reaction={sessionKey:key,messageId:pushed.messageId,emoji:"👍"};
+      assert.equal((await client.request("session.reactions.set",reaction)).reactions[0].count,1);
+      const waitFor = promise => Promise.race([promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing session feedback event")),3000).unref())]);
+      assert.equal((await waitFor(reacted.promise)).messageId,pushed.messageId);
+      const posted=await client.request("session.suggestions.add",{sessionKey:key,text:"a draft"});
+      assert.equal((await waitFor(proposed.promise)).suggestion.id,posted.suggestion.id);
+      assert.notEqual(posted.suggestion.author.id,identity.deviceId);
+      const draftKey={sessionKey:key,id:posted.suggestion.id};
+      await assert.rejects(client.request("session.suggestions.resolve",{...draftKey,resolution:"send"}),/dispatch/i);
+      assert.equal((await client.request("session.suggestions.resolve",{...draftKey,resolution:"dismiss"})).suggestion.state,"dismissed");
+      assert.deepEqual((await client.request("session.suggestions.list",{sessionKey:key})).suggestions,[]);
       assert.equal((await client.request("sessions.messages.unsubscribe",watch)).subscribed,false);
       assert.equal(done.state,"final");
       assert.equal(done.message.content,"SDK loopback response");

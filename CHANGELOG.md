@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Support signed local reactions and private suggestions with scoped live updates, without external mirroring or automatic sends.
 - Add bounded v4 browsing and UTF-8 preview for in-memory agent workspace documents. Disk roots are not exposed.
 - Support provider v2 search, scoped references, bounded line reads and status for retained agent text; block anonymous memory reads.
 - Add bounded cron run metadata, filterable v4 pages and atomic scheduler snapshot commits.

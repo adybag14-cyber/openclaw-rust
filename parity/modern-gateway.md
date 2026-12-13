@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 132 / 584 | 121 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 132 / 587 | 121 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 138 / 584 | 127 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 138 / 587 | 127 / 560 |
 
-These are exact-name intersections with 165 registered local routes, up from
+These are exact-name intersections with 171 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -116,6 +116,23 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   subagent and cron flags). It reports truncation when the result or scan
   budget is reached (25 hits, 2,000 sessions, 8 MiB text). No remote
   catalog, archived file fallback, delegated recall or pending-input receipts.
+- `session.reactions.list/set` and `session.suggestions.add/list/resolve`
+  require a verified v4 device proof **and** the gateway credential.
+  Reads and mutations respect operator read/write scopes. The identity is
+  a session-specific pseudonym for the verified key, not a pairing record.
+  Reactions attach only to projected messages on the active path (up to 512
+  per session), and never mirror to another service. At most 32 pending
+  suggestions or 256 KiB are retained per session. Only their author and
+  signed administrators may read or resolve them (edit or dismiss, not
+  automatic send or queue). They never enter the model prompt. Keyed,
+  signed subscribers get matching events; a roster feed is insufficient.
+  Reset drops feedback and forks start empty. No team membership or
+  shared-resident authorization model is implied.
+- Signed local `session.typing` can push transient hints to signed
+  subscribers for the selected session only. Previews are optional and
+  limited to 400 code points; cursors index UTF-16. Throttled and stale
+  hints are dropped rather than deferred. The server does not write them
+  to the transcript. A broadcast indicates enqueue, not a delivery receipt.
 - `agents.workspace.list` and `agents.workspace.get` require a credential
   on the standalone server. They expose only the existing, flat document set
   of `memory://` agents, never directory traversal or files from host disk.
@@ -258,7 +275,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -270,7 +287,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 44 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 56 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

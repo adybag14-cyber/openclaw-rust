@@ -6,6 +6,7 @@ mod discovery;
 pub(crate) mod local_chat;
 mod memory_provider;
 mod session_branches;
+pub(crate) mod session_feedback;
 mod session_groups;
 mod session_list;
 mod session_ops;
@@ -694,6 +695,42 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.fork",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.reactions.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.reactions.set",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.add",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.resolve",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.typing",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1498,6 +1535,12 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.branches.switch",
     "sessions.rewind",
     "sessions.fork",
+    "session.reactions.list",
+    "session.reactions.set",
+    "session.suggestions.list",
+    "session.suggestions.add",
+    "session.suggestions.resolve",
+    "session.typing",
     "sessions.groups.list",
     "sessions.groups.create",
     "sessions.groups.put",
@@ -2016,6 +2059,12 @@ impl RpcDispatcher {
             "sessions.branches.switch" => self.handle_session_branch(req).await,
             "sessions.rewind" => self.handle_session_branch(req).await,
             "sessions.fork" => self.handle_session_branch(req).await,
+            "session.reactions.list" => self.handle_feedback(req, None).await,
+            "session.reactions.set" => self.handle_feedback(req, None).await,
+            "session.suggestions.list" => self.handle_feedback(req, None).await,
+            "session.suggestions.add" => self.handle_feedback(req, None).await,
+            "session.suggestions.resolve" => self.handle_feedback(req, None).await,
+            "session.typing" => self.handle_feedback(req, None).await,
             "sessions.groups.list" => self.handle_session_groups(req, true).await,
             "sessions.groups.create" => self.handle_session_groups(req, true).await,
             "sessions.groups.put" => self.handle_session_groups(req, true).await,
@@ -27977,6 +28026,7 @@ impl SessionRegistry {
         entry.session_id = next_session_id();
         entry.history.clear();
         entry.alternate_paths.clear();
+        entry.feedback = Default::default();
         let reset = SessionReset {
             session: entry.to_view(false, false),
             reason,
@@ -28267,6 +28317,8 @@ struct SessionEntry {
     auth_profile_override_compaction_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     alternate_paths: Vec<Vec<SessionHistoryEvent>>,
+    #[serde(default, skip_serializing_if = "session_feedback::Feedback::is_empty")]
+    feedback: session_feedback::Feedback,
     history: VecDeque<SessionHistoryEvent>,
 }
 
@@ -28314,6 +28366,7 @@ impl SessionEntry {
             auth_profile_override_source: None,
             auth_profile_override_compaction_count: None,
             alternate_paths: Vec::new(),
+            feedback: Default::default(),
             history: VecDeque::new(),
         }
     }
