@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 184
+- Rust method count: 192
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 184
-- Shared methods: 140
-- Coverage vs upstream: 25%
+- Rust method count: 192
+- Shared methods: 148
+- Coverage vs upstream: 26.43%
 
 ### Missing In Rust
 
@@ -72,7 +72,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `conversations.send`
 - `conversations.turn`
 - `conversations.turn.cancel`
-- `cron.acknowledgeFailure`
 - `cron.bind`
 - `cron.history`
 - `debugProxy.capture`
@@ -410,20 +409,13 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.linkAuthProfile`
 - `users.linkChannelIdentity`
 - `users.linkEmail`
-- `users.list`
 - `users.listAuthLinks`
 - `users.listChannelIdentities`
 - `users.listModelAccounts`
 - `users.mentionable`
 - `users.merge`
-- `users.personalFile.get`
-- `users.personalFile.set`
-- `users.prefs.get`
-- `users.prefs.set`
 - `users.selectModelAccount`
-- `users.self`
 - `users.setAvatar`
-- `users.setDisplayName`
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`
@@ -492,9 +484,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 184
-- Shared methods: 151
-- Coverage vs upstream: 25.72%
+- Rust method count: 192
+- Shared methods: 159
+- Coverage vs upstream: 27.09%
 
 ### Missing In Rust
 
@@ -551,7 +543,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `conversations.send`
 - `conversations.turn`
 - `conversations.turn.cancel`
-- `cron.acknowledgeFailure`
 - `cron.bind`
 - `cron.history`
 - `debugProxy.capture`
@@ -903,20 +894,13 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.linkAuthProfile`
 - `users.linkChannelIdentity`
 - `users.linkEmail`
-- `users.list`
 - `users.listAuthLinks`
 - `users.listChannelIdentities`
 - `users.listModelAccounts`
 - `users.mentionable`
 - `users.merge`
-- `users.personalFile.get`
-- `users.personalFile.set`
-- `users.prefs.get`
-- `users.prefs.set`
 - `users.selectModelAccount`
-- `users.self`
 - `users.setAvatar`
-- `users.setDisplayName`
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`

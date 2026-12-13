@@ -49,6 +49,24 @@ for (const [deviceIdentity, scope] of [
     assert.equal(hello.auth.method, "token");
     assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
+    assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
+    if (deviceIdentity) {
+      const {profile} = await client.request("users.self",{});
+      assert.match(profile.id,/^[a-f0-9]{64}$/u);
+      const key="ui.localSdk";
+      if (scope==="operator.read") {
+        const saved=await client.request("users.prefs.set",{entries:{[key]:true},expectedEntries:{[key]:null}});
+        assert.equal(saved.status,"ok");
+        const renamed=await client.request("users.setDisplayName",{profileId:profile.id,displayName:"SDK device"});
+        assert.equal(renamed.profile.displayName,"SDK device");
+      } else {
+        assert.equal(profile.displayName,"SDK device");
+        const pref=await client.request("users.prefs.get",{keys:[key]});
+        assert.equal(pref.entries[key],true);
+      }
+    } else {
+      await assert.rejects(client.request("users.self",{}),/signed/i);
+    }
     assert(!hello.features.methods.includes("sessions.get")); // core but hidden
     assert(hello.features.methods.includes("sessions.describe"));
     assert(hello.features.methods.includes("sessions.search"));

@@ -37,6 +37,9 @@ pub struct LocalChatConfig {
 pub struct GatewayServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_chat: Option<LocalChatConfig>,
+    /// Optional private file for signed, loopback-only device preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_profiles_path: Option<std::path::PathBuf>,
     #[serde(default = "default_gateway_server_bind")]
     pub bind: String,
     #[serde(default)]
@@ -57,6 +60,7 @@ impl Default for GatewayServerConfig {
     fn default() -> Self {
         Self {
             local_chat: None,
+            device_profiles_path: None,
             bind: default_gateway_server_bind(),
             http_bind: None,
             auth_mode: default_gateway_auth_mode(),
@@ -381,6 +385,7 @@ impl Default for Config {
                 runtime_mode: default_gateway_runtime_mode(),
                 server: GatewayServerConfig {
                     local_chat: None,
+                    device_profiles_path: None,
                     bind: default_gateway_server_bind(),
                     http_bind: None,
                     auth_mode: default_gateway_auth_mode(),

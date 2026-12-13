@@ -24,6 +24,7 @@ const groups = {
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
   "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],
   "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
+  "users-fixture:": ["UsersSelf","UsersSetDisplayName","UsersList","UsersPrefsSet","UsersPrefsSet","UsersPrefsGet","UsersPersonalFileGet","UsersPersonalFileSet","UsersPersonalFileGet"],
   "projects-fixture:": ["ProjectsRegister","ProjectsRegister","ProjectsRename","ProjectsList","ProjectsRemove"],
   "config-fixture:": ["ConfigSchemaResponseSchema","ConfigSchemaLookup","ConfigSchemaLookup"],
 };

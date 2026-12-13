@@ -5,6 +5,7 @@ mod cron_runs;
 mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
+pub(crate) mod local_profiles;
 mod memory_provider;
 mod openai_audio;
 mod openai_direct;
@@ -638,6 +639,54 @@ impl MethodRegistry {
                 MethodSpec {
                     name: "projects.remove",
                     family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.self",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.setdisplayname",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.personalfile.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.personalfile.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.prefs.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.prefs.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "cron.acknowledgefailure",
+                    family: MethodFamily::Cron,
                     requires_auth: true,
                     min_role: "client",
                 },
@@ -1615,6 +1664,14 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "projects.register",
     "projects.rename",
     "projects.remove",
+    "users.list",
+    "users.self",
+    "users.setDisplayName",
+    "users.personalFile.get",
+    "users.personalFile.set",
+    "users.prefs.get",
+    "users.prefs.set",
+    "cron.acknowledgeFailure",
     "config.get",
     "config.set",
     "config.patch",
@@ -2148,6 +2205,14 @@ impl RpcDispatcher {
             "projects.register" => self.local_projects(req).await,
             "projects.rename" => self.local_projects(req).await,
             "projects.remove" => self.local_projects(req).await,
+            "users.list" => self.local_profile(req, None, None).await,
+            "users.self" => self.local_profile(req, None, None).await,
+            "users.setdisplayname" => self.local_profile(req, None, None).await,
+            "users.personalfile.get" => self.local_profile(req, None, None).await,
+            "users.personalfile.set" => self.local_profile(req, None, None).await,
+            "users.prefs.get" => self.local_profile(req, None, None).await,
+            "users.prefs.set" => self.local_profile(req, None, None).await,
+            "cron.acknowledgefailure" => self.local_profile(req, None, None).await,
             "config.get" => self.config_view(req, true).await,
             "config.set" => self.handle_config_set(req).await,
             "config.patch" => self.handle_config_patch(req).await,

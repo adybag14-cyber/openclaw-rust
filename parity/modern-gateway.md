@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 151 / 584 | 140 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 151 / 587 | 140 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 159 / 584 | 148 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 159 / 587 | 148 / 560 |
 
-These are exact-name intersections with 184 registered local routes, up from
+These are exact-name intersections with 192 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -68,6 +68,36 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   current secret values. Dotted properties, array indices, wildcards and
   sensitive hints work for the supported subset. `.` selects the root.
   The schema describes the gateway document, not the bootstrap TOML file.
+
+### Optional signed-device profiles
+
+Profiles are off unless `device_profiles_path` is set in the local TOML
+`[gateway.server]` table. Choose a new absolute filename in a **private**,
+trusted local directory, separate from configuration and session stores.
+Restart the standalone server to change this setting. Credentialed loopback
+and a valid v4 device proof are required: the gateway credential alone does
+not select a profile. Back up the file and keep one writer. Contents are
+plaintext; Windows inherits the parent directory ACL. The Unix file must
+not be accessible by group or other users. Link paths are refused.
+
+- `users.self` and `users.setDisplayName` select the verified device. A
+  profile ID in the request cannot select another device. `users.list`
+  returns the current profile, or public device summaries to an admin.
+  There are no accounts, email links, external roles or Git identities.
+- `users.prefs.get` and `users.prefs.set` handle selected keys, compare
+  `expectedEntries`, return conflicts and delete with null. Up to 32 changes
+  per call, 128 keys per profile and 4 KiB encoded JSON per value. Background,
+  attribution identity and automation-dismissal metadata are not generally
+  writable. `cron.acknowledgeFailure` uses a current local job and updates
+  only the caller's dismissal preference, never the job.
+- `users.personalFile.get` and `users.personalFile.set` support one private
+  note for the local main agent, up to 4,000 UTF-16 units. Pass null as
+  `expectedHash` for an absent note or its prior SHA-256 when editing.
+  Notes are not sent to a model or used as instructions. Profile data does
+  not enter the ordinary agent workspace.
+- The file holds at most 64 device profiles and 4 MiB total. A new device
+  key creates a different identity. This is not a migration of an upstream
+  account database. Cross-device sync and preference notifications are absent.
 
 ### Config revisions and local projects
 
@@ -349,7 +379,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
@@ -362,8 +392,8 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 72 RPC/event
-result samples for chat, scratch, configuration, projects, sessions, files, models and tools. The fixture trace contains
+13 gateway envelopes (including separate connect and hello checks) and 81 RPC/event
+result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 
 Regenerate the static snapshot only from a reviewed clean revision. The

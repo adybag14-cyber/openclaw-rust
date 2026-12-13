@@ -132,6 +132,14 @@ const READ_METHODS: &[&str] = &[
     "chat.message.get",
     "chat.startup",
     "chat.metadata",
+    "users.list",
+    "users.self",
+    "users.setdisplayname",
+    "users.personalfile.get",
+    "users.personalfile.set",
+    "users.prefs.get",
+    "users.prefs.set",
+    "cron.acknowledgefailure",
     "projects.list",
     "config.get",
     "config.schema",
@@ -244,6 +252,7 @@ struct ConnectedClient {
 }
 
 struct ServerState {
+    profiles: Option<crate::gateway::local_profiles::Store>,
     local_chat: Option<Arc<crate::gateway::local_chat::LocalChat>>,
     started: std::time::Instant,
     decision_event: String,
@@ -357,6 +366,19 @@ impl GatewayServer {
             .context("failed reading bound address")?;
         info!("standalone gateway listening on ws://{bound_addr}");
 
+        let profiles = if let Some(path) = self.gateway.server.device_profiles_path.as_deref() {
+            anyhow::ensure!(
+                bound_addr.ip().is_loopback()
+                    && !matches!(
+                        resolve_gateway_auth(&self.gateway),
+                        ResolvedGatewayAuth::None
+                    ),
+                "local device profiles require an authenticated loopback gateway"
+            );
+            Some(crate::gateway::local_profiles::Store::open(path)?)
+        } else {
+            None
+        };
         let local_chat = if let Some(config) = &self.gateway.server.local_chat {
             anyhow::ensure!(
                 bound_addr.ip().is_loopback()
@@ -376,6 +398,7 @@ impl GatewayServer {
         let live_settings = Arc::new(Mutex::new(LiveServerSettings::from_gateway(&self.gateway)));
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
+            profiles,
             local_chat,
             started: std::time::Instant::now(),
             decision_event: self.decision_event.clone(),
@@ -755,6 +778,14 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
             "memory.search"
                 | "sessions.patchmany"
                 | "sessions.patch"
+                | "users.list"
+                | "users.self"
+                | "users.setdisplayname"
+                | "users.personalfile.get"
+                | "users.personalfile.set"
+                | "users.prefs.get"
+                | "users.prefs.set"
+                | "cron.acknowledgefailure"
                 | "projects.list"
                 | "projects.register"
                 | "projects.rename"
@@ -1474,6 +1505,8 @@ async fn handle_connection(
                                 | "sessions.messages.subscribe"
                                 | "sessions.messages.unsubscribe"
                         ))
+                    && (!crate::gateway::local_profiles::handles(name)
+                        || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
                     && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
@@ -1606,6 +1639,15 @@ async fn handle_connection(
                                 .handle_subscription(
                                     &req,
                                     live_updates.then_some(&mut subscriptions),
+                                )
+                                .await
+                        } else if crate::gateway::local_profiles::handles(&method) {
+                            state
+                                .rpc
+                                .local_profile(
+                                    &req,
+                                    state.profiles.as_ref(),
+                                    subscriptions.principal.as_ref(),
                                 )
                                 .await
                         } else if method == "config.get" {
@@ -2171,6 +2213,7 @@ mod tests {
             runtime_mode: GatewayRuntimeMode::StandaloneServer,
             server: GatewayServerConfig {
                 local_chat: None,
+                device_profiles_path: None,
                 bind,
                 http_bind: None,
                 auth_mode: GatewayAuthMode::Token,
@@ -2436,6 +2479,14 @@ mod tests {
             " MEMORY.SEARCH ",
             " Sessions.PatchMany ",
             "sessions.patch",
+            "users.list",
+            "users.self",
+            "users.setDisplayName",
+            "users.personalFile.get",
+            "users.personalFile.set",
+            "users.prefs.get",
+            "users.prefs.set",
+            "cron.acknowledgeFailure",
             " Projects.List ",
             "projects.register",
             "projects.rename",
@@ -2688,6 +2739,13 @@ mod tests {
         let url = format!("ws://{bind}");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let mut gateway = test_gateway(bind);
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| anyhow::anyhow!("test entropy"))?;
+        let store = std::env::temp_dir().join(format!(
+            "sdk-device-{:032x}.json",
+            u128::from_le_bytes(random)
+        ));
+        gateway.server.device_profiles_path = Some(store.clone());
         gateway.server.local_chat = Some(crate::config::LocalChatConfig {
             address: listener.local_addr()?,
             model: "sdk-test".into(),
@@ -2729,6 +2787,7 @@ mod tests {
         task.await??;
         anyhow::ensure!(result??.success(), "upstream gateway client failed");
         let input = tokio::time::timeout(Duration::from_secs(4), mock).await???;
+        std::fs::remove_file(store)?;
         assert_eq!(input["model"], "sdk-test");
         assert_eq!(input["messages"][0]["content"], "SDK loopback question");
         Ok(())
