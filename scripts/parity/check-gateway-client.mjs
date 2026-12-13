@@ -14,11 +14,13 @@ const identity = {
   publicKeyPem: publicKey.export({type:"spki",format:"pem"}),
   privateKeyPem: privateKey.export({type:"pkcs8",format:"pem"}),
 };
-for (const deviceIdentity of [null, identity]) {
+for (const [deviceIdentity, scope] of [
+  [null, "operator.read"], [identity, "operator.read"], [identity, "operator.write"],
+]) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const client = new GatewayClient({
     url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
-    platform: "linux", scopes:["operator.read"], deviceIdentity,
+    platform: "linux", scopes:[scope], deviceIdentity,
     hostDeps: {
       signDevicePayload: (key, payload) => sign(null, Buffer.from(payload), key).toString("base64url"),
       publicKeyRawBase64UrlFromPem: () => pub.toString("base64url"),
@@ -33,17 +35,42 @@ for (const deviceIdentity of [null, identity]) {
     const hello = await promise;
     assert.equal(hello.protocol, 4);
     assert.equal(hello.auth.method, "token");
-    assert.deepEqual(hello.auth.scopes, ["operator.read"]);
+    assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
-    assert(!hello.features.methods.includes("cron.scratch.set"));
+    assert(!hello.features.methods.includes("sessions.get")); // core but hidden
+    assert(hello.features.methods.includes("sessions.describe"));
+    assert(hello.features.methods.includes("sessions.search"));
+    assert(hello.features.methods.includes("tools.effective"));
+    const models = await client.request("models.list", { provider:"openai", includeDetails:true });
+    const astra = models.models.find(row => row.id === "gpt-6.3-astra");
+    assert.equal(astra.thinkingDefault,"medium");
+    assert(!("fallbackProviders" in astra));
+    const tools = await client.request("tools.effective", { sessionKey:"main" });
+    assert.equal(tools.toolAccess.checked,"local-config");
+    assert(tools.groups.some(group => group.id === "core"));
+    await assert.rejects(client.request("memory.search", {query:""}), /invalid/i);
+    assert.equal(hello.features.methods.includes("sessions.create"), scope === "operator.write");
     assert.equal((await client.request("health", {})).ok, true);
     const page = await client.request("cron.list", { limit: 1, compact: true });
     assert.equal(page.total, 0);
     assert.match(page.snapshotRevision, /^sha256:/u);
     const chat = await client.request("chat.startup", { sessionKey: "main" });
     assert(Array.isArray(chat.messages));
-    await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
-    console.log("GatewayClient v4: health, cron.list, chat.startup, scope denial OK; signed=",!!deviceIdentity);
+    const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry" };
+    if (scope === "operator.read") {
+      await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
+      await assert.rejects(client.request("sessions.create", draft), /scope/i);
+    } else {
+      const created = await client.request("sessions.create", draft);
+      assert.equal(created.runStarted,false);
+      const key = created.key;
+      assert.equal((await client.request("sessions.create", draft)).key,key);
+      assert.equal((await client.request("sessions.describe",{ key })).session.displayName,draft.displayName);
+      assert.deepEqual((await client.request("sessions.get",{ key })).messages,[]);
+      assert.deepEqual((await client.request("sessions.search",{ query:"not here", sessionKeys:[key] })).results,[]);
+      await assert.rejects(client.request("sessions.create", {cwd:"."}), /invalid|unsupported|unknown/i);
+    }
+    console.log("GatewayClient v4: cron, chat, sessions, scope checks OK;",scope,"signed=",!!deviceIdentity);
   } finally {
     clearTimeout(timer);
     await client.stopAndWait({ timeoutMs: 2000 });

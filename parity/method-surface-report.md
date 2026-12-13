@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 140
+- Rust method count: 146
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 140
-- Shared methods: 97
-- Coverage vs upstream: 17.32%
+- Rust method count: 146
+- Shared methods: 102
+- Coverage vs upstream: 18.21%
 
 ### Missing In Rust
 
@@ -145,7 +145,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `mcp.authStatus`
 - `mcp.events.list`
 - `memory.get`
-- `memory.search`
 - `memory.search.owner`
 - `memory.status`
 - `mentions.dismiss`
@@ -276,8 +275,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.companion.ask`
 - `sessions.companion.reset`
 - `sessions.companion.state`
-- `sessions.create`
-- `sessions.describe`
 - `sessions.diff`
 - `sessions.dispatch`
 - `sessions.files.assets`
@@ -316,7 +313,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
 - `sessions.rewind`
-- `sessions.search`
 - `sessions.setInvolvement`
 - `sessions.steerActive`
 - `sessions.steerTarget`
@@ -409,7 +405,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `themes.import`
 - `themes.list`
 - `themes.set`
-- `tools.effective`
 - `tools.github.authorize.cancel`
 - `tools.github.authorize.poll`
 - `tools.github.authorize.start`
@@ -523,6 +518,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `poll`
 - `push.test`
 - `session.status`
+- `sessions.get`
 - `sessions.history`
 - `sessions.resolve`
 - `sessions.usage`
@@ -534,9 +530,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 140
-- Shared methods: 107
-- Coverage vs upstream: 18.23%
+- Rust method count: 146
+- Shared methods: 113
+- Coverage vs upstream: 19.25%
 
 ### Missing In Rust
 
@@ -670,7 +666,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `mcp.authStatus`
 - `mcp.events.list`
 - `memory.get`
-- `memory.search`
 - `memory.search.owner`
 - `memory.status`
 - `mentions.dismiss`
@@ -807,8 +802,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.companion.ask`
 - `sessions.companion.reset`
 - `sessions.companion.state`
-- `sessions.create`
-- `sessions.describe`
 - `sessions.diff`
 - `sessions.dispatch`
 - `sessions.files.assets`
@@ -821,7 +814,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.files.set`
 - `sessions.files.stat`
 - `sessions.fork`
-- `sessions.get`
 - `sessions.github.action`
 - `sessions.github.confirm`
 - `sessions.github.options`
@@ -848,7 +840,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
 - `sessions.rewind`
-- `sessions.search`
 - `sessions.setInvolvement`
 - `sessions.steer`
 - `sessions.steerActive`
@@ -942,7 +933,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `themes.import`
 - `themes.list`
 - `themes.set`
-- `tools.effective`
 - `tools.github.authorize.cancel`
 - `tools.github.authorize.poll`
 - `tools.github.authorize.start`

@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 107 / 584 | 97 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 107 / 587 | 97 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 113 / 584 | 102 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 113 / 587 | 102 / 560 |
 
-These are exact-name intersections with 140 registered local routes, up from
+These are exact-name intersections with 146 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -22,8 +22,8 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
 - An upstream **GatewayClient** from each pin connects to a loopback Rust
   standalone server, both with just the configured shared token and with
   an additional ephemeral Ed25519 proof. Tests call health, list scheduler
-  jobs, request chat startup, and verify denial of an administrative write
-  under a read-only scope. The operator subset accepts protocol 4. The live Rust
+  jobs, request chat startup, check discovery, enforce read-only scope and
+  exercise session creation with a signed operator.write client. The operator subset accepts protocol 4. The live Rust
   CLI consumes the upstream response envelope, including symbolic errors.
 - A supplied device proof must be v3, match the key hash and connection nonce,
   be within two minutes, and cover the declared client metadata and scopes.
@@ -57,10 +57,47 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   sensitive hints work for the supported subset. `.` selects the root.
   The schema describes the gateway document, not the bootstrap TOML file.
 
+### Local operators and discovery
+
+- `sessions.create` supports an ordinary local chat, generated or explicit
+  `agent:<id>:webchat:dm:<id>`, `agent:<id>:session:<id>` or main key. It
+  supports a label, display name, model and thinking level. Creation never
+  launches a run. Computer, worktree, policy, attachment and initial-message
+  options are not accepted. Retry receipts are hashed and stored with the
+  active session, not retained across session deletion. A changed
+  request with the same receipt is rejected. A supplied existing key without
+  a token adopts the row without relabeling it.
+- `sessions.describe` defaults to no previews. `sessions.get` returns a
+  recent message window (1–1,000), and is not advertised, like upstream.
+  `sessions.search` ranks literal, normalized local transcript matches by
+  hit count and recency. It supports agent and explicit-key filters, or
+  a limited list scope (agent, label, active minutes, global, unknown,
+  subagent and cron flags). It reports truncation when the result or scan
+  budget is reached (25 hits, 2,000 sessions, 8 MiB text). No remote
+  catalog, archived file fallback, delegated recall or pending-input receipts.
+- `memory.search` version 1 searches retained session vectors with keyword
+  weights, not a hosted provider. It requires a configured agent and returns
+  logical paths. Recall and graph counts now filter before ranking; old
+  punctuation-folded graph session keys are not trusted for ownership and
+  remain on disk. New mentions populate the isolated key namespace.
+  A failed store switch leaves the previous memory store selected. Reads do
+  not overwrite the backing store. Session and memory file replacement no
+  longer unlinks the previous file before rename.
+- `models.list` selects local configured, provider-only or combined views
+  and filters by provider. Four upstream OpenAI profile rows carry thinking
+  levels; `max` stays distinct from `high`. This is discovery, **not**
+  an account or inference test. Refresh reads current local configuration;
+  there is no provider probe or separate automatic utility runtime.
+- `tools.effective` projects the local model's tool definitions through
+  the same matcher used before a model call. Its diagnostics are a preview
+  before failover, not a permission grant. Execution-time checks still run.
+
 ## Local use
 
 ```bash
 cargo run --locked -- gateway --json compatibility
+cargo run --locked -- gateway call --method models.list --params '{"view":"all","provider":"openai","includeDetails":true}' --json
+cargo run --locked -- gateway call --method tools.effective --params '{"sessionKey":"main"}' --json
 cargo run --locked -- gateway call --method config.schema.lookup --params '{"path":"memory.recallTopK"}' --json
 cargo run --locked -- gateway call --method cron.list --params '{"compact":true,"limit":10}' --json
 ```
@@ -86,7 +123,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::discovery:: >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -98,8 +135,8 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 13 RPC
-result samples for chat, scratch and configuration. The fixture trace contains
+13 gateway envelopes (including separate connect and hello checks) and 21 RPC
+result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 
 Regenerate the static snapshot only from a reviewed clean revision. The

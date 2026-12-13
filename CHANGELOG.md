@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Highlights
+- Add local session creation, retry protection, safe descriptions, transcript windows and scoped search. Replace session and memory store files without pre-deleting the old file.
+- Add agent-isolated local memory search, model catalog filters and four upstream thinking profiles, and preview the local tool definitions actually offered after policy filtering.
 - Add a shared-secret OpenClaw gateway v4 operator subset alongside the unversioned local protocol. Reject invalid proofs, unsupported profile binding and empty configured secrets.
 - Require the gateway credential on protected standalone control HTTP endpoints and webhooks. Anonymous access is loopback-only.
 - Add job lookup, revisioned scratch, filtered scheduler pages, schema lookup, session-local chat startup, metadata, message lookup and cursor reads.

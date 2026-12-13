@@ -1,6 +1,8 @@
 mod chat_reads;
 mod config_lookup;
 mod cron_v4;
+mod discovery;
+mod session_ops;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -78,6 +80,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "memory.search",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -312,6 +320,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "models.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "tools.effective",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -594,6 +608,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.resolve",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.get",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.describe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.create",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.search",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1199,6 +1237,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "connect",
     "health",
     "status",
+    "memory.search",
     "doctor.memory.status",
     "usage.status",
     "usage.cost",
@@ -1238,6 +1277,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "voicewake.get",
     "voicewake.set",
     "models.list",
+    "tools.effective",
     "tools.catalog",
     "agents.list",
     "agents.create",
@@ -1323,6 +1363,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "config.schema.lookup",
     "config.schema",
     "logs.tail",
+    "sessions.get",
+    "sessions.describe",
+    "sessions.create",
+    "sessions.search",
     "sessions.list",
     "sessions.preview",
     "sessions.patch",
@@ -1690,6 +1734,7 @@ impl RpcDispatcher {
             "connect" => self.handle_connect().await,
             "health" => self.handle_health().await,
             "status" => self.handle_status().await,
+            "memory.search" => self.handle_memory_search(req).await,
             "doctor.memory.status" => self.handle_doctor_memory_status(req).await,
             "usage.status" => self.handle_usage_status().await,
             "usage.cost" => self.handle_usage_cost(req).await,
@@ -1731,6 +1776,7 @@ impl RpcDispatcher {
             "voicewake.get" => self.handle_voicewake_get(req).await,
             "voicewake.set" => self.handle_voicewake_set(req).await,
             "models.list" => self.handle_models_list(req).await,
+            "tools.effective" => self.handle_tools_effective(req).await,
             "tools.catalog" => self.handle_tools_catalog(req).await,
             "agents.list" => self.handle_agents_list(req).await,
             "agents.create" => self.handle_agents_create(req).await,
@@ -1816,6 +1862,10 @@ impl RpcDispatcher {
             "config.schema.lookup" => self.handle_config_schema_lookup(req).await,
             "config.schema" => self.handle_config_schema(req).await,
             "logs.tail" => self.handle_logs_tail(req).await,
+            "sessions.get" => self.handle_sessions_get(req).await,
+            "sessions.describe" => self.handle_sessions_describe(req).await,
+            "sessions.create" => self.handle_sessions_create(req).await,
+            "sessions.search" => self.handle_sessions_search(req).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
@@ -4365,16 +4415,6 @@ impl RpcDispatcher {
                 "lastFrameAtMs": io_state.capture_last_frame_at_ms,
                 "frames": io_state.capture_frames
             }
-        }))
-    }
-
-    async fn handle_models_list(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = decode_params::<ModelsListParams>(&req.params) {
-            return RpcDispatchOutcome::bad_request(format!("invalid models.list params: {err}"));
-        }
-        let snapshot = self.config.get_snapshot().await;
-        RpcDispatchOutcome::Handled(json!({
-            "models": self.models.resolve_catalog_for_listing(Some(&snapshot.config))
         }))
     }
 
@@ -10448,12 +10488,13 @@ impl RpcDispatcher {
         }
 
         let tool_policy = resolve_tool_runtime_policy_config(&config);
+        let tools =
+            discovery::allowed_definitions(&tool_policy, &resolved.model_provider, &resolved.model);
         let sandbox_root = workspace_root.join(".sandbox");
         let tool_runtime = ToolRuntimeHost::new(workspace_root, sandbox_root, tool_policy)
             .await
             .map_err(|err| err.message)?;
 
-        let tools = openai_agent_tool_definitions();
         let mut tool_calls_total = 0usize;
 
         for step in 0..AGENT_LLM_TOOL_LOOP_MAX_STEPS {
@@ -11525,6 +11566,20 @@ impl ModelRegistry {
                 fallback_providers: model_provider_failover_chain("openrouter"),
             },
         ];
+        // Discovery entries from both pinned upstream catalog contracts.
+        // No public model row constitutes an entitlement or authentication.
+        models.extend(
+            discovery::OPENAI_PROFILES
+                .iter()
+                .map(|(id, _)| ModelChoice {
+                    id: (*id).to_owned(),
+                    name: (*id).to_owned(),
+                    provider: "openai".into(),
+                    context_window: None,
+                    reasoning: Some(true),
+                    fallback_providers: model_provider_failover_chain("openai"),
+                }),
+        );
         Self::sort_models(&mut models);
         Self { models }
     }
@@ -26692,46 +26747,9 @@ fn persist_session_store_disk_state(
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         SessionRegistryError::Invalid(format!("failed serializing session store: {err}"))
     })?;
-    let store_path = PathBuf::from(path);
-    if let Some(parent) = store_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                SessionRegistryError::Invalid(format!(
-                    "failed creating session store parent directory {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-    }
-
-    let mut temp_path = store_path.clone();
-    let temp_extension = format!(
-        "{}.tmp.{}",
-        store_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json"),
-        now_ms()
-    );
-    temp_path.set_extension(temp_extension);
-
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        SessionRegistryError::Invalid(format!(
-            "failed writing session store temp file {}: {err}",
-            temp_path.display()
-        ))
-    })?;
-
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        SessionRegistryError::Invalid(format!(
-            "failed moving session store temp file into place {}: {err}",
-            store_path.display()
-        ))
-    })?;
-    Ok(())
+    crate::atomic_snapshot::replace(Path::new(path), payload.as_bytes()).map_err(|err| {
+        SessionRegistryError::Invalid(format!("failed to install session snapshot: {err}"))
+    })
 }
 
 fn channel_runtime_store_path_is_memory(path: &str) -> bool {
@@ -27151,12 +27169,17 @@ impl SessionRegistry {
         Ok(())
     }
 
-    async fn persist_entries_snapshot(&self, entries: Vec<SessionEntry>) {
-        let store_path = {
-            let guard = self.runtime.lock().await;
-            guard.store_path.clone()
-        };
-        let _ = persist_session_store_disk_state(&store_path, &entries);
+    // Always lock runtime then entries, like apply_runtime_config. A late
+    // writer must not install an old snapshot over a more recent flush, or
+    // carry data captured for one store across a runtime path change.
+    async fn persist_entries_snapshot(&self) {
+        let runtime = self.runtime.lock().await;
+        if session_store_path_is_memory(&runtime.store_path) {
+            return;
+        }
+        let entries = self.entries.lock().await;
+        let rows = entries.values().cloned().collect::<Vec<_>>();
+        let _ = persist_session_store_disk_state(&runtime.store_path, &rows);
     }
 
     async fn record_decision(&self, request: &ActionRequest, decision: &Decision) {
@@ -27214,9 +27237,8 @@ impl SessionRegistry {
             thread_id: delivery_hints.thread_id,
             reply_back: None,
         });
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
     }
 
     async fn record_send(&self, send: SessionSend) -> (SessionView, SessionHistoryRecord) {
@@ -27270,9 +27292,8 @@ impl SessionRegistry {
 
         let record = SessionHistoryRecord::from_event(&entry.key, event);
         let session = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         (session, record)
     }
 
@@ -27355,9 +27376,8 @@ impl SessionRegistry {
             }
         }
         let view = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         Ok(view)
     }
 
@@ -27402,9 +27422,8 @@ impl SessionRegistry {
         }
         entry.updated_at_ms = now_ms();
         let view = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         Some(view)
     }
 
@@ -27740,18 +27759,16 @@ impl SessionRegistry {
             session: entry.to_view(false, false),
             reason,
         };
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         reset
     }
 
     async fn delete(&self, session_key: &str) -> bool {
         let mut guard = self.entries.lock().await;
         let deleted = guard.remove(session_key).is_some();
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         deleted
     }
 
@@ -27787,9 +27804,8 @@ impl SessionRegistry {
             removed: before.saturating_sub(entry.history.len()),
             reason: None,
         };
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         result
     }
 
@@ -27992,6 +28008,10 @@ struct SessionEntry {
     last_to: Option<String>,
     last_account_id: Option<String>,
     last_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presentation_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    create_receipt: Option<session_ops::CreateReceipt>,
     label: Option<String>,
     spawned_by: Option<String>,
     spawn_depth: Option<u32>,
@@ -28035,6 +28055,8 @@ impl SessionEntry {
             last_to: None,
             last_account_id: None,
             last_thread_id: None,
+            presentation_name: None,
+            create_receipt: None,
             label: None,
             spawned_by: None,
             spawn_depth: None,
@@ -28074,8 +28096,9 @@ impl SessionEntry {
             None
         };
         let display_name = self
-            .label
+            .presentation_name
             .clone()
+            .or_else(|| self.label.clone())
             .or_else(|| derived_title.clone())
             .map(|v| truncate_text(&v, 120));
         let last_message_preview = if include_last_message {
@@ -28854,10 +28877,6 @@ struct VoiceWakeGetParams {}
 struct VoiceWakeSetParams {
     triggers: Option<Value>,
 }
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ModelsListParams {}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -30660,7 +30679,8 @@ fn normalize_thinking_level(value: &str) -> Option<&'static str> {
         "min" | "minimal" | "think" => Some("minimal"),
         "low" | "thinkhard" | "think-hard" | "think_hard" => Some("low"),
         "mid" | "med" | "medium" | "thinkharder" | "think-harder" | "harder" => Some("medium"),
-        "high" | "ultra" | "ultrathink" | "thinkhardest" | "highest" | "max" => Some("high"),
+        "max" => Some("max"),
+        "high" | "ultra" | "ultrathink" | "thinkhardest" | "highest" => Some("high"),
         _ => None,
     }
 }
@@ -30672,7 +30692,7 @@ fn parse_patch_thinking_level(value: Option<Option<Value>>) -> Result<PatchValue
         Some(Some(Value::String(raw))) => normalize_thinking_level(&raw)
             .map(|v| PatchValue::Set(v.to_owned()))
             .ok_or_else(|| {
-                "thinkingLevel must be off|minimal|low|medium|high|xhigh|null".to_owned()
+                "thinkingLevel must be off|minimal|low|medium|high|xhigh|max|null".to_owned()
             }),
         Some(_) => Err("thinkingLevel must be string or null".to_owned()),
     }
@@ -49716,7 +49736,7 @@ mod tests {
         assert!(matches!(out, RpcDispatchOutcome::Error { code: 400, .. }));
     }
 
-    async fn patch_config(dispatcher: &RpcDispatcher, patch: Value) {
+    pub(super) async fn patch_config(dispatcher: &RpcDispatcher, patch: Value) {
         let get = RpcRequestFrame {
             id: "req-config-cron-get".to_owned(),
             method: "config.get".to_owned(),

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 pub const DEFAULT_ZVEC_STORE_PATH: &str = ".openclaw-rs/memory/zvec-store.json";
@@ -210,6 +211,7 @@ struct GraphLiteDiskState {
 
 #[derive(Debug, Clone)]
 struct VectorHit {
+    id: String,
     score: f64,
     text: String,
     source: String,
@@ -239,8 +241,11 @@ impl PersistentMemoryRegistry {
     }
 
     pub async fn apply_runtime_config(&self, config: MemoryRuntimeConfig) -> Result<(), String> {
+        // Prepare and load under the same lock. A failed path switch must
+        // not relabel the previous store as the new agent's memory.
+        let mut current = self.runtime.lock().await;
         let (path_changed, runtime_snapshot) = {
-            let mut runtime = self.runtime.lock().await;
+            let mut runtime = current.clone();
             let previous_zvec = runtime.zvec_store_path.clone();
             let previous_graph = runtime.graph_store_path.clone();
 
@@ -270,7 +275,7 @@ impl PersistentMemoryRegistry {
             }
             let changed = previous_zvec != runtime.zvec_store_path
                 || previous_graph != runtime.graph_store_path;
-            (changed, runtime.clone())
+            (changed, runtime)
         };
 
         if path_changed {
@@ -287,11 +292,13 @@ impl PersistentMemoryRegistry {
             state.enforce_limits(runtime_snapshot.max_entries);
         }
 
-        self.persist_snapshot().await
+        // Observation and search must not rewrite local memory.
+        *current = runtime_snapshot;
+        Ok(())
     }
 
     pub async fn remember(&self, input: MemoryRememberInput) -> Result<(), String> {
-        let runtime = { self.runtime.lock().await.clone() };
+        let runtime = self.runtime.lock().await;
         if !runtime.enabled {
             return Ok(());
         }
@@ -336,11 +343,11 @@ impl PersistentMemoryRegistry {
             state.enforce_limits(runtime.max_entries);
         }
 
-        self.persist_snapshot().await
+        self.persist_snapshot(&runtime).await
     }
 
     pub async fn recall(&self, query: MemoryRecallQuery) -> MemoryRecallOutcome {
-        let runtime = { self.runtime.lock().await.clone() };
+        let runtime = self.runtime.lock().await;
         if !runtime.enabled {
             return MemoryRecallOutcome::default();
         }
@@ -356,12 +363,16 @@ impl PersistentMemoryRegistry {
         let query_tokens = extract_keywords(&query_text, MAX_GRAPH_KEYWORDS);
         let query_vector = embed_text(&query_text);
 
+        let Some(agent) = memory_agent(&session_key) else {
+            return MemoryRecallOutcome::default();
+        };
         let (vector_hits, graph_facts) = {
             let state = self.state.lock().await;
             let hits = collect_vector_hits(
                 &state.zvec_entries,
                 &runtime,
-                &session_key,
+                Some(&session_key),
+                agent,
                 &query_tokens,
                 &query_vector,
             );
@@ -374,6 +385,51 @@ impl PersistentMemoryRegistry {
             vector_hits: vector_hits.len(),
             graph_facts: graph_facts.len(),
         }
+    }
+
+    /// Operator search over retained local session memories. Filter before
+    /// ranking or deduplication so another agent can neither leak nor mask a hit.
+    pub async fn search_agent(
+        &self,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+        min_score: Option<f64>,
+    ) -> Option<Vec<serde_json::Value>> {
+        let runtime = self.runtime.lock().await;
+        if !runtime.enabled {
+            return None;
+        }
+        let mut options = runtime.clone();
+        options.recall_top_k = limit.clamp(1, 50);
+        if let Some(min) = min_score {
+            options.recall_min_score = min;
+        }
+        let tokens = extract_keywords(query, MAX_GRAPH_KEYWORDS);
+        let vector = embed_text(query);
+        let state = self.state.lock().await;
+        let hits = collect_vector_hits(
+            &state.zvec_entries,
+            &options,
+            None,
+            agent_id,
+            &tokens,
+            &vector,
+        );
+        Some(
+            hits.into_iter()
+                .map(|hit| {
+                    // A logical path, not the host file, session key or request id.
+                    let id = Sha256::digest(hit.id.as_bytes());
+                    let snippet = hit.text.chars().take(700).collect::<String>();
+                    serde_json::json!({
+                        "path":format!("sessions/{id:x}.txt"),
+                        "startLine":1,"endLine":snippet.lines().count().max(1),
+                        "score":hit.score.clamp(0.0,1.0),"snippet":snippet,"source":"sessions"
+                    })
+                })
+                .collect(),
+        )
     }
 
     pub async fn stats(&self) -> MemoryStats {
@@ -391,8 +447,7 @@ impl PersistentMemoryRegistry {
         }
     }
 
-    async fn persist_snapshot(&self) -> Result<(), String> {
-        let runtime = { self.runtime.lock().await.clone() };
+    async fn persist_snapshot(&self, runtime: &MemoryRuntimeState) -> Result<(), String> {
         let (zvec_snapshot, graph_snapshot) = {
             let state = self.state.lock().await;
             (
@@ -409,30 +464,56 @@ impl PersistentMemoryRegistry {
     }
 }
 
+// Legacy unqualified keys belong to the main agent. Malformed agent keys
+// never fall back to main. Keep hyphens and underscores distinct.
+fn memory_agent(key: &str) -> Option<&str> {
+    let mut parts = key.trim().splitn(3, ':');
+    if !parts.next()?.eq_ignore_ascii_case("agent") {
+        return Some("main");
+    }
+    let agent = parts.next()?;
+    let rest = parts.next()?;
+    if rest.trim().is_empty()
+        || agent.is_empty()
+        || agent.len() > 64
+        || !agent.as_bytes()[0].is_ascii_alphanumeric()
+        || !agent
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return None;
+    }
+    Some(agent)
+}
+
 fn collect_vector_hits(
     entries: &[ZvecMemoryEntry],
     runtime: &MemoryRuntimeState,
-    session_key: &str,
+    session_key: Option<&str>,
+    agent_id: &str,
     query_tokens: &[String],
     query_vector: &[f32],
 ) -> Vec<VectorHit> {
     let mut hits = Vec::new();
     for entry in entries.iter().rev() {
-        if entry.vector.is_empty() {
+        if entry.vector.is_empty()
+            || memory_agent(&entry.session_key).is_none_or(|id| !id.eq_ignore_ascii_case(agent_id))
+        {
             continue;
         }
         let mut score = cosine_similarity(query_vector, &entry.vector);
-        if entry.session_key.eq_ignore_ascii_case(session_key) {
+        if session_key.is_some_and(|key| entry.session_key.eq_ignore_ascii_case(key)) {
             score += 0.06;
         }
         let overlap = token_overlap(query_tokens, &entry.tokens);
         if overlap > 0 {
             score += f64::from(overlap as u32) * 0.025;
         }
-        if score < runtime.recall_min_score {
+        if !score.is_finite() || score < runtime.recall_min_score {
             continue;
         }
         hits.push(VectorHit {
+            id: entry.id.clone(),
             score,
             text: entry.text.clone(),
             source: entry.source.clone(),
@@ -470,12 +551,15 @@ fn collect_graph_facts(
     query_tokens: &[String],
 ) -> Vec<String> {
     let mut facts = Vec::new();
-    let session_node_id = session_node_id(session_key);
+    let Some(agent) = memory_agent(session_key) else {
+        return facts;
+    };
+    let current_node = session_node_id(session_key);
 
     let mut session_mentions = state
         .graph_edges
         .values()
-        .filter(|edge| edge.from == session_node_id && edge.relation == "mentions")
+        .filter(|edge| edge.from == current_node && edge.relation == "mentions")
         .cloned()
         .collect::<Vec<_>>();
     session_mentions.sort_by(|a, b| {
@@ -502,6 +586,13 @@ fn collect_graph_facts(
             .graph_edges
             .values()
             .filter(|edge| edge.to == node_id && edge.relation == "mentions")
+            .filter(|edge| {
+                state.graph_nodes.get(&edge.from).is_some_and(|node| {
+                    node.kind == "session"
+                        && session_node_id(&node.label) == edge.from
+                        && memory_agent(&node.label).is_some_and(|a| a.eq_ignore_ascii_case(agent))
+                })
+            })
             .collect::<Vec<_>>();
         if mentions.is_empty() {
             continue;
@@ -627,7 +718,13 @@ fn graph_edge_key(from: &str, relation: &str, to: &str) -> String {
 }
 
 fn session_node_id(session_key: &str) -> String {
-    format!("session:{}", normalize_for_key(session_key))
+    // The old punctuation-folded node key conflated e.g. alpha-x and
+    // alpha_x. Leave legacy records on disk but never treat them as proof
+    // of ownership; new mentions use the collision-resistant namespace.
+    format!(
+        "session:v2:{:x}",
+        Sha256::digest(session_key.trim().as_bytes())
+    )
 }
 
 fn concept_node_id(token: &str) -> String {
@@ -711,42 +808,8 @@ fn persist_graph_to_disk(path: &str, snapshot: &GraphLiteDiskState) -> Result<()
 }
 
 fn write_json_atomic(path: &str, payload: &[u8]) -> Result<(), String> {
-    let store_path = PathBuf::from(path);
-    if let Some(parent) = store_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                format!(
-                    "failed creating memory store directory {}: {err}",
-                    parent.display()
-                )
-            })?;
-        }
-    }
-    let mut temp_path = store_path.clone();
-    let temp_extension = format!(
-        "{}.tmp.{}",
-        store_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json"),
-        now_ms()
-    );
-    temp_path.set_extension(temp_extension);
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        format!(
-            "failed writing memory store temp file {}: {err}",
-            temp_path.display()
-        )
-    })?;
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        format!(
-            "failed moving memory store temp file into place {}: {err}",
-            store_path.display()
-        )
-    })
+    crate::atomic_snapshot::replace(std::path::Path::new(path), payload)
+        .map_err(|err| format!("failed to install memory snapshot: {err}"))
 }
 
 fn is_memory_path(path: &str) -> bool {
@@ -1102,5 +1165,80 @@ mod tests {
         assert!(recall.vector_hits >= 1);
 
         let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+    #[tokio::test]
+    async fn vector_and_graph_privacy_do_not_fold_distinct_agents() {
+        let registry = PersistentMemoryRegistry::new();
+        registry
+            .apply_runtime_config(MemoryRuntimeConfig {
+                zvec_store_path: Some("memory://private-vectors".into()),
+                graph_store_path: Some("memory://private-graph".into()),
+                recall_min_score: Some(0.0),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for (key, text) in [
+            ("agent:a_b:main", "sharedkeyword violet"),
+            ("agent:a-b:main", "sharedkeyword orangeprivate"),
+        ] {
+            registry
+                .remember(MemoryRememberInput {
+                    session_key: key.into(),
+                    text: text.into(),
+                    at_ms: None,
+                    source: "agent.user".into(),
+                    request_id: None,
+                })
+                .await
+                .unwrap();
+        }
+        let result = registry
+            .recall(MemoryRecallQuery {
+                session_key: "agent:a_b:main".into(),
+                query_text: Some("sharedkeyword".into()),
+            })
+            .await;
+        assert_eq!(result.vector_hits, 1);
+        let prompt = result.system_prompt.unwrap();
+        assert!(prompt.contains("violet"));
+        assert!(!prompt.contains("orangeprivate"));
+        assert!(!prompt.contains("2 session nodes"));
+        let malformed = registry
+            .recall(MemoryRecallQuery {
+                session_key: "agent::main".into(),
+                query_text: Some("sharedkeyword".into()),
+            })
+            .await;
+        assert!(malformed.system_prompt.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_store_switch_is_repeatable_and_does_not_overwrite_bad_input() {
+        let registry = PersistentMemoryRegistry::new();
+        let dir =
+            std::env::temp_dir().join(format!("failed-memory-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("not-a-store.json");
+        std::fs::write(&file, b"not json").unwrap();
+        let initial = registry.stats().await.zvec_store_path;
+        for _ in 0..2 {
+            let result = registry
+                .apply_runtime_config(MemoryRuntimeConfig {
+                    zvec_store_path: Some(file.to_string_lossy().into_owned()),
+                    ..Default::default()
+                })
+                .await;
+            assert!(result.is_err());
+            assert_eq!(registry.stats().await.zvec_store_path, initial);
+            assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

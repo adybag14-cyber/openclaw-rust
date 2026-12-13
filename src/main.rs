@@ -1,3 +1,4 @@
+mod atomic_snapshot;
 mod bridge;
 mod channels;
 mod config;

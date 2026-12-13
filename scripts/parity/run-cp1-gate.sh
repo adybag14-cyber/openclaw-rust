@@ -2,6 +2,17 @@
 set -euo pipefail
 
 tests=(
+  "gateway_server::tests::v4_negotiate_authorize_dispatch_and_call_cli"
+  "gateway_catalog::tests::"
+  "gateway_identity::tests::"
+  "gateway_wire::tests::"
+  "gateway::chat_reads::tests::"
+  "gateway::session_ops::tests::"
+  "gateway::discovery::"
+  "gateway::config_lookup::tests::"
+  "gateway::cron_v4::tests::"
+  "persistent_memory::isolation_tests::"
+  "atomic_snapshot::tests::"
   "gateway_server::tests::standalone_gateway_serves_control_plane_rpcs_without_upstream_runtime"
   "gateway_server::tests::standalone_gateway_authz_matrix_enforces_roles_and_scopes"
   "gateway_server::tests::broadcaster_backpressure_drop_if_slow_semantics"
@@ -11,7 +22,14 @@ tests=(
 
 for test_name in "${tests[@]}"; do
   echo "[parity] running CP1 fixture: ${test_name}"
-  cargo test "${test_name}" -- --nocapture
+  # Cargo returns success for zero matches. Require a real, non-ignored
+  # passing test as well as a zero exit code for every fixture selector.
+  fixture="$(cargo test --locked "${test_name}" -- --nocapture)"
+  printf '%s\n' "$fixture"
+  grep -Eq 'test result: ok[.] [1-9][0-9]* passed;' <<<"$fixture" || {
+    echo "Missing or ignored CP1 fixture: $test_name" >&2
+    exit 1
+  }
 done
 
 echo "[parity] CP1 gate passed"

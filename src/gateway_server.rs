@@ -63,6 +63,7 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "memory.search",
     "health",
     "logs.tail",
     "channels.status",
@@ -91,10 +92,15 @@ const READ_METHODS: &[&str] = &[
     "edge.quantum.status",
     "edge.collaboration.plan",
     "models.list",
+    "tools.catalog",
+    "tools.effective",
     "agents.list",
     "agent.identity.get",
     "skills.status",
     "voicewake.get",
+    "sessions.get",
+    "sessions.describe",
+    "sessions.search",
     "sessions.list",
     "sessions.preview",
     "cron.get",
@@ -116,6 +122,7 @@ const READ_METHODS: &[&str] = &[
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sessions.create",
     "send",
     "agent",
     "agent.wait",
@@ -1411,7 +1418,14 @@ async fn handle_connection(
                         }
 
                         let response = match state.rpc.handle_request(&req).await {
-                            RpcDispatchOutcome::Handled(result) => wire.success(&req.id, result),
+                            RpcDispatchOutcome::Handled(result) => {
+                                let result = if wire == Wire::V4 && method == "models.list" {
+                                    RpcDispatcher::public_model_catalog(result)
+                                } else {
+                                    result
+                                };
+                                wire.success(&req.id, result)
+                            }
                             RpcDispatchOutcome::Error {
                                 code,
                                 message,
@@ -1700,6 +1714,12 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
             if required == "node" && role != "node" {
                 return Some("unauthorized role".to_owned());
             }
+            // The local create DTO accepts ordinary operator sessions only.
+            // In particular, no cwd, node, worktree, launch or policy fields.
+            let required = match (method, required) {
+                ("sessions.create", "dynamic") => WRITE_SCOPE,
+                _ => required,
+            };
             if !operator_scope_satisfied(scopes, required) {
                 return Some(format!("missing scope: {required}"));
             }

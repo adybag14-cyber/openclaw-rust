@@ -38,7 +38,7 @@ struct Metadata {
     if_revision: Option<String>,
 }
 
-fn selected_agent(
+pub(super) fn selected_agent(
     session_key: Option<&str>,
     agent_id: Option<&str>,
 ) -> Result<String, &'static str> {
@@ -102,39 +102,55 @@ impl SessionRegistry {
         selected.id = Some(id);
         selected.thinking = thinking;
         selected.verbose = verbose;
-        let mut last_id: Option<String> = None;
-        let mut counts = HashMap::new();
-        for e in events {
-            let Some(text) = normalize_optional_text(e.text.or(e.command), 12_000) else {
-                continue;
-            };
-            let assistant = e.source.as_deref().is_some_and(|s| {
-                s.eq_ignore_ascii_case("chat.inject") || s.starts_with("agent.assistant")
-            });
-            let role = if assistant { "assistant" } else { "user" };
-            let base = normalize_optional_text(e.request_id, 256).unwrap_or_else(|| {
-                let digest = Sha256::digest(text.as_bytes());
-                format!(
-                    "msg-{}-{}",
-                    e.at_ms,
-                    BASE64_URL_SAFE_NO_PAD.encode(&digest[..12])
-                )
-            });
-            let occurrence = counts.entry(base.clone()).or_insert(0usize);
-            *occurrence += 1;
-            let message_id = if *occurrence == 1 {
-                base
+        selected.messages = projected_messages(events, max_chars);
+        selected
+    }
+}
+
+pub(super) fn projected_messages(
+    events: impl IntoIterator<Item = SessionHistoryEvent>,
+    max_chars: usize,
+) -> Vec<Value> {
+    let mut messages = Vec::new();
+    let mut last_id: Option<String> = None;
+    let mut counts = HashMap::new();
+    let mut used = HashSet::new();
+    for e in events {
+        let Some(text) = normalize_optional_text(e.text.or(e.command), 12_000) else {
+            continue;
+        };
+        let assistant = e.source.as_deref().is_some_and(|s| {
+            s.eq_ignore_ascii_case("chat.inject") || s.starts_with("agent.assistant")
+        });
+        let role = if assistant { "assistant" } else { "user" };
+        let base = normalize_optional_text(e.request_id, 256).unwrap_or_else(|| {
+            let digest = Sha256::digest(text.as_bytes());
+            format!(
+                "msg-{}-{}",
+                e.at_ms,
+                BASE64_URL_SAFE_NO_PAD.encode(&digest[..12])
+            )
+        });
+        let occurrence = counts.entry(base.clone()).or_insert(0usize);
+        *occurrence += 1;
+        let message_id = loop {
+            let candidate = if *occurrence == 1 {
+                base.clone()
             } else {
                 format!("{base}-{}", *occurrence)
             };
-            let content: String = text.chars().take(max_chars).collect();
-            selected.messages.push(json!({
-                "id":message_id,"parentId":last_id,"role":role,"timestamp":e.at_ms,"content":content
-            }));
-            last_id = Some(message_id);
-        }
-        selected
+            if used.insert(candidate.clone()) {
+                break candidate;
+            }
+            *occurrence += 1;
+        };
+        let content: String = text.chars().take(max_chars).collect();
+        messages.push(json!({
+            "id":message_id,"parentId":last_id,"role":role,"timestamp":e.at_ms,"content":content
+        }));
+        last_id = Some(message_id);
     }
+    messages
 }
 
 impl Snapshot {
@@ -350,10 +366,14 @@ impl RpcDispatcher {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    async fn request(rpc: &RpcDispatcher, name: &str, params: Value) -> RpcDispatchOutcome {
+    pub(in crate::gateway) async fn request(
+        rpc: &RpcDispatcher,
+        name: &str,
+        params: Value,
+    ) -> RpcDispatchOutcome {
         rpc.handle_request(&RpcRequestFrame {
             id: "read-test".into(),
             method: name.into(),
@@ -361,14 +381,20 @@ mod tests {
         })
         .await
     }
-    async fn read(rpc: &RpcDispatcher, name: &str, params: Value) -> Value {
+    pub(in crate::gateway) async fn read(rpc: &RpcDispatcher, name: &str, params: Value) -> Value {
         match request(rpc, name, params).await {
             RpcDispatchOutcome::Handled(value) => value,
             RpcDispatchOutcome::Error { message, .. } => panic!("{name} failed: {message}"),
             _ => panic!("unexpected {name}"),
         }
     }
-    async fn send(rpc: &RpcDispatcher, key: &str, id: &str, text: &str, source: &str) {
+    pub(in crate::gateway) async fn send(
+        rpc: &RpcDispatcher,
+        key: &str,
+        id: &str,
+        text: &str,
+        source: &str,
+    ) {
         rpc.sessions
             .record_send(SessionSend {
                 session_key: key.into(),
