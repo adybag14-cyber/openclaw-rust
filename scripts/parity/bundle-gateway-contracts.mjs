@@ -21,7 +21,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-title", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
+const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-title", "sessions-row", "sessions-viewer-presence", "snapshot", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 // Older releases place TypeBox definitions and build-generated checks
 // in one source. Import only the original schema expressions. No generated
@@ -52,3 +52,10 @@ await build({ ...base, outfile:resolve(output,pin+".mjs"),
   stdin:{ loader:"ts", contents: statements.join("\n"), resolveDir:schema } });
 await build({ ...base, outfile:resolve(output,pin+"-client.mjs"),
   entryPoints:[resolve(packages,"gateway-client/src/client.ts")] });
+// Optional independent reporting oracle; not needed in a packages-only checkout.
+const overview = resolve(repo,"src/shared/usage-overview.ts");
+if (existsSync(overview)) {
+  assert.equal(git("status","--porcelain","--","src/shared","src/infra"), "", "dirty usage inputs");
+  await build({ ...base, outfile:resolve(output,pin+"-overview.mjs"),
+    entryPoints:[overview] });
+}

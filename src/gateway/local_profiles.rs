@@ -28,6 +28,7 @@ pub(crate) fn handles(method: &str) -> bool {
             | "skills.library.read"
             | "skills.library.save"
             | "skills.library.mutate"
+            | "skills.library.upload"
     )
 }
 fn invalid() -> RpcDispatchOutcome {
@@ -71,6 +72,8 @@ struct Profile {
     personal: Option<String>,
     #[serde(default)]
     library: library::Library,
+    #[serde(default, skip_serializing_if = "library::Uploads::is_empty")]
+    uploads: library::Uploads,
 }
 
 impl Profile {
@@ -83,12 +86,14 @@ impl Profile {
             prefs: Entries::new(),
             personal: None,
             library: library::Library::default(),
+            uploads: library::Uploads::default(),
         }
     }
     fn valid(&self) -> bool {
         self.display_name.as_deref().is_none_or(valid_name)
             && self.personal.as_deref().is_none_or(valid_note)
             && self.library.valid()
+            && self.uploads.valid()
             && self.prefs.len() <= 128
             && self
                 .prefs
@@ -399,6 +404,9 @@ impl Action {
                 .map(|(key, profile)| profile.public(key))
                 .collect::<Vec<_>>();
             return Ok(json!({"profiles":profiles}));
+        }
+        if let Self::Library(library::Request::Upload(input)) = self {
+            return library::upload(disk, id, actor, input);
         }
         let profile = disk.profiles.get_mut(id).ok_or_else(unavailable)?;
         let now = now_ms().max(profile.updated_at);
@@ -753,6 +761,146 @@ mod tests {
             r.cron.state.lock().await.jobs[id].state.last_status,
             Some(CronRunStatus::Error)
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    const UPLOAD: &str = "skills.library.upload";
+    const ARCHIVE: &str = include_str!("../../tests/parity/field-notes.zip.base64");
+
+    #[tokio::test]
+    async fn archive_upload_restarts_per_device_replays_commit_and_never_overwrites() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let owner = device("a");
+        let stranger = Principal {
+            admin: true,
+            ..device("b")
+        };
+        let reader = Principal {
+            writer: false,
+            ..device("a")
+        };
+        // Independent Python zipfile fixture: stored SKILL.md plus a
+        // deflated UTF-8 reference, regular non-executable files.
+        let data = STANDARD.decode(ARCHIVE.trim()).unwrap();
+        let header = json!({"action":"begin","slug":"field-notes","sizeBytes":data.len(),"sha256":digest(&data)});
+        let store = Store::open(&path).unwrap();
+        deny(&rpc, &store, &reader, UPLOAD, header.clone()).await;
+        let opened = call(&rpc, &store, &owner, UPLOAD, header.clone()).await;
+        let id = opened["uploadId"].clone();
+        assert_eq!(opened["offset"], 0);
+        assert_eq!(opened["maxChunkBytes"], 262144);
+        let commit = json!({"action":"commit","uploadId":id});
+        let chunk = |i: usize, b: &[u8]| json!({"action":"chunk","uploadId":id,"offset":i,"data":STANDARD.encode(b)});
+        let first = chunk(0, &data[..43]);
+        deny(&rpc, &store, &stranger, UPLOAD, first.clone()).await;
+        deny(&rpc, &store, &reader, UPLOAD, first.clone()).await;
+        deny(&rpc, &store, &owner, UPLOAD, chunk(1, &data)).await;
+        deny(&rpc, &store, &owner, UPLOAD, chunk(0, &[])).await;
+        deny(&rpc, &store, &owner, UPLOAD, chunk(0, &vec![0; 262145])).await;
+        for bad in ["YWJj=", "YQ", "YQ==\n", "YQ== ", "!!!!"] {
+            deny(
+                &rpc,
+                &store,
+                &owner,
+                UPLOAD,
+                json!({"action":"chunk","uploadId":id,"offset":0,"data":bad}),
+            )
+            .await;
+        }
+        let written = call(&rpc, &store, &owner, UPLOAD, first.clone()).await;
+        assert_eq!(written["offset"], 43);
+        deny(&rpc, &store, &owner, UPLOAD, first.clone()).await;
+        deny(&rpc, &store, &owner, UPLOAD, commit.clone()).await;
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let last = chunk(43, &data[43..]);
+        let finished = call(&rpc, &store, &owner, UPLOAD, last.clone()).await;
+        assert_eq!(finished["offset"], data.len());
+        deny(&rpc, &store, &stranger, UPLOAD, commit.clone()).await;
+        deny(&rpc, &store, &reader, UPLOAD, commit.clone()).await;
+        let receipt = call(&rpc, &store, &owner, UPLOAD, commit.clone()).await;
+        assert_eq!(receipt["state"], "published");
+        assert_eq!(receipt["target"], "personal");
+        let q = json!({"skillId":receipt["entry"]["skillId"]});
+        let tree = call(&rpc, &store, &owner, READ, q.clone()).await;
+        assert_eq!(tree["entry"]["slug"], "field-notes");
+        assert!(tree["content"].as_str().unwrap().ends_with("Demo ☄\n"));
+        assert_eq!(tree["files"][0]["content"], "A small reference.\n");
+        assert_eq!(tree["files"][0]["executable"], false);
+        deny(&rpc, &store, &stranger, READ, q.clone()).await;
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let replay = call(&rpc, &store, &owner, UPLOAD, commit.clone()).await;
+        assert_eq!(replay["state"], "unchanged");
+        assert_eq!(replay["entry"], receipt["entry"]);
+        deny(&rpc, &store, &owner, UPLOAD, first.clone()).await;
+        // An independent import with a colliding slug is not a silent edit.
+        let other = call(&rpc, &store, &owner, UPLOAD, header.clone()).await;
+        let mut duplicate = chunk(0, &data);
+        duplicate["uploadId"] = other["uploadId"].clone();
+        call(&rpc, &store, &owner, UPLOAD, duplicate).await;
+        deny(
+            &rpc,
+            &store,
+            &owner,
+            UPLOAD,
+            json!({"action":"commit","uploadId":other["uploadId"]}),
+        )
+        .await;
+        assert_eq!(call(&rpc, &store, &owner, READ, q).await, tree);
+        println!(
+            "upload-fixture:{}",
+            json!({"requests":[header,first,last,commit],"read":tree})
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_limits_and_digest_fail_without_publishing() {
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let a = device("a");
+        let b = device("b");
+        let c = device("c");
+        let mut header =
+            json!({"action":"begin","slug":"field-notes","sizeBytes":3,"sha256":"0".repeat(64)});
+        let begin = call(&rpc, &store, &a, UPLOAD, header.clone()).await;
+        let id = &begin["uploadId"];
+        call(
+            &rpc,
+            &store,
+            &a,
+            UPLOAD,
+            json!({"action":"chunk","data":"YWJj","offset":0,"uploadId":id}),
+        )
+        .await;
+        deny(
+            &rpc,
+            &store,
+            &a,
+            UPLOAD,
+            json!({"action":"commit","uploadId":id}),
+        )
+        .await;
+        assert_eq!(
+            call(&rpc, &store, &a, LIST, json!({})).await["entries"],
+            json!([])
+        );
+        for _ in 1..16 {
+            call(&rpc, &store, &a, UPLOAD, header.clone()).await;
+        }
+        deny(&rpc, &store, &a, UPLOAD, header.clone()).await;
+        for _ in 0..16 {
+            call(&rpc, &store, &b, UPLOAD, header.clone()).await;
+        }
+        deny(&rpc, &store, &c, UPLOAD, header.clone()).await;
+        for size in [0, 524_289] {
+            header["sizeBytes"] = json!(size);
+            deny(&rpc, &store, &c, UPLOAD, header.clone()).await;
+        }
         std::fs::remove_file(path).unwrap();
     }
 

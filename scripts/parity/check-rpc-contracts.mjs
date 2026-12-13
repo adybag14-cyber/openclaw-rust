@@ -8,6 +8,8 @@ const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
+  "viewer-fixture:": ["SessionsViewerPresenceSet","EventFrameSchema","PresenceEntrySchema","SessionsViewerPresenceSet","SessionsViewerPresenceSet"],
+  "archive-fixture:": ["SessionsCatalogArchive","SessionRowSchema","SessionsCatalogList","SessionsCatalogContinue"],
   "companion-fixture:": ["SessionsCompanionState","SessionsCompanionAsk","SessionsCompanionState","SessionsCompanionReset"],
   "composer-fixture:": ["SessionsTitlePrepare","ChatPredict","SessionsTitlePrepare","ChatPredict"],
   "sort-fixture:": Array(3).fill("SessionRowSchema"),
@@ -55,7 +57,13 @@ for (const input of inputs) {
   const skillLines=lines.filter(line=>line.includes("library-fixture:"));
   assert.equal(skillLines.length,1);
   const {requests,reads}=JSON.parse(skillLines[0].split("library-fixture:")[1]);
-  const operations=["Save","List","Save","Read","Mutate","Mutate"];
+  const uploaded = lines.filter(line=>line.includes("upload-fixture:"));
+  assert.equal(uploaded.length,1);
+  const staged = JSON.parse(uploaded[0].split("upload-fixture:")[1]);
+  assert.deepEqual(staged.requests.map(req=>req.action),["begin","chunk","chunk","commit"]);
+  requests.push(...staged.requests);
+  reads.push(staged.read);
+  const operations=["Save","List","Save","Read","Mutate","Mutate","Upload","Upload","Upload","Upload"];
   assert.equal(requests.length,operations.length);
   for(const [index,op] of operations.entries()){
     const schema=contracts["SkillsLibrary"+op+"ParamsSchema"];
@@ -63,7 +71,7 @@ for (const input of inputs) {
     assert(contracts.Value.Check(schema,requests[index]),"library params: "+op);
   }
   const hash=data=>createHash("sha256").update(data).digest("hex");
-  assert.equal(reads.length,2);
+  assert.equal(reads.length,3);
   for(const {entry,content,files} of reads){
     const manifest=[{path:"SKILL.md",content},...files]
       .sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0)
@@ -72,5 +80,5 @@ for (const input of inputs) {
     const label=entry.slug.replace(/-+/g,"_").slice(0,9).replace(/_+$/,"");
     assert.equal(entry.name,"s_"+label+"_"+entry.skillId.replaceAll("-","").slice(0,20));
   }
-  console.log("Validated six library requests and two revision trees");
+  console.log("Validated ten library requests and three revision trees");
 }

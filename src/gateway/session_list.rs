@@ -86,7 +86,7 @@ impl Filter {
 
     fn includes(&self, e: &SessionEntry, now: u64, query: &str) -> bool {
         if self.snoozed_only != e.sidebar.snoozed(now)
-            || self.archived == true
+            || (self.archived != "all" && (self.archived == true) != e.sidebar.archived())
             || self.include_global == Some(false) && is_global_session(e)
             || self.include_unknown == Some(false) && e.kind == SessionKind::Other
             || self.exclude_subagents && is_subagent_session_key(&e.key)

@@ -18,7 +18,7 @@ struct Ledger {
     capped: bool,
 }
 struct Entry {
-    day: i64,
+    at_ms: u64,
     agent: String,
     tag: [u8; 32],
     model: String,
@@ -28,6 +28,8 @@ struct Entry {
 #[derive(Default, Clone, Debug)]
 struct Totals {
     requests: u64,
+    measured: u64,
+    unmeasured_cache: u64,
     missing: u64,
     reported: u64,
     tokens: [u64; 4],
@@ -38,6 +40,8 @@ struct Totals {
 impl Totals {
     fn add(&mut self, source: &Self) {
         self.requests += source.requests;
+        self.measured += source.measured;
+        self.unmeasured_cache += source.unmeasured_cache;
         self.missing += source.missing;
         self.reported += source.reported;
         for i in 0..4 {
@@ -53,7 +57,7 @@ impl Totals {
         json!({
             "requests":self.requests,"providerReportedCostEntries":self.reported,"missingCostEntries":self.missing,
             "input":input,"output":output,"cacheRead":cache_read,"cacheWrite":cache_write,
-            "totalTokens":input+output+cache_read+cache_write,
+            "totalTokens":input+output+cache_read+cache_write,"cacheUnmeasuredInput":self.unmeasured_cache,
             "inputCost":ci,"outputCost":co,"cacheReadCost":cr,"cacheWriteCost":cw,
             "totalCost":self.total
         })
@@ -143,6 +147,10 @@ fn observe(model: &str, requested: &str, response: &Value) -> Totals {
     let Some(input) = prompt.checked_sub(read).and_then(|n| n.checked_sub(write)) else {
         return totals;
     };
+    totals.measured = 1;
+    if cache_read.is_none() {
+        totals.unmeasured_cache = input;
+    }
     totals.tokens = [input, output, read, write];
     let served = response
         .get("service_tier")
@@ -161,7 +169,7 @@ fn observe(model: &str, requested: &str, response: &Value) -> Totals {
 impl Meter {
     pub(super) async fn record(&self, scope: &Scope, model: &str, tier: &str, response: &Value) {
         self.push(Entry {
-            day: (now_ms() / 86_400_000) as i64,
+            at_ms: now_ms(),
             agent: scope.agent.clone(),
             tag: scope.tag,
             model: model.into(),
@@ -172,7 +180,7 @@ impl Meter {
     #[cfg(test)]
     async fn insert(&self, day: i64, agent: &str, value: Totals) {
         self.push(Entry {
-            day,
+            at_ms: day as u64 * 86_400_000,
             agent: agent.into(),
             tag: [0; 32],
             model: "fixture".into(),
@@ -193,14 +201,15 @@ impl Meter {
         let mut sum = Totals::default();
         let mut days = BTreeMap::<i64, Totals>::new();
         for entry in &ledger.entries {
-            if entry.day < window.start_day
-                || entry.day > window.end_day
+            let day = (entry.at_ms / 86_400_000) as i64;
+            if day < window.start_day
+                || day > window.end_day
                 || scope.is_some_and(|agent| agent != entry.agent)
             {
                 continue;
             }
             sum.add(&entry.value);
-            days.entry(entry.day).or_default().add(&entry.value);
+            days.entry(day).or_default().add(&entry.value);
         }
         let capped = ledger.capped;
         drop(ledger);

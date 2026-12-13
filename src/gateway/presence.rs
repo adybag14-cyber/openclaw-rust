@@ -6,10 +6,13 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use tokio::sync::watch;
 
 struct Seen {
     connected: u64,
     activity: Option<u64>,
+    watched: Vec<String>,
+    updates: watch::Sender<u64>,
 }
 type Devices = BTreeMap<String, BTreeMap<String, Seen>>;
 #[derive(Clone, Default)]
@@ -33,6 +36,8 @@ impl Registry {
             Seen {
                 connected: now_ms(),
                 activity: None,
+                watched: vec![],
+                updates: watch::channel(0).0,
             },
         );
         Some(Peer {
@@ -48,7 +53,12 @@ impl Drop for Peer {
             return;
         };
         if let Some(devices) = record.get_mut(&self.owner) {
-            devices.remove(&self.connection);
+            if devices
+                .remove(&self.connection)
+                .is_some_and(|entry| !entry.watched.is_empty())
+            {
+                changed(devices);
+            }
             if devices.is_empty() {
                 record.remove(&self.owner);
             }
@@ -133,7 +143,92 @@ impl<'a> Query<'a> {
     }
 }
 
+fn changed(peers: &BTreeMap<String, Seen>) {
+    for entry in peers.values() {
+        entry.updates.send_modify(|n| *n = n.saturating_add(1));
+    }
+}
+
+pub(crate) async fn next_watch(receiver: &mut Option<watch::Receiver<u64>>) -> Option<u64> {
+    let Some(receiver) = receiver else {
+        return std::future::pending().await;
+    };
+    receiver.changed().await.ok()?;
+    Some(*receiver.borrow_and_update())
+}
+
 impl Peer {
+    pub(crate) fn watch(&self) -> Option<watch::Receiver<u64>> {
+        Some(
+            self.registry
+                .0
+                .lock()
+                .ok()?
+                .get(&self.owner)?
+                .get(&self.connection)?
+                .updates
+                .subscribe(),
+        )
+    }
+    fn viewers(&self, p: &Value) -> Checked<Value> {
+        if !only(p, &["agentId", "sessionKeys"])
+            || p.get("agentId").is_some_and(|v| v != DEFAULT_AGENT_ID)
+        {
+            return Err(invalid());
+        }
+        let keys = p["sessionKeys"]
+            .as_array()
+            .filter(|k| k.len() <= 32)
+            .ok_or_else(invalid)?;
+        let mut next = Vec::with_capacity(keys.len());
+        for raw in keys {
+            let key =
+                local_chat::check_agent(raw.as_str().ok_or_else(invalid)?, Some(DEFAULT_AGENT_ID))
+                    .map_err(|_| invalid())?;
+            if key.len() > 512 {
+                return Err(invalid());
+            }
+            next.push(key);
+        }
+        next.sort();
+        next.dedup();
+        let mut all = self.registry.0.lock().map_err(|_| unavailable())?;
+        let peers = all.get_mut(&self.owner).ok_or_else(unavailable)?;
+        let entry = peers.get_mut(&self.connection).ok_or_else(unavailable)?;
+        if entry.watched != next {
+            entry.watched.clone_from(&next);
+            if !next.is_empty() {
+                entry.activity = Some(now_ms().max(entry.connected));
+            }
+            changed(peers);
+        }
+        Ok(json!({"sessionKeys":next}))
+    }
+    fn viewer_rows(&self) -> Option<Vec<Value>> {
+        let all = self.registry.0.lock().ok()?;
+        let own = all.get(&self.owner)?;
+        own.get(&self.connection)?;
+        let mut result = vec![];
+        for (id, entry) in own {
+            if entry.watched.is_empty() {
+                continue;
+            }
+            let key = format!(
+                "local:{:x}",
+                Sha256::digest(format!("watch:v1:{}:{id}", self.owner).as_bytes())
+            );
+            result.push(json!({"connectionId":key,"onlineSince":entry.connected,
+                "ts":entry.activity.unwrap_or(entry.connected),"watchedSessions":entry.watched}));
+        }
+        Some(result)
+    }
+    pub(crate) fn viewer_event(&self, seq: u64) -> Option<Value> {
+        let rows = self.viewer_rows()?;
+        Some(
+            json!({"type":"event","event":"presence","payload":{"presence":rows},
+            "stateVersion":{"presence":seq,"health":0}}),
+        )
+    }
     fn active(&self, p: &Value) -> Checked<Value> {
         if !only(p, &[]) {
             return Err(invalid());
@@ -257,6 +352,23 @@ fn disabled_titles(p: &Value) -> RpcDispatchOutcome {
 }
 
 impl RpcDispatcher {
+    pub(crate) async fn viewer_presence(&self, peer: Option<&Peer>) -> RpcDispatchOutcome {
+        let mut rows = self.system.presence().await;
+        // Imported presence is not authority for any device's declarations.
+        for row in &mut rows {
+            if let Some(map) = row.as_object_mut() {
+                map.remove("watchedSessions");
+            }
+        }
+        if let Some(peer) = peer {
+            let Some(mine) = peer.viewer_rows() else {
+                return unavailable();
+            };
+            rows.extend(mine);
+        }
+        RpcDispatchOutcome::Handled(json!(rows))
+    }
+
     pub(crate) async fn handle_client_info(
         &self,
         req: &RpcRequestFrame,
@@ -266,13 +378,15 @@ impl RpcDispatcher {
         let result = match method.as_str() {
             "chat.tooltitles" => return disabled_titles(&req.params),
             "gateway.identity.get" if only(&req.params, &[]) => ident(),
-            "presence.query" | "presence.activity" => {
+            "presence.query" | "presence.activity" | "sessions.viewers.set" => {
                 let Some((peer, store)) = connection else {
                     return RpcDispatchOutcome::bad_request(
                         "requires signed local profile connection",
                     );
                 };
-                if method == "presence.activity" {
+                if method == "sessions.viewers.set" {
+                    peer.viewers(&req.params)
+                } else if method == "presence.activity" {
                     peer.active(&req.params)
                 } else {
                     peer.report(
@@ -293,6 +407,63 @@ impl RpcDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn viewer_sets_replace_only_the_calling_connection_and_clear_on_drop() {
+        let registry = Registry::default();
+        let first = registry.join("one".into(), "private1").unwrap();
+        let second = registry.join("one".into(), "private2").unwrap();
+        let other = registry.join("other".into(), "private3").unwrap();
+        let mut events = second.watch();
+        let isolated = other.watch().unwrap();
+        let p = json!({"sessionKeys":["session:beta"," main ","agent:main:session:beta"]});
+        let result = first.viewers(&p).unwrap();
+        assert_eq!(
+            result,
+            json!({"sessionKeys":["agent:main:main","agent:main:session:beta"]})
+        );
+        let seq = next_watch(&mut events).await.unwrap();
+        assert_eq!(seq, 1);
+        let event = second.viewer_event(seq).unwrap();
+        let row = &event["payload"]["presence"][0];
+        assert_eq!(row["watchedSessions"], result["sessionKeys"]);
+        assert!(!row.to_string().contains("private1"));
+        assert_eq!(other.viewer_rows().unwrap(), Vec::<Value>::new());
+        assert!(!isolated.has_changed().unwrap());
+        assert_eq!(first.viewers(&p).unwrap(), result);
+        for bad in [
+            json!({"sessionKeys":[" "]}),
+            json!({"sessionKeys":["cron:internal"]}),
+            json!({"sessionKeys":["agent:other:main"]}),
+            json!({"sessionKeys":vec!["main";33]}),
+            json!({"sessionKeys":["main"],"agentId":"other"}),
+            json!({"sessionKeys":[],"owner":"one"}),
+        ] {
+            assert!(first.viewers(&bad).is_err());
+        }
+        assert!(!events.as_ref().unwrap().has_changed().unwrap());
+        let replacement = first
+            .viewers(&json!({"sessionKeys":["session:alpha"]}))
+            .unwrap();
+        assert_eq!(next_watch(&mut events).await, Some(2));
+        second.viewers(&json!({"sessionKeys":["main"]})).unwrap();
+        assert_eq!(next_watch(&mut events).await, Some(3));
+        assert_eq!(first.viewer_rows().unwrap().len(), 2);
+        let cleared = second.viewers(&json!({"sessionKeys":[]})).unwrap();
+        assert_eq!(next_watch(&mut events).await, Some(4));
+        assert_eq!(
+            second.viewer_rows().unwrap()[0]["watchedSessions"],
+            replacement["sessionKeys"]
+        );
+        drop(first);
+        assert_eq!(next_watch(&mut events).await, Some(5));
+        assert_eq!(second.viewer_rows().unwrap(), Vec::<Value>::new());
+        assert!(!isolated.has_changed().unwrap());
+        println!(
+            "viewer-fixture:{}",
+            json!([result, event, row, replacement, cleared])
+        );
+    }
 
     #[test]
     fn presence_is_self_only_and_tracks_each_live_connection() {

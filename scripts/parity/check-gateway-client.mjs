@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 
 const [,, input, url] = process.argv;
 assert.match(url, /^ws:\/\/127\.0\.0\.1:\d+$/u);
@@ -14,17 +15,23 @@ const identity = {
   publicKeyPem: publicKey.export({type:"spki",format:"pem"}),
   privateKeyPem: privateKey.export({type:"pkcs8",format:"pem"}),
 };
+let billedSession;
 for (const [deviceIdentity, scope] of [
   [null, "operator.read"], [identity, "operator.read"], [identity, "operator.write"],
+  [identity,"operator.admin"],
 ]) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const turn = Promise.withResolvers();
   const feed = Promise.withResolvers();
+  const watching = Promise.withResolvers();
   const changed = Promise.withResolvers();
   const reacted = Promise.withResolvers();
   const proposed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
+      if (event.event === "presence" && event.payload?.presence?.some(row=>row.watchedSessions?.includes("agent:main:main"))) {
+        watching.resolve(event);
+      }
       if(event.event==="session.reaction" && event.payload?.action==="added") reacted.resolve(event.payload);
       if(event.event==="session.suggestion" && event.payload?.action==="added") proposed.resolve(event.payload);
       if (event.event === "session.message" && event.payload?.messageId === "sdk-turn:assistant") feed.resolve(event.payload);
@@ -49,6 +56,48 @@ for (const [deviceIdentity, scope] of [
     assert.equal(hello.auth.method, "token");
     assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
+    for (const method of ["sessions.usage","sessions.usage.timeseries","sessions.usage.logs"]) {
+      assert(!hello.features.methods.includes(method));
+      if (scope !== "operator.admin") await assert.rejects(client.request(method,{key:"main"}),/scope/i);
+    }
+    if (scope === "operator.admin") {
+      const {key,sessionId}=billedSession;
+      const usage=await client.request("sessions.usage",{key,agentId:"main",range:"all"});
+      assert.equal(usage.sessions[0].sessionId,sessionId);
+      assert.equal(usage.sessions[0].scope,"instance");
+      // This is a local mock chat, not a measured direct provider response.
+      assert.equal(usage.totals.totalTokens,0);
+      const report=await client.request("sessions.usage",{
+        agentId:"main",range:"all",projection:"overview",selectedSessions:[key],
+        query:"key:"+key,limit:1,
+      });
+      assert.equal(report.overview.limit,50);
+      assert.equal(report.overview.selectedSessionCount,1);
+      assert.equal(report.overview.selectedUsageComplete,true);
+      assert.deepEqual(report.overview.selectedRows.map(row=>row.sessionId),[sessionId]);
+      assert.equal(report.aggregates.messages.total,2);
+      assert.equal(report.aggregates.messages.user,1);
+      assert.equal(report.aggregates.messages.assistant,1);
+      assert.equal(report.overview.hourlyMessages.reduce((a,b)=>a+b,0),2);
+      assert.equal(report.overview.hasTimelineData,false);
+      assert.equal(report.coverage.errorCountsAvailable,false);
+      await assert.rejects(client.request("sessions.usage",{key,agentScope:"all"}),/unsupported/i);
+      const series=await client.request("sessions.usage.timeseries",{key,agentId:"main"});
+      assert.equal(series.sessionId,sessionId);
+      assert.deepEqual(series.points,[]);
+      await assert.rejects(client.request("sessions.usage.timeseries",{key,agentId:"other"}),/not found/i);
+      assert(!JSON.stringify([usage,report,series]).includes("SDK loopback response"));
+      const previews=await client.request("sessions.usage.logs",{key,agentId:"main"});
+      assert.deepEqual(previews.logs.map(({timestamp,...turn}) => {
+        assert(Number.isSafeInteger(timestamp));
+        return turn;
+      }),[{role:"user",content:"SDK loopback question"},{role:"assistant",content:"SDK loopback response"}]);
+      const tail=await client.request("sessions.usage.logs",{key,limit:1});
+      assert.deepEqual(tail.logs,[previews.logs.at(-1)]);
+      await assert.rejects(client.request("sessions.usage.logs",{key,agentId:"other"}),/not found/i);
+      console.log("GatewayClient v4: admin usage and unmetered local session OK");
+      continue;
+    }
     const gateway=await client.request("gateway.identity.get",{});
     const publicKey=Buffer.from(gateway.publicKey,"base64url");
     assert.equal(publicKey.length,32);
@@ -60,9 +109,55 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual(titles,{titles:{},disabled:true});
     }
     assert.equal(hello.features.methods.includes("presence.query"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("sessions.viewers.set"),!!deviceIdentity);
+    const viewers = sessionKeys=>client.request("sessions.viewers.set",{sessionKeys});
+    if (!deviceIdentity) {
+      await assert.rejects(viewers(["main"]),/signed/i);
+    } else {
+      const before = await viewers(["session:sample","main","agent:main:main"]);
+      assert.deepEqual(before.sessionKeys,["agent:main:main","agent:main:session:sample"]);
+      const notice = await Promise.race([watching.promise,
+        new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing personal viewer snapshot")),2500).unref())]);
+      assert.deepEqual(notice.payload.presence[0].watchedSessions,before.sessionKeys);
+      assert(notice.stateVersion.presence > 0);
+      await assert.rejects(viewers(["agent:other:main"]),/invalid/i);
+      const rows=await client.request("system-presence",{});
+      assert.deepEqual(rows.find(row=>row.watchedSessions).watchedSessions,before.sessionKeys);
+      assert.deepEqual((await viewers([])).sessionKeys,[]);
+      assert(!(await client.request("system-presence",{})).some(row=>row.watchedSessions));
+    }
     assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("skills.library.list"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("skills.library.save"),!!deviceIdentity && scope==="operator.write");
+    const upload = args => client.request("skills.library.upload",args);
+    assert.equal(hello.features.methods.includes("skills.library.upload"),!!deviceIdentity && scope==="operator.write");
+    if (scope !== "operator.write") {
+      await assert.rejects(upload({action:"begin"}),/operator.write/i);
+    } else {
+      const zip = Buffer.from(readFileSync(new URL("../../tests/parity/field-notes.zip.base64",import.meta.url),"utf8").trim(),"base64");
+      const sha256 = createHash("sha256").update(zip).digest("hex");
+      const {uploadId,maxChunkBytes,offset} = await upload({action:"begin",slug:"field-notes",sizeBytes:zip.length,sha256});
+      assert.equal(offset,0);
+      assert.equal(maxChunkBytes,262144);
+      const chunk=(offset,buf)=>upload({action:"chunk",uploadId,offset,data:buf.toString("base64")});
+      assert.equal((await chunk(0,zip.subarray(0,77))).offset,77);
+      await assert.rejects(chunk(0,zip),/offset/i);
+      await assert.rejects(upload({action:"commit",uploadId}),/incomplete/i);
+      assert.equal((await chunk(77,zip.subarray(77))).offset,zip.length);
+      const receipt = await upload({action:"commit",uploadId});
+      assert.equal(receipt.state,"published");
+      assert.equal(receipt.target,"personal");
+      assert.equal(receipt.entry.shared,false);
+      const replay = await upload({action:"commit",uploadId});
+      assert.equal(replay.state,"unchanged");
+      assert.deepEqual(replay.entry,receipt.entry);
+      const {skillId,revision}=receipt.entry;
+      const imported = await client.request("skills.library.read",{skillId,revision});
+      assert.equal(imported.files[0].path,"references/guide.txt");
+      assert.equal(imported.files[0].content,"A small reference.\n");
+      assert.equal(imported.files[0].executable,false);
+      await client.request("skills.library.mutate",{skillId,action:"remove",expectedRevision:revision});
+    }
     if (deviceIdentity) {
       const skill={slug:"sdk-notes",expectedRevision:null,
         content:"---\nname: sdk-notes\ndescription: Only an SDK example\n---\nBody"};
@@ -169,12 +264,15 @@ for (const [deviceIdentity, scope] of [
       await assert.rejects(client.request("chat.predict",{sessionKey:"main",runId:"t"}),/scope/i);
       await assert.rejects(client.request("sessions.companion.reset",{sessionKey:"main"}),/scope/i);
       await assert.rejects(client.request("sessions.catalog.continue",{}),/scope/i);
+      assert(!hello.features.methods.includes("sessions.catalog.archive"));
+      await assert.rejects(client.request("sessions.catalog.archive",{}),/scope/i);
       await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
       await assert.rejects(client.request("sessions.create", draft), /scope/i);
       await assert.rejects(client.request("sessions.groups.create",{name:"Denied"}), /scope/i);
     } else {
       const created = await client.request("sessions.create", draft);
       assert.equal(created.runStarted,false);
+      billedSession=created;
       assert.equal(created.entry.category,"SDK");
       const group=await client.request("sessions.groups.rename",{name:"SDK",to:"SDK2"});
       assert.equal(group.updatedSessions,1);
@@ -190,6 +288,16 @@ for (const [deviceIdentity, scope] of [
       const listing=await client.request("sessions.catalog.list",{catalogId,search:draft.displayName});
       const host=listing.catalogs[0].hosts[0];
       const locator={catalogId,hostId:host.hostId,threadId:host.sessions[0].threadId};
+      const archivedRequest={...locator,confirmNoOtherRunner:true};
+      assert.equal(hello.features.methods.includes("sessions.catalog.archive"),true);
+      await assert.rejects(client.request("sessions.catalog.archive",locator), /missing|invalid/i);
+      const current=await client.request("sessions.catalog.archive",archivedRequest);
+      assert.deepEqual(current,{ok:true});
+      const hidden=await client.request("sessions.list",{rowMode:"sidebar",search:draft.displayName});
+      assert(!hidden.sessions.some(row=>row.key===key));
+      const bin=await client.request("sessions.list",{rowMode:"sidebar",archived:true,search:draft.displayName});
+      assert(bin.sessions.some(row=>row.key===key&&row.archiveReason==="manual"));
+      assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
       const resolved=await client.request("sessions.catalog.resolve",locator);
       assert.equal(resolved.sessionId,created.sessionId);
       assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);

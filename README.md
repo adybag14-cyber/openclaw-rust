@@ -19,6 +19,7 @@ counts exact names only; branches, plugins, providers and payload behavior need 
 
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
+- The December comparison matches 180 of 587 core names and 169 of 560 advertised names at main snapshot `27bc906`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)
@@ -150,12 +151,12 @@ systemctl --user status openclaw-agent-rs.service
 - Tightens session label parity to upstream rules (max 64 chars, over-limit values rejected instead of truncated).
 - Applies the same strict label-length validation to `sessions.list` and `sessions.resolve` filters.
 - Responds to gateway introspection RPCs (`health`, `status`) with runtime/session metadata.
-- Responds to usage RPCs (`usage.status`, `usage.cost`) with Rust-side aggregate usage/cost placeholder summaries.
+- Reports Rust-side account-independent activity via `usage.status` and [local observed/estimated charges](parity/openai-direct.md) via `usage.cost`. Neither is an account balance.
 - Runs due cron jobs automatically in standalone mode with a bounded in-process tick worker (no explicit `cron.run` call required for due schedules).
 - Executes cron webhook delivery side effects (`delivery.mode = webhook`) as HTTP POST callbacks with upstream-aligned `finished` event payloads, optional bearer-token auth (`cron.webhookToken`), summary gating, and legacy `notify: true` fallback via `cron.webhook` (with one-time deprecation warning logs).
 - Tracks session metadata (`label`, `spawnedBy`) via `sessions.patch` and uses it for filtered `sessions.resolve` lookups.
 - Supports `sessions.usage` range inputs (`startDate`, `endDate`) and optional `includeContextWeight` output hints.
-- Extends `sessions.usage` response parity with `updatedAt`, `startDate`/`endDate`, totals, action rollups, and aggregate placeholder sections (`messages`, `tools`, `byAgent`, `byChannel`).
+- `sessions.usage` now separates table, accounting and visible page totals, with local message, calendar, model, channel and agent breakdowns. Invocation and error counts remain unavailable. V4 admin-only timeline and preview reads are described in [accounting](parity/openai-direct.md).
 - Inspects incoming Gateway frames for actionable payloads (prompt/command/url/file).
 - Applies group activation policy (`mention` or `always`) before evaluation for group contexts.
 - Schedules one active request per session with configurable queue behavior (`followup`, `steer`, `collect`).

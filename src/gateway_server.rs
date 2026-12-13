@@ -72,6 +72,7 @@ const READ_METHODS: &[&str] = &[
     "sessions.catalog.resolve",
     "gateway.identity.get",
     "presence.activity",
+    "sessions.viewers.set",
     "presence.query",
     "memory.search",
     "memory.get",
@@ -161,9 +162,11 @@ const READ_METHODS: &[&str] = &[
 ];
 const WRITE_METHODS: &[&str] = &[
     "sessions.catalog.continue",
+    "sessions.catalog.archive",
     "chat.tooltitles",
     "skills.library.save",
     "skills.library.mutate",
+    "skills.library.upload",
     "session.reactions.set",
     "session.suggestions.add",
     "session.typing",
@@ -720,7 +723,7 @@ async fn handle_control_http_connection(
                 method: "health".to_owned(),
                 params: json!({}),
             };
-            let payload = dispatch_http_rpc(&state.rpc, req).await;
+            let payload = dispatch_http_rpc(&state, req).await;
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("GET", "/status") => {
@@ -729,7 +732,7 @@ async fn handle_control_http_connection(
                 method: "status".to_owned(),
                 params: json!({}),
             };
-            let payload = dispatch_http_rpc(&state.rpc, req).await;
+            let payload = dispatch_http_rpc(&state, req).await;
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("GET", "/rpc/methods") => {
@@ -748,7 +751,7 @@ async fn handle_control_http_connection(
             Ok(req) if private_data_denied(&auth,&req.method) =>
                 write_http_json_response(&mut stream,401,&json!({"ok":false,"error":{"code":401,"message":"gateway authorization required"}})).await,
             Ok(req) => {
-                let payload = dispatch_http_rpc(&state.rpc, req).await;
+                let payload = dispatch_http_rpc(&state, req).await;
                 write_http_json_response(&mut stream, 200, &payload).await
             }
             Err(err) => {
@@ -805,6 +808,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "sessions.catalog.route"
                 | "sessions.catalog.resolve"
                 | "sessions.catalog.continue"
+                | "sessions.catalog.archive"
                 | "sessions.patchmany"
                 | "sessions.patch"
                 | "users.list"
@@ -812,11 +816,13 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "users.setdisplayname"
                 | "gateway.identity.get"
                 | "presence.activity"
+                | "sessions.viewers.set"
                 | "presence.query"
                 | "skills.library.list"
                 | "skills.library.read"
                 | "skills.library.save"
                 | "skills.library.mutate"
+                | "skills.library.upload"
                 | "users.personalfile.get"
                 | "users.personalfile.set"
                 | "users.prefs.get"
@@ -1217,8 +1223,36 @@ async fn read_control_http_request(
     }))
 }
 
-async fn dispatch_http_rpc(rpc: &RpcDispatcher, request: RpcRequestFrame) -> Value {
-    match rpc.handle_request(&request).await {
+// Both HTTP and WebSocket share the same admitted local turns. Resolving
+// an archive by digest does not provide a session key until the mutation
+// takes its lock, so let LocalChat conservatively check the live ledger.
+fn needs_session_fence(method: &str, params: &Value) -> bool {
+    match method {
+        "sessions.patch" => params.get("archived").is_some(),
+        "sessions.patchmany" => params["patch"].get("archived").is_some(),
+        "sessions.catalog.archive"
+        | "sessions.branches.switch"
+        | "sessions.rewind"
+        | "sessions.fork"
+        | "sessions.reset"
+        | "sessions.delete"
+        | "sessions.compact" => true,
+        _ => false,
+    }
+}
+
+async fn dispatch_http_rpc(state: &ServerState, request: RpcRequestFrame) -> Value {
+    let method = normalize_method(&request.method);
+    let result = if let Some(chat) = state
+        .local_chat
+        .as_ref()
+        .filter(|_| needs_session_fence(&method, &request.params))
+    {
+        chat.session_mutation(&request).await
+    } else {
+        state.rpc.handle_request(&request).await
+    };
+    match result {
         RpcDispatchOutcome::Handled(payload) => json!({
             "ok": true,
             "result": payload
@@ -1555,8 +1589,10 @@ async fn handle_connection(
                                 | "sessions.messages.subscribe"
                                 | "sessions.messages.unsubscribe"
                         ))
-                    && (!matches!(*name, "presence.activity" | "presence.query")
-                        || online.is_some())
+                    && (!matches!(
+                        *name,
+                        "presence.activity" | "presence.query" | "sessions.viewers.set"
+                    ) || online.is_some())
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
@@ -1613,6 +1649,11 @@ async fn handle_connection(
 
     let mut subscriptions = crate::gateway::session_streams::Streams::for_device(principal);
     let mut sidecar = companion::Sidecar::default();
+    // The private watch channel is never sent through the global broadcaster.
+    let mut viewer_updates = online
+        .as_ref()
+        .filter(|_| live_updates)
+        .and_then(|p| p.watch());
     'connection: loop {
         let inbound = tokio::select! {
             next=read.next()=>match next{Some(frame)=>frame,None=>break},
@@ -1620,6 +1661,13 @@ async fn handle_connection(
                 if live_settings.lock().await.auth!=settings.auth{break;}
                 let Some(frame)=sidecar.finish(answer,local_chat).await else{break};
                 if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
+            seq=crate::gateway::presence::next_watch(&mut viewer_updates)=>{
+                let (Some(seq),Some(peer))=(seq,online.as_ref()) else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                let Some(frame)=peer.viewer_event(seq) else {break};
                 if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
                 continue;
             }
@@ -1717,8 +1765,12 @@ async fn handle_connection(
                                     live_updates.then_some(&mut subscriptions),
                                 )
                                 .await
-                        } else if matches!(method.as_str(), "presence.activity" | "presence.query")
-                        {
+                        } else if method == "system-presence" && wire == Wire::V4 {
+                            state.rpc.viewer_presence(online.as_ref()).await
+                        } else if matches!(
+                            method.as_str(),
+                            "presence.activity" | "presence.query" | "sessions.viewers.set"
+                        ) {
                             state
                                 .rpc
                                 .handle_client_info(
@@ -1735,6 +1787,12 @@ async fn handle_connection(
                                     subscriptions.principal.as_ref(),
                                 )
                                 .await
+                        } else if let Some(chat) = state
+                            .local_chat
+                            .as_ref()
+                            .filter(|_| needs_session_fence(&method, &req.params))
+                        {
+                            chat.session_mutation(&req).await
                         } else if method.starts_with("sessions.catalog.") {
                             state
                                 .rpc
@@ -1759,20 +1817,10 @@ async fn handle_connection(
                             state.rpc.handle_session_groups(&req, admin).await
                         } else if wire == Wire::V4 && method == "cron.runs" {
                             state.rpc.runs_v4(&req).await
+                        } else if wire == Wire::V4 && method == "sessions.usage.logs" {
+                            state.rpc.usage_logs_v4(&req).await
                         } else if wire == Wire::V4 && method == "sessions.list" {
                             state.rpc.list_v4(&req).await
-                        } else if let Some(chat) = state.local_chat.as_ref().filter(|_| {
-                            matches!(
-                                method.as_str(),
-                                "sessions.branches.switch"
-                                    | "sessions.rewind"
-                                    | "sessions.fork"
-                                    | "sessions.reset"
-                                    | "sessions.delete"
-                                    | "sessions.compact"
-                            )
-                        }) {
-                            chat.session_mutation(&req).await
                         } else {
                             state.rpc.handle_request(&req).await
                         };
@@ -2582,18 +2630,21 @@ mod tests {
             "sessions.catalog.route",
             "sessions.catalog.resolve",
             "sessions.catalog.continue",
+            "sessions.catalog.archive",
             " Sessions.PatchMany ",
             "sessions.patch",
             "users.list",
             "users.self",
             "users.setDisplayName",
             "presence.activity",
+            "sessions.viewers.set",
             "presence.query",
             "gateway.identity.get",
             "skills.library.list",
             "skills.library.read",
             "skills.library.save",
             "skills.library.mutate",
+            "skills.library.upload",
             "users.personalFile.get",
             "users.personalFile.set",
             "users.prefs.get",
@@ -2635,6 +2686,32 @@ mod tests {
             "memory.status"
         ));
     }
+    #[test]
+    fn control_rpc_and_websocket_share_mutation_fences() {
+        for (name, params, expected) in [
+            ("sessions.catalog.archive", json!({}), true),
+            (
+                "sessions.patchMany",
+                json!({"patch":{"archived":true}}),
+                true,
+            ),
+            ("sessions.patch", json!({"archived":false}), true),
+            ("sessions.patch", json!({"category":"foo"}), false),
+            ("sessions.reset", json!({}), true),
+            ("sessions.list", json!({}), false),
+        ] {
+            let body = json!({"method":name,"params":params}).to_string();
+            let request = super::parse_control_http_rpc_request(body.as_bytes()).unwrap();
+            assert_eq!(
+                super::needs_session_fence(
+                    &super::normalize_method(&request.method),
+                    &request.params
+                ),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn audio_upload_requires_an_authenticated_admin() {
         use super::{authorize_gateway_method, ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE};

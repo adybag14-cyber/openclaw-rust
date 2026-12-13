@@ -8,16 +8,16 @@ This is an exact method-name comparison, not behavioral parity. For current
 registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
-- Upstream revision: 80291b90e6842cebf59376e13674c4937bb76e9a
-- Rust method count: 210
+- Upstream revision: 27bc906fe59e7eb4399dc3972889dac1fe19542f
+- Rust method count: 213
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 210
-- Shared methods: 166
-- Coverage vs upstream: 29.64%
+- Rust method count: 213
+- Shared methods: 169
+- Coverage vs upstream: 30.18%
 
 ### Missing In Rust
 
@@ -237,7 +237,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
-- `sessions.catalog.archive`
 - `sessions.catalog.import`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
@@ -270,7 +269,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
-- `sessions.viewers.set`
 - `skills.categories`
 - `skills.curator.pin`
 - `skills.curator.restore`
@@ -280,7 +278,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
-- `skills.library.upload`
 - `skills.proposals.apply`
 - `skills.proposals.create`
 - `skills.proposals.evaluate`
@@ -466,9 +463,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 210
-- Shared methods: 177
-- Coverage vs upstream: 30.15%
+- Rust method count: 213
+- Shared methods: 180
+- Coverage vs upstream: 30.66%
 
 ### Missing In Rust
 
@@ -700,7 +697,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
-- `sessions.catalog.archive`
 - `sessions.catalog.import`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
@@ -734,7 +730,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
-- `sessions.viewers.set`
 - `skills.categories`
 - `skills.curator.pin`
 - `skills.curator.restore`
@@ -744,7 +739,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
-- `skills.library.upload`
 - `skills.proposals.apply`
 - `skills.proposals.create`
 - `skills.proposals.evaluate`

@@ -495,6 +495,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "skills.library.upload",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "skills.bins",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -687,6 +693,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.viewers.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "presence.query",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -856,6 +868,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.catalog.continue",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.archive",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1708,6 +1726,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "skills.library.read",
     "skills.library.save",
     "skills.library.mutate",
+    "skills.library.upload",
     "skills.bins",
     "skills.install",
     "skills.update",
@@ -1783,6 +1802,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "users.list",
     "gateway.identity.get",
     "presence.activity",
+    "sessions.viewers.set",
     "presence.query",
     "users.self",
     "users.setDisplayName",
@@ -1808,6 +1828,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.catalog.list",
     "sessions.catalog.read",
     "sessions.catalog.continue",
+    "sessions.catalog.archive",
     "sessions.catalog.resolve",
     "sessions.create",
     "sessions.search",
@@ -2267,6 +2288,7 @@ impl RpcDispatcher {
             "skills.library.read" => self.local_profile(req, None, None).await,
             "skills.library.save" => self.local_profile(req, None, None).await,
             "skills.library.mutate" => self.local_profile(req, None, None).await,
+            "skills.library.upload" => self.local_profile(req, None, None).await,
             "skills.bins" => self.handle_skills_bins(req).await,
             "skills.install" => self.handle_skills_install(req).await,
             "skills.update" => self.handle_skills_update(req).await,
@@ -2342,6 +2364,7 @@ impl RpcDispatcher {
             "users.list" => self.local_profile(req, None, None).await,
             "gateway.identity.get" => self.handle_client_info(req, None).await,
             "presence.activity" => self.handle_client_info(req, None).await,
+            "sessions.viewers.set" => self.handle_client_info(req, None).await,
             "presence.query" => self.handle_client_info(req, None).await,
             "users.self" => self.local_profile(req, None, None).await,
             "users.setdisplayname" => self.local_profile(req, None, None).await,
@@ -2367,6 +2390,7 @@ impl RpcDispatcher {
             "sessions.catalog.list" => self.handle_local_catalog(req, true).await,
             "sessions.catalog.read" => self.handle_local_catalog(req, true).await,
             "sessions.catalog.continue" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.archive" => self.handle_local_catalog(req, true).await,
             "sessions.catalog.resolve" => self.handle_local_catalog(req, true).await,
             "sessions.create" => self.handle_sessions_create(req).await,
             "sessions.search" => self.handle_sessions_search(req).await,
@@ -10254,11 +10278,14 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
+        if req.params.get("key").is_some() {
+            return self.session_cost_series(req).await;
+        }
         let params = match decode_params::<SessionsUsageTimeseriesParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
         };
-        let session_key = normalize_session_key_input(params.session_key.or(params.key));
+        let session_key = normalize_session_key_input(params.session_key);
         let Some(session_key) = session_key else {
             return RpcDispatchOutcome::bad_request("sessionKey|key is required");
         };
@@ -29830,11 +29857,10 @@ struct SessionsCompactParams {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct SessionsUsageTimeseriesParams {
     #[serde(rename = "sessionKey", alias = "session_key")]
     session_key: Option<String>,
-    key: Option<String>,
     #[serde(rename = "maxPoints", alias = "max_points")]
     max_points: Option<usize>,
 }

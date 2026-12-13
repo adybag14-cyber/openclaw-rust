@@ -1,6 +1,8 @@
 //! Personal, revisioned text bundles. Storage and reads stay within the
 //! verified device profile. No path is opened, unpacked or executed.
 use super::*;
+mod upload;
+pub(super) use upload::{upload, Uploads};
 
 const MAX_VERSIONS: usize = 16;
 const MAX_SKILLS: usize = 32;
@@ -229,6 +231,7 @@ impl Library {
 }
 
 pub(super) enum Request {
+    Upload(upload::Input),
     List(bool),
     Read(String, Option<String>),
     Save {
@@ -258,6 +261,7 @@ fn array<'a>(p: &'a Value, key: &str) -> Checked<&'a [Value]> {
 impl Request {
     pub(super) fn parse(name: &str, p: &Value) -> Checked<Self> {
         match name {
+            "skills.library.upload" => upload::Input::parse(p).map(Self::Upload),
             "skills.library.list" => {
                 only(p, &["scope"])?;
                 match p.get("scope") {
@@ -390,6 +394,7 @@ impl Request {
                 let item = library.0.get(&id).ok_or_else(missing)?;
                 item.read(&owner, &id, rev.as_deref().unwrap_or(&item.revision))
             }
+            Self::Upload(_) => Err(invalid()), // Needs the gateway-wide upload limit.
             _ if !writer => Err(invalid()),
             Self::Save {
                 base,

@@ -7,15 +7,26 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 177 / 584 | 166 / 557 |
-| main snapshot on 2026-12-13 | [80291b9](https://github.com/openclaw/openclaw/tree/80291b90e6842cebf59376e13674c4937bb76e9a) | 177 / 587 | 166 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 180 / 584 | 169 / 557 |
+| main snapshot on 2026-12-13 | [27bc906](https://github.com/openclaw/openclaw/tree/27bc906fe59e7eb4399dc3972889dac1fe19542f) | 180 / 587 | 169 / 560 |
 
-These are exact-name intersections with 210 registered local routes, up from
+These are exact-name intersections with 213 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
 unadvertised methods from the public list. Earlier snapshots used a different
 surface. Do not interpret a changed denominator as removed Rust handlers.
+Compared with the previous 80291b9 snapshot, 27bc906 changes no core
+method names in the extracted registry. This pass adds three overlapping
+routes plus reporting and history behavior on existing names. **407** core
+names and **391** advertised names at that main pin still have no local
+counterpart. The two figures overlap and must not be added together.
+
+The moving branch was checked again at
+[efcbe0d](https://github.com/openclaw/openclaw/compare/27bc906fe59e7eb4399dc3972889dac1fe19542f...efcbe0d72e555f7297e176e0e5f2e88022a9ada7).
+Its nine newer commits did not change the compared gateway, client,
+protocol or usage sources. The test pin above remains explicit; this is
+not a claim to have ported the intervening products or UI changes.
 
 ## What now works
 
@@ -25,7 +36,12 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   jobs, request chat startup, check discovery, enforce read-only scope and
   exercise session creation with a signed operator.write client. An actual HTTP loopback fixture
   answers a text turn, a title, a prediction and a side question; the client checks scope, incognito handling, the event, retried receipt, history
-  and search result. The operator subset accepts protocol 4. The live Rust
+  and search result. It also archives and resumes a session, receives a
+  viewer update, transfers a ZIP in chunks and checks that session usage,
+  its time series and log previews are denied to ordinary read/write
+  scopes, but available to an authenticated admin. The local provider
+  mock is not billable, so token totals and time series stay empty.
+  The operator subset accepts protocol 4. The live Rust
   CLI consumes the upstream response envelope, including symbolic errors.
 - A supplied device proof must be v3, match the key hash and connection nonce,
   be within two minutes, and cover the declared client metadata and scopes.
@@ -122,7 +138,17 @@ explicitly outside main. Search by name, key or thread prefix.
    null for an absent generation. `sessions.catalog.continue` requires write
    scope and returns the local key for resuming chat. It does not start a
    turn, create an account or launch a terminal. No foreign import, external
-   hosts, archive mutations or cross-profile selectors are implemented.
+   hosts or cross-profile selectors are implemented.
+4. For an idle, ordinary main-agent chat other than the primary session,
+   use the full `threadId` with `catalogId: "rust-local"`, `hostId: "gateway"`
+   and `confirmNoOtherRunner: true` on `sessions.catalog.archive` (write).
+   This changes sidebar visibility, not read access or transcript retention.
+   It clears a snooze and prevents a new local chat turn until resumed.
+   `sessions.catalog.continue` restores visibility. Repeating a completed
+   operation on the same generation is safe. Local run admission is
+   conservative: an unrelated busy runner may delay the edit. There is
+   no external runner coordination. List hidden rows with `archived: true`
+   or include both states with `archived: "all"` in v4 `sessions.list`.
 
 ### Live device state
 
@@ -132,6 +158,14 @@ explicitly outside main. Search by name, key or thread prefix.
   even to an administrator. Last activity expires with its connection;
   neither addresses nor location are collected. At most 64 simultaneous
   connections for this feature per device. Enable signed profiles as above.
+- `sessions.viewers.set` replaces the calling signed connection's
+  declaration with up to 32 local main-agent `sessionKeys` (empty clears).
+  Keys are normalized, deduplicated and sorted. This grants no access and
+  makes no assertion that those rows exist. `system-presence` in v4
+  includes the calling device's declarations. A coalesced `presence`
+  event carries a fresh viewer snapshot for that device on a change or
+  disconnect. No imported viewer claims or other devices' watched keys
+  are forwarded.
 - `gateway.identity.get` requires an authenticated gateway. Returns the public
   Ed25519 key and its SHA-256 identifier for the lifetime of this process.
   This key is **not persistent** across restarts, and does not pair a client
@@ -168,6 +202,21 @@ loaded into the agent.
   Text goes here.
   ```
 
+- For a new entry, `skills.library.upload` accepts `action: "begin"`
+  with the slug, ZIP `sizeBytes` and lowercase hex `sha256`. Send one
+  or more `chunk` actions with the returned `uploadId`, decoded byte
+  `offset` and canonical Base64 `data`. `commit` takes just the ID and
+  action. A repeat commit refers to the same entry, not a new install.
+  Stages survive restart in the protected profile store. They expire
+  one hour from begin; the next successful upload transaction prunes
+  expired data. At most 16 pending stages and 512 KiB reserved per
+  device (32 and 1 MiB across devices), 64 stages plus receipts per
+  device, 256 KiB decoded per chunk. The store's total cap still applies.
+  Only simple single-disk ZIP32 stored or deflated archives with the
+  same restricted text tree work. Both directory views, CRCs and byte
+  limits are checked in memory. No passwords, links, executable modes,
+  extra fields, streamed descriptors, comments, ZIP64 or filesystem
+  extraction. Never send secrets or unreviewed instructions here.
 - `skills.library.mutate` requires the current digest. Actions are
   `enable`/`disable` (stored preference only), `rollback` to a saved
   digest, or `remove` (permanently drops this entry and its history from
@@ -266,7 +315,9 @@ OpenAI model details and v4-safe projection as a detailed `models.list`.
   category or explicit unread timestamp can detect stale rows. Valid targets
   commit together with the group catalog, with ordered per-target results
   for missing or stale rows. Unsupported fields reject the request. There
-  are no batch permission, model, owner, archive or execution changes.
+  are no batch permission, model, owner or execution changes. An
+  archive-only edit requires the matching `expectedSessionId` per
+  target; do not combine it with other mutations.
   Future wake times hide a row from the active v4 list; use `snoozedOnly`
   for that subset. Marks are explicit; there is no delivery/read tracking.
 - `sessions.files.list`, `.stat` and `.get` browse existing, whitelisted
@@ -491,23 +542,49 @@ cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gatewa
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
+node scripts/parity/check-usage-overview.mjs "$OUT/trace.log" "$OUT/$PIN-overview.mjs"
+if [ "$PIN" = 27bc906fe59e7eb4399dc3972889dac1fe19542f ]; then
+  node scripts/parity/check-usage-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+fi
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --features sqlite-state -- -D warnings
 cargo test --locked -- --test-threads=2
 cargo test --locked --features sqlite-state -- --test-threads=2
 ```
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
-not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 107 RPC/event
+not a user's live gateway. Local Linux x86-64 results with Rust 1.83.0
+on 2026-12-13: **527 passed** (default), **531 passed** (SQLite); two
+opt-in tests excluded from each bulk run. The upstream client test was
+then run separately for both pins and both feature sets. The other
+opt-in, a live provider smoke, was deliberately not run. Each trace
+selected 107 passing Rust tests from its corresponding suite; replays
+are not additional independent unit tests.
+
+Against **both** pins, the TypeBox harness validated
+13 gateway envelopes (including separate connect and hello checks) and 116 RPC/event
 result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
-The library check separately validates six request samples against each
-pin's parameter schemas, and recomputes the two recorded revisions in Node
+The library check separately validates ten request samples against each
+pin's parameter schemas, and recomputes the three recorded revisions in Node
 using upstream's tree-v1 serialization and command naming. Its outputs are
 TypeScript types rather than runtime schemas, so are **not** counted as
 TypeBox result checks.
+
+The usage checks require upstream sources (including `src/shared` and
+`src/infra`), not just packages. Both pinned overview reducers were run
+on three synthetic local rows with separately specified activity times:
+18 cases compare page and selected key order, counts, filters, message
+and token distributions, agent, channel, model, provider and calendar
+totals, including selected days, hours,
+absent keys, numeric query, wildcard keys, quoted labels, sort, offset
+and recent-key restrictions.
+At the main pin, two source-hash-checked pure reducers also compare ten
+model-attribution cases and seven time-series limits. These are not live
+provider, archive, client UI or whole-gateway differential tests. See
+[accounting limits](openai-direct.md).
 
 Regenerate the static snapshot only from a reviewed clean revision. The
 PowerShell scripts generate deterministic UTF-8/LF reports and preserve the

@@ -40,6 +40,16 @@ struct Thread {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Archive {
+    catalog_id: String,
+    host_id: String,
+    thread_id: String,
+    agent_id: Option<String>,
+    confirm_no_other_runner: bool,
+}
+
 fn agent(input: Option<&str>) -> Checked<String> {
     let agent = chat_reads::selected_agent(None, input).map_err(|_| invalid())?;
     is_valid_agent_id(&agent)
@@ -64,7 +74,7 @@ fn label(e: &SessionEntry) -> Option<&str> {
 }
 fn summary(e: &SessionEntry, id: &str, writer: bool) -> Value {
     let mut row = json!({"threadId":id,"status":"available","updatedAt":e.updated_at_ms,"recencyAt":e.updated_at_ms,
-        "source":PROVIDER,"archived":false,"sessionKey":e.key,"canContinue":writer,"canArchive":false,"canOpenTerminal":false});
+        "source":PROVIDER,"archived":e.sidebar.archived(),"sessionKey":e.key,"canContinue":writer,"canArchive":writer && session_batch::can_archive(e) && !e.sidebar.archived(),"canOpenTerminal":false});
     if let Some(name) = label(e) {
         row["name"] = json!(name);
     }
@@ -104,7 +114,7 @@ fn route(p: &Value, writer: bool) -> Checked<Value> {
 }
 fn catalog(hosts: Vec<Value>, writer: bool) -> Value {
     json!({"catalogs":[{"id":PROVIDER,"label":"Local conversations",
-        "capabilities":{"continueSession":writer,"archive":false,"openTerminal":false,"startTerminal":false},
+        "capabilities":{"continueSession":writer,"archive":writer,"openTerminal":false,"startTerminal":false},
         "shareRoute":{"kind":"thread-id-prefix","routeSegment":PROVIDER,"hostId":HOST,"identifierAlphabet":"lowercase-hex",
             "fullLength":32,"minPrefixLength":12,"lookup":"catalog-list-search-by-thread-id-prefix",
             "ambiguity":"multiple-results-or-next-cursor"},
@@ -269,12 +279,81 @@ impl RpcDispatcher {
         }
         Ok(catalog(vec![host], writer))
     }
+    // The thread digest is tied to one generation. Resolve it under the same
+    // lock as the write: a reset, key reuse or collision cannot retarget an edit.
+    async fn change_catalog_visibility(
+        &self,
+        agent_id: &str,
+        thread_id: &str,
+        archive: bool,
+    ) -> Checked<Value> {
+        let agent_runs = self.agent_runs.state.lock().await;
+        let chat = self.chat.state.lock().await;
+        let runtime = self.sessions.runtime.lock().await;
+        let mut entries = self.sessions.entries.lock().await;
+        let mut matching = entries
+            .values()
+            .filter(|row| local(row, agent_id) && thread(row) == thread_id);
+        let entry = matching.next().ok_or_else(missing)?;
+        if matching.next().is_some() {
+            return Err(stale());
+        }
+        let result = if archive {
+            json!({"ok":true})
+        } else {
+            json!({"sessionKey":entry.key})
+        };
+        if archive && !session_batch::can_archive(entry) {
+            return Err(invalid());
+        }
+        if entry.sidebar.archived() == archive {
+            return Ok(result);
+        }
+        if agent_runs
+            .entries
+            .values()
+            .any(|run| run.status == "in_flight")
+            || chat
+                .runs_by_id
+                .values()
+                .any(|run| run.session_key == entry.key && run.status == ChatRunStatus::InFlight)
+        {
+            return Err(RpcDispatchOutcome::bad_request(
+                "wait for the active conversation to finish",
+            ));
+        }
+        let mut row = entry.clone();
+        row.sidebar.archive(archive, now_ms());
+        local_chat::install(&runtime, &mut entries, row)
+            .map_err(RpcDispatchOutcome::internal_error)?;
+        self.sessions.events.changed("patch", None);
+        Ok(result)
+    }
+
     async fn local_catalog(&self, req: &RpcRequestFrame, writer: bool) -> Checked<Value> {
         let method = normalize(&req.method);
         match method.as_str() {
             "sessions.catalog.route" => return route(&req.params, writer),
             "sessions.catalog.list" => return self.local_catalog_list(req, writer).await,
             "sessions.catalog.read" | "sessions.catalog.resolve" => {}
+            "sessions.catalog.archive" if writer => {
+                let input: Archive = self.session_params(req).await?;
+                if input.catalog_id != PROVIDER
+                    || input.host_id != HOST
+                    || input.thread_id.len() != 32
+                    || !is_hex(&input.thread_id)
+                    || !input.confirm_no_other_runner
+                {
+                    return Err(invalid());
+                }
+                return self
+                    .change_catalog_visibility(
+                        &agent(input.agent_id.as_deref())?,
+                        &input.thread_id,
+                        true,
+                    )
+                    .await;
+            }
             "sessions.catalog.continue" if writer => {}
             _ => return Err(invalid()),
         }
@@ -288,6 +367,11 @@ impl RpcDispatcher {
             return Err(invalid());
         }
         let agent = agent(q.agent_id.as_deref())?;
+        if method == "sessions.catalog.continue" {
+            return self
+                .change_catalog_visibility(&agent, &q.thread_id, false)
+                .await;
+        }
         let entries = self.sessions.entries.lock().await;
         let mut found = entries
             .values()
@@ -303,7 +387,6 @@ impl RpcDispatcher {
             return Err(stale());
         }
         match method.as_str() {
-            "sessions.catalog.continue" => Ok(json!({"sessionKey":e.key})),
             "sessions.catalog.resolve" => Ok(json!({"sessionKey":e.key,"sessionId":e.session_id})),
             _ => transcript(e, &q),
         }
@@ -325,6 +408,163 @@ mod tests {
     use super::super::chat_reads::tests::{read, request, send};
     use super::super::cron_v4::tests::frame;
     use super::*;
+
+    const ARCHIVE: &str = "sessions.catalog.archive";
+
+    async fn sidebar(rpc: &RpcDispatcher, filter: Value) -> Value {
+        match rpc
+            .list_v4(&frame(
+                "sessions.list",
+                json!({"rowMode":"sidebar","archived":filter}),
+            ))
+            .await
+        {
+            RpcDispatchOutcome::Handled(v) => v,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    async fn locator(rpc: &RpcDispatcher, key: &str) -> Value {
+        let items = read(rpc, LIST, json!({})).await;
+        let row = items["catalogs"][0]["hosts"][0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["sessionKey"] == key)
+            .unwrap();
+        json!({"catalogId":PROVIDER,"hostId":HOST,"threadId":row["threadId"]})
+    }
+    #[tokio::test]
+    async fn durable_archive_restores_only_the_selected_generation_and_preserves_history() {
+        let dir =
+            std::env::temp_dir().join(format!("catalog-store-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let config = json!({"session":{"storePath":dir.join("sessions.json")}});
+        let r = RpcDispatcher::new();
+        super::super::tests::patch_config(&r, config.clone()).await;
+        let key = "agent:main:session:trip";
+        let saved = read(
+            &r,
+            "sessions.create",
+            json!({"key":key,"displayName":"Trip"}),
+        )
+        .await;
+        send(&r, key, "a", "private local transcript", "chat.send").await;
+        let id = locator(&r, key).await;
+        let mut request = id.clone();
+        request["confirmNoOtherRunner"] = json!(true);
+        let before = read(&r, READ, id.clone()).await;
+        let private = read(&r, LIST, json!({})).await;
+        assert_eq!(
+            private["catalogs"][0]["hosts"][0]["sessions"][0]["canArchive"],
+            true
+        );
+        let initial = sidebar(&r, json!(false)).await;
+        let archived = read(&r, ARCHIVE, request.clone()).await;
+        assert_eq!(archived, json!({"ok":true}));
+        assert_eq!(sidebar(&r, json!(false)).await["count"], 0);
+        let page = sidebar(&r, json!(true)).await;
+        assert_eq!(page["count"], 1);
+        assert_eq!(page["sessions"][0]["archiveReason"], "manual");
+        assert_ne!(initial["rowsRevision"], page["rowsRevision"]);
+        assert_eq!(
+            page["sessions"],
+            sidebar(&r, json!("all")).await["sessions"]
+        );
+        assert_eq!(read(&r, ARCHIVE, request.clone()).await, archived);
+        assert_eq!(
+            sidebar(&r, json!(true)).await["rowsRevision"],
+            page["rowsRevision"]
+        );
+        let visible = read(&r, LIST, json!({})).await;
+        let details = &visible["catalogs"][0]["hosts"][0]["sessions"][0];
+        assert_eq!(details["archived"], true);
+        assert_eq!(details["canArchive"], false);
+        let fresh = RpcDispatcher::new();
+        super::super::tests::patch_config(&fresh, config).await;
+        assert_eq!(
+            sidebar(&fresh, json!(true)).await["rowsRevision"],
+            page["rowsRevision"]
+        );
+        assert_eq!(read(&fresh, READ, id.clone()).await, before);
+        let restored = read(&fresh, CONTINUE, id.clone()).await;
+        assert_eq!(restored["sessionKey"], key);
+        assert_eq!(sidebar(&fresh, json!(false)).await["count"], 1);
+        assert_eq!(read(&fresh, READ, id.clone()).await, before);
+        let stale = read(
+            &fresh,
+            "sessions.patchMany",
+            json!({"targets":[{"key":key,"expectedSessionId":"other"}],"patch":{"archived":true}}),
+        )
+        .await;
+        assert_eq!(stale["outcomes"][0]["ok"], false);
+        assert_eq!(sidebar(&fresh, json!(true)).await["count"], 0);
+        let patch = json!({"key":key,"expectedSessionId":saved["sessionId"],"archived":true});
+        assert_eq!(
+            read(&fresh, "sessions.patch", patch).await["entry"]["archived"],
+            true
+        );
+        let undo=read(&fresh,"sessions.patchMany",json!({"targets":[{"key":key,"expectedSessionId":saved["sessionId"]}],"patch":{"archived":false}})).await;
+        assert_eq!(undo["outcomes"][0]["ok"], true);
+        assert_eq!(sidebar(&fresh, json!(false)).await["count"], 1);
+        fresh
+            .sessions
+            .entries
+            .lock()
+            .await
+            .get_mut(key)
+            .unwrap()
+            .session_id = "different".into();
+        deny(&fresh, ARCHIVE, request).await;
+        assert_eq!(sidebar(&fresh, json!(true)).await["count"], 0);
+        println!(
+            "archive-fixture:{}",
+            json!([archived, page["sessions"][0], visible, restored])
+        );
+        std::fs::remove_file(dir.join("sessions.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn archive_denies_protected_or_unconfirmed_targets_without_mutating_any_row() {
+        let r = RpcDispatcher::new();
+        let key = "agent:main:session:ordinary";
+        let saved = read(&r, "sessions.create", json!({"key":key})).await;
+        let main = read(&r, "sessions.create", json!({"key":"main"})).await;
+        let mut protected = locator(&r, "agent:main:main").await;
+        protected["confirmNoOtherRunner"] = json!(true);
+        deny(&r, ARCHIVE, protected).await;
+        let id = locator(&r, key).await;
+        deny(&r, ARCHIVE, id.clone()).await;
+        for (k, v) in [
+            ("confirmNoOtherRunner", json!(false)),
+            ("agentId", json!("someone")),
+            ("hostId", json!("foreign")),
+            ("catalogId", json!("other")),
+            ("threadId", json!("aaaaa")),
+            ("sourceHomeId", json!("outside")),
+            ("cursor", json!("page")),
+        ] {
+            let mut bad = id.clone();
+            bad["confirmNoOtherRunner"] = json!(true);
+            bad[k] = v;
+            deny(&r, ARCHIVE, bad).await;
+        }
+        let mut valid = id;
+        valid["confirmNoOtherRunner"] = json!(true);
+        assert!(r
+            .local_catalog(&frame(ARCHIVE, valid), false)
+            .await
+            .is_err());
+        for p in [
+            json!({"key":"main","expectedSessionId":main["sessionId"],"archived":true}),
+            json!({"key":key,"archived":true}),
+            json!({"key":key,"archived":true,"pinned":true,"expectedSessionId":saved["sessionId"]}),
+        ] {
+            deny(&r, "sessions.patch", p).await;
+        }
+        assert_eq!(sidebar(&r, json!(true)).await["count"], 0);
+        assert_eq!(sidebar(&r, json!(false)).await["count"], 2);
+    }
     const LIST: &str = "sessions.catalog.list";
     const READ: &str = "sessions.catalog.read";
     const RESOLVE: &str = "sessions.catalog.resolve";

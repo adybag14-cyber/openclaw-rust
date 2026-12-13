@@ -18,6 +18,8 @@ clap = { version = "4.5.40", features = ["derive", "env"] }
 futures-util = "0.3.31"
 getrandom = "0.2.17"
 hmac = "0.12.1"
+miniz_oxide = "0.9.1"
+rawzip = "0.4.4"
 regex = "1.11.1"
 ring = "0.17.14"
 reqwest = { version = "0.12.15", default-features = false, features = ["json", "multipart", "rustls-tls"] }

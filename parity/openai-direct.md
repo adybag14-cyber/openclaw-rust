@@ -151,14 +151,46 @@ the old charges to the new conversation. Retained replies for old or
 deleted instances can still contribute to the process-level `usage.cost`.
 `sessions.usage` separates messages, tool results and security decisions
 from provider tokens. It supports an exact key, agent selection, UTC dates
-or preset ranges, literal key/title/label search, selected days and sessions,
-sorting by cost, recency, tokens or messages, and bounded offset pages.
-Totals and breakdowns cover all matching rows, not just the displayed page.
-The default scope is the main agent unless a key selects a different one.
-No transcript-text search or historical family merge is performed by this
-endpoint. Unsupported overview, time-zone and archive options are rejected.
-The existing `sessions.usage.timeseries` and `sessions.usage.logs` are
-separate history-event views, not provider billing or call logs.
+or presets, selected days, hours and sessions, a recent-key roster, and
+bounded pages. Default to the main agent unless a key selects another.
+`agentScope: "all"` explicitly expands that selection and is incompatible
+with a key or agent. The authenticated v4 gateway keeps these reports
+admin-only and unadvertised. An operator read/write scope is insufficient.
+
+- `projection: "overview"` fixes the page size at 50, matching the pinned
+  handler. A non-projected sort or query uses `limit` (1 to 1000).
+  The table includes matches; the accounting set additionally intersects
+  `selectedSessions`. Paging and `recentKeys` restrict displayed rows,
+  not accounting. A selected UTC hour matches whole sessions. Selected
+  days restrict compact row and table totals; `costDaily` and `modelDaily`
+  retain the other calendar dates for the otherwise matching sessions.
+- Search labels, keys and IDs with bare text or named fields. Quotes
+  retain spaces. Only the `key`, `id` and `session` fields interpret `*`
+  and `?` as wildcards. Example: `agent:main key:*:session:* mintokens:2k`.
+  Selected categorical terms such as repeated model names are alternatives.
+  Numeric bounds accept decimal `k` and `m` suffixes. Unlike upstream,
+  malformed or unsupported terms are errors, not ignored warnings.
+- Groupings report observed agents, channels, models and provider. Missing
+  display attribution can come from the largest compatible measured model
+  total, never overwriting a conflicting override. Tool results are not
+  invocation counts. The `coverage` fields flag unavailable error and
+  invocation counts. No transcript-text search, tool-name or chat-type
+  indexing, historical/archive or creator merge, latency estimates,
+  non-UTC conversion, context weights or durable cost ledger is implied.
+- `sessions.usage.timeseries` with `key` reads measured responses for the
+  current instance, in timestamp order. Up to `maxPoints` buckets (default
+  200, maximum 1000) carry cumulative cost and token totals. Missing provider
+  counts are reported separately. As in the upstream handler, date bounds
+  on this endpoint accompany `selectedDays`. The legacy `sessionKey`
+  spelling still returns a local history-event timeline, not billing.
+- The v4 WebSocket `sessions.usage.logs` is a separate, content-bearing
+  admin read. For a main-agent local chat it returns the latest plain user
+  and assistant turns in chronological order (default 200, maximum 1000).
+  Previews stop at 2000 UTF-16 code units plus an ellipsis. Commands, tool
+  output, injected turns and recognized inbound envelopes are omitted, not
+  rendered. This is not secret scrubbing: treat user and model text as
+  private. No per-message cost is invented. Older transports retain their
+  separate history-event view.
 
 ## Verification
 

@@ -530,6 +530,9 @@ impl LocalChat {
         let registry = &self.rpc.sessions;
         let runtime = registry.runtime.lock().await;
         let mut entries = registry.entries.lock().await;
+        if entries.get(&key).is_some_and(|row| row.sidebar.archived()) {
+            return Err("resume the archived session before sending a new turn");
+        }
         if session_send && key != "agent:main:main" && !entries.contains_key(&key) {
             return Err("session not found");
         }
@@ -1208,6 +1211,50 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn archive_fences_a_live_turn_and_new_sends_until_explicit_restore() {
+        let chat = service();
+        let key = "agent:main:session:archive";
+        let mut req = input("live-turn");
+        req.params["sessionKey"] = json!(key);
+        let job = chat.admit(&req, "owner").await.unwrap().1.unwrap();
+        let view = composer_request("sessions.catalog.list", json!({}));
+        let RpcDispatchOutcome::Handled(rows) = chat.rpc.handle_request(&view).await else {
+            panic!("bad catalog")
+        };
+        let tid = &rows["catalogs"][0]["hosts"][0]["sessions"][0]["threadId"];
+        let id = json!({"catalogId":"rust-local","hostId":"gateway","threadId":tid});
+        let mut archive = composer_request("sessions.catalog.archive", id.clone());
+        archive.params["confirmNoOtherRunner"] = json!(true);
+        assert!(matches!(
+            chat.session_mutation(&archive).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert_eq!(
+            chat.finish(&job, Ok("answer".into())).await["payload"]["state"],
+            "final"
+        );
+        assert!(matches!(
+            chat.session_mutation(&archive).await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        req.params["idempotencyKey"] = json!("second");
+        assert!(matches!(
+            chat.admit(&req, "owner").await,
+            Err("resume the archived session before sending a new turn")
+        ));
+        assert!(matches!(
+            chat.rpc
+                .handle_request(&composer_request("sessions.catalog.continue", id))
+                .await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        let next = chat.admit(&req, "owner").await.unwrap().1.unwrap();
+        assert_eq!(
+            chat.finish(&next, Ok("yes".into())).await["payload"]["state"],
+            "final"
+        );
+    }
     fn service() -> Arc<LocalChat> {
         LocalChat::new(config(), Arc::new(RpcDispatcher::new())).unwrap()
     }

@@ -4,7 +4,7 @@ use super::*;
 use session_groups::{name, save, Catalog};
 
 type Checked<T> = Result<T, RpcDispatchOutcome>;
-const KEYS: [&str; 4] = ["category", "pinned", "unread", "snoozedUntil"];
+const KEYS: [&str; 5] = ["archived", "category", "pinned", "unread", "snoozedUntil"];
 const MATCH: [&str; 5] = [
     "key",
     "agentId",
@@ -17,13 +17,40 @@ const MAX_JS_INTEGER: u64 = 9_007_199_254_740_991;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sidebar {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archived_at: Option<u64>,
     pinned_at: Option<u64>,
     snoozed_at: Option<u64>,
     snoozed_until: Option<u64>,
     last_read_at: Option<u64>,
     marked_unread_at: Option<u64>,
 }
+pub(super) fn can_archive(row: &SessionEntry) -> bool {
+    row.key != "agent:main:main"
+        && session_ops::local_key(&row.key, DEFAULT_AGENT_ID)
+        && row
+            .agent_id
+            .as_deref()
+            .is_none_or(|id| id.eq_ignore_ascii_case(DEFAULT_AGENT_ID))
+        && row.spawned_by.is_none()
+        && row.exec_node.is_none()
+        && row.exec_host.is_none()
+        && row.last_to.is_none()
+        && row.last_account_id.is_none()
+        && row.last_thread_id.is_none()
+}
 impl Sidebar {
+    pub(super) fn archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
+    pub(super) fn archive(&mut self, archive: bool, now: u64) {
+        self.archived_at = archive.then_some(self.archived_at.unwrap_or(now));
+        if archive {
+            self.snoozed_until = None;
+            self.snoozed_at = None;
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self == &Self::default()
     }
@@ -37,6 +64,11 @@ impl Sidebar {
     }
 
     pub(super) fn project(&self, row: &mut Value) {
+        if let Some(ts) = self.archived_at {
+            row["archived"] = json!(true);
+            row["archivedAt"] = json!(ts);
+            row["archiveReason"] = json!("manual");
+        }
         if let Some(ts) = self.pinned_at {
             row["pinned"] = json!(true);
             row["pinnedAt"] = json!(ts);
@@ -144,6 +176,7 @@ impl Target {
 }
 
 struct Change {
+    archived: Option<bool>,
     category: Option<Option<String>>,
     pinned: Option<bool>,
     unread: Option<bool>,
@@ -159,6 +192,7 @@ impl Change {
             return Err(reject());
         }
         Ok(Self {
+            archived: boolean(value, "archived")?,
             category: category(value, "category")?,
             pinned: boolean(value, "pinned")?,
             unread: boolean(value, "unread")?,
@@ -174,6 +208,12 @@ impl Change {
             entry.category.clone_from(label);
         }
         let state = &mut entry.sidebar;
+        if let Some(archived) = self.archived {
+            state.archive(archived, now);
+        }
+        if self.wake.flatten().is_some() && state.archived() {
+            return Err(reject());
+        }
         if let Some(pinned) = self.pinned {
             state.pinned_at = pinned.then_some(state.pinned_at.unwrap_or(now));
         }
@@ -264,6 +304,24 @@ impl RpcDispatcher {
             }
             targets.push(target);
         }
+        // Archive is a separate compare-and-set operation, never an
+        // implicit add-on to an ordinary label or permission edit.
+        if change.archived.is_some()
+            && (batch.patch.as_object().is_none_or(|p| p.len() != 1)
+                || targets.iter().any(|t| t.session_id.is_none()))
+        {
+            return Err(reject());
+        }
+        let agent_runs = if change.archived.is_some() {
+            Some(self.agent_runs.state.lock().await)
+        } else {
+            None
+        };
+        let chat = if change.archived.is_some() {
+            Some(self.chat.state.lock().await)
+        } else {
+            None
+        };
         let mut state = self.sessions.runtime.lock().await;
         let mut rows = self.sessions.entries.lock().await;
         let mut next = rows.clone();
@@ -273,7 +331,20 @@ impl RpcDispatcher {
         let now = now_ms();
         let mut payload = None;
         for target in targets {
-            if let Some(row) = next.get_mut(&target.key).filter(|row| target.matches(row)) {
+            if let Some(row) = next.get_mut(&target.key).filter(|row| {
+                target.matches(row)
+                    && (change.archived.is_none()
+                        || (can_archive(row)
+                            && !agent_runs.as_ref().is_some_and(|state| {
+                                state.entries.values().any(|run| run.status == "in_flight")
+                            })
+                            && !chat.as_ref().is_some_and(|state| {
+                                state.runs_by_id.values().any(|run| {
+                                    run.session_key == target.key
+                                        && run.status == ChatRunStatus::InFlight
+                                })
+                            })))
+            }) {
                 change.apply(row, &mut groups, now)?;
                 commit = true;
                 if single {
