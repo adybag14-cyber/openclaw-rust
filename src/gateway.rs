@@ -2,6 +2,7 @@ mod chat_reads;
 mod config_lookup;
 mod cron_v4;
 mod discovery;
+pub(crate) mod local_chat;
 mod session_ops;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -632,6 +633,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.search",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.abort",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1367,6 +1374,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.describe",
     "sessions.create",
     "sessions.search",
+    "sessions.abort",
     "sessions.list",
     "sessions.preview",
     "sessions.patch",
@@ -1866,6 +1874,7 @@ impl RpcDispatcher {
             "sessions.describe" => self.handle_sessions_describe(req).await,
             "sessions.create" => self.handle_sessions_create(req).await,
             "sessions.search" => self.handle_sessions_search(req).await,
+            "sessions.abort" => self.handle_sessions_abort(req).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
@@ -8849,6 +8858,9 @@ impl RpcDispatcher {
                     "runId": run_id,
                     "status": "aborted"
                 }));
+            }
+            ChatRunStartOutcome::Conflict => {
+                return RpcDispatchOutcome::bad_request("runId belongs to another session");
             }
             ChatRunStartOutcome::Started => {}
         }
@@ -19315,6 +19327,7 @@ struct ChatRunEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChatRunStartOutcome {
+    Conflict,
     Started,
     InFlight,
     Completed,
@@ -19343,6 +19356,9 @@ impl ChatRegistry {
     ) -> ChatRunStartOutcome {
         let mut guard = self.state.lock().await;
         if let Some(existing) = guard.runs_by_id.get(run_id) {
+            if existing.session_key != session_key {
+                return ChatRunStartOutcome::Conflict;
+            }
             return match existing.status {
                 ChatRunStatus::InFlight => ChatRunStartOutcome::InFlight,
                 ChatRunStatus::Completed => ChatRunStartOutcome::Completed,

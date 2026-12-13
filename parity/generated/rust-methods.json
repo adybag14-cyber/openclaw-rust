@@ -99,6 +99,7 @@
   "secrets.reload",
   "send",
   "session.status",
+  "sessions.abort",
   "sessions.compact",
   "sessions.create",
   "sessions.delete",

@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 113 / 584 | 102 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 113 / 587 | 102 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 114 / 584 | 103 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 114 / 587 | 103 / 560 |
 
-These are exact-name intersections with 146 registered local routes, up from
+These are exact-name intersections with 147 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -23,7 +23,9 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   standalone server, both with just the configured shared token and with
   an additional ephemeral Ed25519 proof. Tests call health, list scheduler
   jobs, request chat startup, check discovery, enforce read-only scope and
-  exercise session creation with a signed operator.write client. The operator subset accepts protocol 4. The live Rust
+  exercise session creation with a signed operator.write client. An actual HTTP loopback fixture
+  answers a text turn; the client checks the event, retried receipt, history
+  and search result. The operator subset accepts protocol 4. The live Rust
   CLI consumes the upstream response envelope, including symbolic errors.
 - A supplied device proof must be v3, match the key hash and connection nonce,
   be within two minutes, and cover the declared client metadata and scopes.
@@ -92,6 +94,63 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   the same matcher used before a model call. Its diagnostics are a preview
   before failover, not a permission grant. Execution-time checks still run.
 
+### Text turns against a real loopback model
+
+For a POSIX binary-to-binary smoke test, run `cargo build --locked`,
+then `python3 scripts/parity/check-local-chat.py target/debug/openclaw-agent-rs`.
+This uses a temporary copy of the example TOML, a random credential and
+two local ports. It starts the actual standalone gateway, runs the CLI in
+separate processes and checks the HTTP request, returned text and history.
+The endpoint is a deterministic HTTP fixture, not a model benchmark.
+A network namespace with loopback only is sufficient.
+
+The standalone v4 server has an **opt-in** text path. Add this to the
+administrator's existing configuration, not to a chat frame:
+
+```toml
+[gateway.server.local_chat]
+address = "127.0.0.1:8080"
+model = "replace-with-the-loaded-model-id"
+```
+
+Use an authenticated standalone server bound to loopback. The address must
+be a numeric loopback socket pointing to your own local
+`POST /v1/chat/completions` endpoint. The Rust client uses no proxy,
+redirects, ambient API key, external functions or file attachments here.
+Neither the remote operator nor `config.patch` may choose a different URL
+or model. This path sends the prompt and up to 32 recent local-chat messages
+(48,000 characters) to that local service. Use a service you trust. The
+feature is disabled without the static config and requires a restart to
+change. Test fixtures bind ephemeral ports; they do not load real weights.
+
+The main-agent keys allowed for `chat.send` are `main`,
+`agent:main:main` and ordinary local session keys described above. The
+service acknowledges a saved input and then sends a private `chat` final,
+error or aborted event to the initiating connection. Final replies come
+from an actual HTTP completion, **not a delay**. No streaming, side runs,
+remote delivery or tool use. A disconnect cancels the local request; a
+model server may still finish computing. A reset or conflicting append
+prevents a late reply from being stored against new history. The live CLI
+waits for a newly started turn before closing its socket and returns both
+the receipt and the final event. For example, with a running gateway and
+your local config under ~/.config:
+
+```sh
+openclaw-agent-rs --config ~/.config/openclaw-local.toml gateway call \
+  --live-service --method chat.send --json \
+  --params '{"sessionKey":"main","message":"Hello","idempotencyKey":"sample-1"}'
+```
+
+
+Retry with the identical message, key and `idempotencyKey` for the current
+receipt. Only one in-flight run per key and eight total are accepted. The
+in-memory receipt window is bounded to 1,024 runs. Recorded IDs in retained
+history are rejected rather than replayed after a service restart. Cancel
+an active text turn with `chat.abort` or `sessions.abort`. Without the
+local model setting, the v4 server does **not** advertise or synthesize
+model completions. The old unversioned local chat command remains a
+receipt-only compatibility path, not an inference service.
+
 ## Local use
 
 ```bash
@@ -123,7 +182,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::discovery:: >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -135,7 +194,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 21 RPC
+13 gateway envelopes (including separate connect and hello checks) and 24 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

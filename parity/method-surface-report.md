@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 146
+- Rust method count: 147
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 146
-- Shared methods: 102
-- Coverage vs upstream: 18.21%
+- Rust method count: 147
+- Shared methods: 103
+- Coverage vs upstream: 18.39%
 
 ### Missing In Rust
 
@@ -258,7 +258,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.suggestions.resolve`
 - `session.typing`
 - `session.visibility.set`
-- `sessions.abort`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
 - `sessions.branches.list`
@@ -530,9 +529,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 146
-- Shared methods: 113
-- Coverage vs upstream: 19.25%
+- Rust method count: 147
+- Shared methods: 114
+- Coverage vs upstream: 19.42%
 
 ### Missing In Rust
 
@@ -785,7 +784,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.suggestions.resolve`
 - `session.typing`
 - `session.visibility.set`
-- `sessions.abort`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
 - `sessions.branches.list`

@@ -24,8 +24,19 @@ pub struct GatewayConfig {
     pub server: GatewayServerConfig,
 }
 
+/// Static administrator opt-in. Neither the address nor the model may
+/// be selected by a chat frame or changed through gateway config.patch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalChatConfig {
+    pub address: std::net::SocketAddr,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewayServerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_chat: Option<LocalChatConfig>,
     #[serde(default = "default_gateway_server_bind")]
     pub bind: String,
     #[serde(default)]
@@ -45,6 +56,7 @@ pub struct GatewayServerConfig {
 impl Default for GatewayServerConfig {
     fn default() -> Self {
         Self {
+            local_chat: None,
             bind: default_gateway_server_bind(),
             http_bind: None,
             auth_mode: default_gateway_auth_mode(),
@@ -368,6 +380,7 @@ impl Default for Config {
                 password: None,
                 runtime_mode: default_gateway_runtime_mode(),
                 server: GatewayServerConfig {
+                    local_chat: None,
                     bind: default_gateway_server_bind(),
                     http_bind: None,
                     auth_mode: default_gateway_auth_mode(),

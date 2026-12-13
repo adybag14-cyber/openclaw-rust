@@ -123,6 +123,7 @@ const READ_METHODS: &[&str] = &[
 ];
 const WRITE_METHODS: &[&str] = &[
     "sessions.create",
+    "sessions.abort",
     "send",
     "agent",
     "agent.wait",
@@ -220,6 +221,7 @@ struct ConnectedClient {
 }
 
 struct ServerState {
+    local_chat: Option<Arc<crate::gateway::local_chat::LocalChat>>,
     started: std::time::Instant,
     decision_event: String,
     rpc: Arc<RpcDispatcher>,
@@ -332,9 +334,26 @@ impl GatewayServer {
             .context("failed reading bound address")?;
         info!("standalone gateway listening on ws://{bound_addr}");
 
+        let local_chat = if let Some(config) = &self.gateway.server.local_chat {
+            anyhow::ensure!(
+                bound_addr.ip().is_loopback()
+                    && !matches!(
+                        resolve_gateway_auth(&self.gateway),
+                        ResolvedGatewayAuth::None
+                    ),
+                "local chat requires an authenticated loopback gateway"
+            );
+            Some(crate::gateway::local_chat::LocalChat::new(
+                config.clone(),
+                self.rpc.clone(),
+            )?)
+        } else {
+            None
+        };
         let live_settings = Arc::new(Mutex::new(LiveServerSettings::from_gateway(&self.gateway)));
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
+            local_chat,
             started: std::time::Instant::now(),
             decision_event: self.decision_event.clone(),
             rpc: self.rpc.clone(),
@@ -352,6 +371,7 @@ impl GatewayServer {
         loop {
             tokio::select! {
                 _ = &mut shutdown => {
+                    if let Some(chat)=state.local_chat.as_ref(){chat.shutdown().await;}
                     state
                         .broadcaster
                         .broadcast_event(
@@ -1335,6 +1355,10 @@ async fn handle_connection(
             "tickIntervalMs": settings.tick_interval_ms.max(1)
         }
     });
+    let local_chat = state
+        .local_chat
+        .as_ref()
+        .filter(|_| !matches!(settings.auth, ResolvedGatewayAuth::None));
     if wire == Wire::V4 {
         let method = match settings.auth {
             ResolvedGatewayAuth::None => "none",
@@ -1345,7 +1369,9 @@ async fn handle_connection(
             .iter()
             .copied()
             .filter(|name| {
-                gateway_catalog::policy(name).is_some_and(|(_, public)| public)
+                (!matches!(*name, "chat.send" | "chat.abort" | "sessions.abort")
+                    || local_chat.is_some())
+                    && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
             })
             .collect();
@@ -1417,6 +1443,21 @@ async fn handle_connection(
                             continue;
                         }
 
+                        if wire == Wire::V4
+                            && matches!(
+                                method.as_str(),
+                                "chat.send" | "chat.abort" | "sessions.abort"
+                            )
+                        {
+                            if let Some(chat) = local_chat {
+                                chat.dispatch(&req, &conn_id, &out_tx).await;
+                            } else {
+                                let response =
+                                    wire.error(&req.id, 503, "local chat is not configured", None);
+                                let _ = out_tx.send(Message::Text(response.to_string())).await;
+                            }
+                            continue;
+                        }
                         let response = match state.rpc.handle_request(&req).await {
                             RpcDispatchOutcome::Handled(result) => {
                                 let result = if wire == Wire::V4 && method == "models.list" {
@@ -1454,6 +1495,9 @@ async fn handle_connection(
         }
     }
 
+    if let Some(chat) = local_chat {
+        chat.disconnected(&conn_id).await;
+    }
     state.broadcaster.unregister(&conn_id).await;
     drop(out_tx);
     let _ = writer.await;
@@ -1919,6 +1963,7 @@ mod tests {
             password: None,
             runtime_mode: GatewayRuntimeMode::StandaloneServer,
             server: GatewayServerConfig {
+                local_chat: None,
                 bind,
                 http_bind: None,
                 auth_mode: GatewayAuthMode::Token,
@@ -2200,6 +2245,135 @@ mod tests {
         Ok(serde_json::from_str(frame.to_text()?)?)
     }
 
+    async fn chat_connect(url: &str, scope: &str) -> Result<crate::CliGatewayWsStream> {
+        let mut ws = connect_ws_with_retry(url).await?;
+        let challenge = next_wire(&mut ws).await?;
+        assert_eq!(challenge["event"], "connect.challenge");
+        let mut connect = crate::gateway_wire::cli_connect("local-chat", Some("cp1-token"), None);
+        connect["params"]["scopes"] = json!([scope]);
+        ws.send(Message::Text(connect.to_string())).await?;
+        let hello = next_wire(&mut ws).await?;
+        assert_eq!(hello["ok"], true);
+        assert_eq!(
+            hello["payload"]["features"]["methods"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("chat.send")),
+            scope == "operator.write"
+        );
+        Ok(ws)
+    }
+
+    #[tokio::test]
+    async fn v4_local_chat_round_trip_is_private_and_cancellable() -> Result<()> {
+        use crate::gateway::local_chat::tests::fixture;
+        use clap::Parser;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let mut config = test_gateway(bind);
+        config.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            model: "test-local".into(),
+        });
+        let mock = tokio::spawn(async move {
+            let first = fixture(
+                &listener,
+                json!({"choices":[{"message":{
+                    "role":"assistant","content":"Response from the fixture"
+                }}]}),
+            )
+            .await?;
+            let second = fixture(
+                &listener,
+                json!({"choices":[{"message":{
+                    "role":"assistant","content":"CLI got my reply"
+                }}]}),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((first, second))
+        });
+        let server = GatewayServer::new(
+            config,
+            "security.decision".into(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut reader = chat_connect(&url, "operator.read").await?;
+        let mut writer = chat_connect(&url, "operator.write").await?;
+        let frame = json!({"type":"req","id":"test-id","method":"chat.send","params":{
+            "sessionKey":"main","idempotencyKey":"local-1","message":"Question for local"
+        }});
+        reader.send(Message::Text(frame.to_string())).await?;
+        assert_eq!(next_wire(&mut reader).await?["ok"], false);
+        writer.send(Message::Text(frame.to_string())).await?;
+        let accepted = next_wire(&mut writer).await?;
+        assert_eq!(accepted["payload"]["status"], "started");
+        let event = next_wire(&mut writer).await?;
+        assert_eq!(event["event"], "chat");
+        assert_eq!(event["payload"]["state"], "final");
+        assert_eq!(
+            event["payload"]["message"]["content"],
+            "Response from the fixture"
+        );
+        let cli = crate::Cli::try_parse_from([
+            "openclaw-agent-rs",
+            "--gateway-url",
+            &url,
+            "--gateway-token",
+            "cp1-token",
+            "--config",
+            "tests/nonexistent-v4-test.toml",
+            "gateway",
+            "call",
+            "--live-service",
+            "--method",
+            "chat.send",
+        ])?;
+        let turn = crate::dispatch_gateway_rpc_live(&cli, "chat.send", json!({
+            "sessionKey":"agent:main:session:cli", "idempotencyKey":"cli-turn", "message":"From CLI"
+        })).await?;
+        assert_eq!(turn["receipt"]["runId"], "cli-turn");
+        assert_eq!(turn["event"]["message"]["content"], "CLI got my reply");
+        let (received, other) = tokio::time::timeout(Duration::from_secs(4), mock).await???;
+        assert_eq!(
+            other["messages"],
+            json!([{"role":"user","content":"From CLI"}])
+        );
+        assert_eq!(received["model"], "test-local");
+        assert!(received.get("tools").is_none());
+        assert_eq!(
+            received["messages"],
+            json!([{"role":"user","content":"Question for local"}])
+        );
+        // No other connection receives a private unsolicited transcript.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), reader.next())
+                .await
+                .is_err()
+        );
+        writer.send(Message::Text(frame.to_string())).await?;
+        assert_eq!(next_wire(&mut writer).await?["payload"]["status"], "ok");
+        reader.send(Message::Text(json!({"type":"req","id":"history","method":"chat.history","params":{"sessionKey":"main"}}).to_string())).await?;
+        let history = next_wire(&mut reader).await?;
+        assert_eq!(history["payload"]["messages"].as_array().unwrap().len(), 2);
+        println!("local-final-fixture:{}", json!([event["payload"]]));
+        drop(reader);
+        drop(writer);
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires a locally built, trusted OpenClaw gateway-client module and Node 22+"]
     async fn upstream_gateway_client_v4_interop() -> Result<()> {
@@ -2211,8 +2385,23 @@ mod tests {
         );
         let bind = reserve_bind()?;
         let url = format!("ws://{bind}");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut gateway = test_gateway(bind);
+        gateway.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            model: "sdk-test".into(),
+        });
+        let mock = tokio::spawn(async move {
+            crate::gateway::local_chat::tests::fixture(
+                &listener,
+                json!({"choices":[{"message":{
+                    "role":"assistant","content":"SDK loopback response"
+                }}]}),
+            )
+            .await
+        });
         let server = GatewayServer::new(
-            test_gateway(bind),
+            gateway,
             "security.decision".to_owned(),
             64,
             SessionQueueMode::Followup,
@@ -2238,6 +2427,9 @@ mod tests {
         shutdown_tx.send(()).ok();
         task.await??;
         anyhow::ensure!(result??.success(), "upstream gateway client failed");
+        let input = tokio::time::timeout(Duration::from_secs(4), mock).await???;
+        assert_eq!(input["model"], "sdk-test");
+        assert_eq!(input["messages"][0]["content"], "SDK loopback question");
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Connect opt-in authenticated v4 chat to a loopback text model; record real replies, reject conflicting retries, guard stale history and support session/run cancellation. No external actions or credentials in this path.
 - Add local session creation, retry protection, safe descriptions, transcript windows and scoped search. Replace session and memory store files without pre-deleting the old file.
 - Add agent-isolated local memory search, model catalog filters and four upstream thinking profiles, and preview the local tool definitions actually offered after policy filtering.
 - Add a shared-secret OpenClaw gateway v4 operator subset alongside the unversioned local protocol. Reject invalid proofs, unsupported profile binding and empty configured secrets.

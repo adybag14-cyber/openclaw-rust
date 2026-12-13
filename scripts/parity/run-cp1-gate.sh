@@ -2,6 +2,8 @@
 set -euo pipefail
 
 tests=(
+  "gateway_server::tests::v4_local_chat_round_trip"
+  "gateway::local_chat::tests::"
   "gateway_server::tests::v4_negotiate_authorize_dispatch_and_call_cli"
   "gateway_catalog::tests::"
   "gateway_identity::tests::"

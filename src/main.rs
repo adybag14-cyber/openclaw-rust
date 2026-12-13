@@ -665,9 +665,45 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
     if response["type"] != connect_response["type"] {
         return Err(anyhow!("gateway changed protocol during request"));
     }
-    Ok(protocol::parse_rpc_response(&response)
+    let receipt = protocol::parse_rpc_response(&response)
         .ok_or_else(|| anyhow!("invalid gateway response"))?
-        .result)
+        .result;
+    if method.eq_ignore_ascii_case("chat.send") && receipt["status"] == "started" {
+        // The originating socket owns the new turn. Dropping it here
+        // would cancel inference immediately after printing the receipt.
+        let run_id = receipt["runId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("missing chat run ID"))?;
+        let terminal = gateway_ws_wait_for_chat(&mut ws, run_id).await?;
+        Ok(json!({"receipt":receipt,"event":terminal}))
+    } else {
+        Ok(receipt)
+    }
+}
+
+async fn gateway_ws_wait_for_chat(ws: &mut CliGatewayWsStream, run_id: &str) -> Result<Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(125);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow!("gateway timed out waiting for chat completion"));
+        }
+        let frame = gateway_ws_read_next_json(ws, remaining, "chat completion").await?;
+        if frame["type"] != "event"
+            || frame["event"] != "chat"
+            || frame["payload"]["runId"].as_str() != Some(run_id)
+        {
+            continue;
+        }
+        let payload = &frame["payload"];
+        match payload["state"].as_str() {
+            Some("final") => return Ok(payload.clone()),
+            Some("aborted") => return Err(anyhow!("chat was aborted")),
+            Some("error") => return Err(anyhow!("chat failed: {}", payload["errorMessage"])),
+            _ => continue,
+        }
+    }
 }
 
 async fn gateway_ws_wait_for_response(

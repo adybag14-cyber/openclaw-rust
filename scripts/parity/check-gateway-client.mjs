@@ -18,7 +18,11 @@ for (const [deviceIdentity, scope] of [
   [null, "operator.read"], [identity, "operator.read"], [identity, "operator.write"],
 ]) {
   const { promise, resolve, reject } = Promise.withResolvers();
+  const turn = Promise.withResolvers();
   const client = new GatewayClient({
+    onEvent(event) {
+      if (event.event === "chat" && event.payload?.runId === "sdk-turn") turn.resolve(event.payload);
+    },
     url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
     platform: "linux", scopes:[scope], deviceIdentity,
     hostDeps: {
@@ -69,6 +73,21 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual((await client.request("sessions.get",{ key })).messages,[]);
       assert.deepEqual((await client.request("sessions.search",{ query:"not here", sessionKeys:[key] })).results,[]);
       await assert.rejects(client.request("sessions.create", {cwd:"."}), /invalid|unsupported|unknown/i);
+      assert(hello.features.methods.includes("chat.send"));
+      const params={ sessionKey:key, sessionId:created.sessionId, message:"SDK loopback question", idempotencyKey:"sdk-turn" };
+      assert.equal((await client.request("chat.send",params)).status,"started");
+      const done=await Promise.race([
+        turn.promise, new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing chat event")),5000).unref())
+      ]);
+      assert.equal(done.state,"final");
+      assert.equal(done.message.content,"SDK loopback response");
+      assert.equal((await client.request("chat.send",params)).status,"ok");
+      const recent=await client.request("sessions.get",{key});
+      assert.equal(recent.messages.length,2);
+      assert.equal(recent.messages[1].content,done.message.content);
+      const found=await client.request("sessions.search",{query:"loopback response",sessionKeys:[key]});
+      assert.equal(found.results[0].messageId,recent.messages[1].id);
+      assert.equal((await client.request("sessions.abort",{key})).status,"no-active-run");
     }
     console.log("GatewayClient v4: cron, chat, sessions, scope checks OK;",scope,"signed=",!!deviceIdentity);
   } finally {

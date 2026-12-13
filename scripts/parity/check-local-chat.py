@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""POSIX end-to-end test of the actual binary, not a Rust test harness.
+
+Usage: python3 scripts/parity/check-local-chat.py target/debug/openclaw-agent-rs
+Requires Python 3.10+ and only a loopback interface. No external API keys.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class LocalEndpoint(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert "Authorization" not in self.headers and "Cookie" not in self.headers
+        size = int(self.headers["Content-Length"])
+        assert 0 < size <= 1_000_000
+        turn = json.loads(self.rfile.read(size))
+        assert turn["model"] == "loopback-fixture"
+        assert "tools" not in turn
+        self.server.turns.append(turn["messages"])
+        message = {"role": "assistant", "content": "Received " + turn["messages"][-1]["content"]}
+        response = json.dumps({"choices": [{"message": message}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+    def log_message(self, *_):
+        pass
+
+
+def exercise(binary, folder, mock):
+    root = Path(__file__).resolve().parents[2]
+    config = (root / "openclaw-rs.example.toml").read_text(encoding="utf8")
+    token = secrets.token_urlsafe(32)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = (
+        config.replace("127.0.0.1:18789", f"127.0.0.1:{port}")
+        .replace('token = ""', f'token = "{token}"', 1)
+        .replace('runtime_mode = "bridge_client"', 'runtime_mode = "standalone_server"', 1)
+        .replace('auth_mode = "auto"', 'auth_mode = "token"', 1)
+    )
+    config += f"""
+[gateway.server.local_chat]
+address = "127.0.0.1:{mock.server_port}"
+model = "loopback-fixture"
+"""
+    path = folder / "config.toml"
+    path.write_text(config, encoding="utf8")
+    options = dict(cwd=folder, env={"HOME": str(folder), "PATH": "/usr/bin:/bin"}, text=True)
+    base = [str(binary), "--config", str(path)]
+    started = time.monotonic()
+    server = subprocess.Popen(
+        base + ["gateway", "run"],
+        **options,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    print(f"owned test gateway pid={server.pid} started={time.time():.0f}", flush=True)
+
+    def call(method, params):
+        assert server.poll() is None
+        command = base + [
+            "gateway", "call", "--live-service", "--method", method,
+            "--params", json.dumps(params), "--json",
+        ]
+        result = subprocess.run(command, **options, timeout=12, capture_output=True)
+        if result.returncode:
+            raise RuntimeError(method + " failed: " + result.stderr[:400].replace(token, "[redacted]"))
+        return json.loads(result.stdout)
+
+    try:
+        while True:
+            assert server.poll() is None, "standalone server exited before the probe"
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                if time.monotonic() - started > 10:
+                    raise
+                time.sleep(0.05)
+        key = call("sessions.create", {"displayName": "E2E local"})["key"]
+        params = {"sessionKey": key, "idempotencyKey": "id1", "message": "first"}
+        one = call("chat.send", params)
+        assert one["receipt"]["status"] == "started"
+        assert one["event"]["message"]["content"] == "Received first"
+        assert call("chat.send", params)["status"] == "ok"
+        two = call("chat.send", dict(params, idempotencyKey="id2", message="second"))
+        assert two["event"]["message"]["content"] == "Received second"
+        history = call("sessions.get", {"key": key})["messages"]
+        assert len(history) == 4
+        assert [m["content"] for m in history] == ["first", "Received first", "second", "Received second"]
+        assert len(mock.turns) == 2
+        assert [m["content"] for m in mock.turns[1]] == ["first", "Received first", "second"]
+    finally:
+        if server.poll() is None:
+            server.send_signal(signal.SIGINT)
+        rc = server.wait(timeout=10)
+        print(f"owned test gateway pid={server.pid} exit={rc} elapsed={time.monotonic()-started:.2f}s")
+    assert rc == 0
+
+
+def main():
+    if os.name != "posix" or not __debug__:
+        raise SystemExit("run on POSIX with assertions enabled")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="openclaw-chat-") as work:
+        with ThreadingHTTPServer(("127.0.0.1", 0), LocalEndpoint) as mock:
+            mock.turns = []
+            thread = threading.Thread(target=mock.serve_forever, daemon=True)
+            thread.start()
+            try:
+                exercise(binary, Path(work), mock)
+            finally:
+                mock.shutdown()
+                thread.join(timeout=2)
+    print("PASS: binary CLI, authenticated loopback gateway, two text turns, retry and stored history")
+
+
+if __name__ == "__main__":
+    main()
