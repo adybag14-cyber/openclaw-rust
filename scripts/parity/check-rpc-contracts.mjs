@@ -12,6 +12,7 @@ const groups = {
   "branch-fixture:": ["SessionsFork","SessionsRewind","SessionsBranchesList","SessionsBranchesSwitch"],
   "local-final-fixture:": ["ChatEventSchema"],
   "chat-events-fixture:": ["ChatEventSchema", "ChatEventSchema"],
+  "direct-fixture:": ["ModelsList","SessionsCreate"],
   "discovery-fixture:": ["ModelsList", "ModelsList", "ToolsCatalog", "ToolsEffective"],
   "session-fixture:": ["SessionsCreate", "SessionRowSchema", "SessionsSearch", "SessionsSearch"],
   "chat-fixture:": ["ChatMessageGet","ChatMessageGet","ChatHistoryCursor","ChatHistoryCursor","ChatHistoryCursor"],

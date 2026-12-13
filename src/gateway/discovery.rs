@@ -151,24 +151,6 @@ mod tests {
     }
 }
 
-// src/plugins/contracts/catalog-thinking-profiles.contract.test.ts at both
-// upstream pins. These are presentation choices, not account availability.
-pub(super) const OPENAI_PROFILES: &[(&str, &[&str])] = &[
-    ("gpt-6.3-astra", &["low", "medium", "high", "xhigh", "max"]),
-    (
-        "gpt-6.2-astra",
-        &["minimal", "low", "medium", "high", "xhigh", "max"],
-    ),
-    (
-        "gpt-6.2-sol",
-        &["minimal", "low", "medium", "high", "xhigh", "max"],
-    ),
-    (
-        "gpt-6.1-terra",
-        &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-    ),
-];
-
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Catalog {
@@ -283,16 +265,11 @@ impl RpcDispatcher {
         ModelRegistry::sort_models(&mut entries);
         let modern = req.params.as_object().is_some_and(|p| !p.is_empty());
         let mut models = Vec::with_capacity(entries.len());
+        let persistent = openai_direct::persistent_available(&snapshot.config);
         for entry in entries {
             let mut m = json!(entry);
             if entry.provider == "openai" && params.include_details != Some(false) {
-                if let Some((_, levels)) = OPENAI_PROFILES.iter().find(|(id, _)| *id == entry.id) {
-                    m["thinkingLevels"] = json!(levels
-                        .iter()
-                        .map(|id| json!({"id":id,"label":id}))
-                        .collect::<Vec<_>>());
-                    m["thinkingDefault"] = json!("medium");
-                }
+                openai_direct::enrich_catalog(&mut m, &entry.id, persistent);
             }
             if modern {
                 if let Some(fields) = m.as_object_mut() {

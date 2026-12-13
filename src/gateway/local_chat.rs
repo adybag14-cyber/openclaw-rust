@@ -776,6 +776,13 @@ pub(crate) mod tests {
     use tokio::net::TcpListener;
 
     pub(crate) async fn fixture(listener: &TcpListener, reply: Value) -> anyhow::Result<Value> {
+        fixture_contract(listener, reply, None).await
+    }
+    pub(crate) async fn fixture_contract(
+        listener: &TcpListener,
+        reply: Value,
+        direct_path: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let (mut client, _) = listener.accept().await?;
         let mut bytes = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -788,8 +795,18 @@ pub(crate) mod tests {
             }
         };
         let headers = String::from_utf8(bytes[..delimiter].to_vec())?.to_ascii_lowercase();
-        anyhow::ensure!(headers.starts_with("post /v1/chat/completions http/1.1"));
-        anyhow::ensure!(!headers.contains("authorization:") && !headers.contains("cookie:"));
+        anyhow::ensure!(!headers.contains("cookie:"));
+        if let Some(path) = direct_path {
+            anyhow::ensure!(headers.starts_with(&format!("post /v1/{path} http/1.1")));
+            let auth = headers
+                .lines()
+                .filter(|l| l.starts_with("authorization:"))
+                .collect::<Vec<_>>();
+            anyhow::ensure!(auth == ["authorization: bearer direct-fixture-key"]);
+        } else {
+            anyhow::ensure!(headers.starts_with("post /v1/chat/completions http/1.1"));
+            anyhow::ensure!(!headers.contains("authorization:"));
+        }
         let len: usize = headers
             .lines()
             .find_map(|h| h.strip_prefix("content-length:"))

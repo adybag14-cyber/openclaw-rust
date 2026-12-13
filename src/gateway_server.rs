@@ -74,7 +74,6 @@ const READ_METHODS: &[&str] = &[
     "usage.cost",
     "tts.status",
     "tts.providers",
-    "edge.voice.transcribe",
     "edge.router.plan",
     "edge.acceleration.status",
     "edge.wasm.marketplace.list",
@@ -741,7 +740,13 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
     matches!(auth, ResolvedGatewayAuth::None)
         && matches!(
             normalize_method(name).as_str(),
-            "memory.search" | "memory.get" | "agents.workspace.list" | "agents.workspace.get"
+            "memory.search"
+                | "memory.get"
+                | "agents.workspace.list"
+                | "agents.workspace.get"
+                | "agent"
+                | "edge.voice.transcribe"
+                | "usage.cost"
         )
 }
 
@@ -2344,6 +2349,9 @@ mod tests {
             " Agents.Workspace.List ",
             "memory.get",
             " MEMORY.SEARCH ",
+            "agent",
+            " Edge.Voice.Transcribe ",
+            "usage.cost",
         ] {
             assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
             assert!(!private_data_denied(
@@ -2356,6 +2364,25 @@ mod tests {
             "memory.status"
         ));
     }
+    #[test]
+    fn audio_upload_requires_an_authenticated_admin() {
+        use super::{authorize_gateway_method, ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE};
+        for scope in [READ_SCOPE, WRITE_SCOPE] {
+            assert!(authorize_gateway_method(
+                "edge.voice.transcribe",
+                "operator",
+                &[scope.to_string()]
+            )
+            .is_some());
+        }
+        assert!(authorize_gateway_method(
+            "edge.voice.transcribe",
+            "operator",
+            &[ADMIN_SCOPE.to_string()]
+        )
+        .is_none());
+    }
+
     #[test]
     fn control_auth_and_bounded_fixed_length_requests() {
         use super::{

@@ -226,6 +226,13 @@ impl RpcDispatcher {
                 _ => return RpcDispatchOutcome::bad_request("invalid model"),
             }
         }
+        if let Err(err) = self.openai_session_defaults().await.check(
+            Some(&entry),
+            &PatchValue::Keep,
+            &PatchValue::Keep,
+        ) {
+            return RpcDispatchOutcome::bad_request(err);
+        }
         entry.create_receipt = p.idempotency_key.map(|token| CreateReceipt {
             token_hash: digest(&json!([agent, token])),
             request_hash: digest(&req.params),

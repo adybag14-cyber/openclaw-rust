@@ -5,6 +5,9 @@ mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
 mod memory_provider;
+mod openai_audio;
+mod openai_direct;
+mod openai_meter;
 mod session_branches;
 pub(crate) mod session_feedback;
 mod session_groups;
@@ -1140,6 +1143,7 @@ pub struct RpcDispatcher {
     auth_profiles: AuthProfileRegistry,
     agents: AgentRegistry,
     agent_runs: AgentRunRegistry,
+    openai_meter: openai_meter::Meter,
     nodes: NodePairRegistry,
     node_runtime: NodeRuntimeRegistry,
     apns: ApnsRegistrationRegistry,
@@ -1715,6 +1719,7 @@ impl RpcDispatcher {
             auth_profiles: AuthProfileRegistry::new(),
             agents: AgentRegistry::new(),
             agent_runs: AgentRunRegistry::new(),
+            openai_meter: openai_meter::Meter::default(),
             nodes: NodePairRegistry::new(),
             node_runtime: NodeRuntimeRegistry::new(),
             apns: ApnsRegistrationRegistry::new(),
@@ -2389,36 +2394,7 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        let params = match decode_params::<UsageCostParams>(&req.params) {
-            Ok(v) => v,
-            Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
-        };
-        let totals = self.sessions.usage_totals().await;
-        let range = normalize_usage_range(params.start_date, params.end_date, params.days);
-        RpcDispatchOutcome::Handled(json!({
-            "updatedAtMs": now_ms(),
-            "range": range,
-            "summary": {
-                "totalCost": 0.0,
-                "inputCost": 0.0,
-                "outputCost": 0.0,
-                "cacheReadCost": 0.0,
-                "cacheWriteCost": 0.0,
-                "missingCostEntries": 0
-            },
-            "tokens": {
-                "total": totals.total_requests,
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0
-            },
-            "actions": {
-                "allow": totals.allowed_count,
-                "review": totals.review_count,
-                "block": totals.blocked_count
-            }
-        }))
+        self.cost_summary(req).await
     }
 
     async fn handle_last_heartbeat(&self) -> RpcDispatchOutcome {
@@ -2878,6 +2854,9 @@ impl RpcDispatcher {
                 ));
             }
         };
+        if params.model.is_some() || params.audio_base64.is_some() || params.mime_type.is_some() {
+            return self.transcribe_astra(params).await;
+        }
         let audio_path = normalize_optional_text(params.audio_path, 2_048);
         let hint_text = normalize_optional_text(params.hint_text, 16_000);
         let language = normalize_optional_text(params.language, 32).map(|value| normalize(&value));
@@ -4940,7 +4919,6 @@ impl RpcDispatcher {
         let _ = (
             params.agent_id.as_deref(),
             params.session_id.as_deref(),
-            params.thinking.as_deref(),
             params.deliver,
             params.thread_id.as_deref(),
             params.group_id.as_deref(),
@@ -4970,6 +4948,9 @@ impl RpcDispatcher {
                     "runId": run_id,
                     "status": "ok"
                 }));
+            }
+            AgentRunStartOutcome::Failed => {
+                return RpcDispatchOutcome::Handled(json!({"runId":run_id,"status":"error"}));
             }
             AgentRunStartOutcome::Started => {}
         }
@@ -5052,9 +5033,16 @@ impl RpcDispatcher {
                     .await;
             }
         }
-        let resolved = self
+        let mut resolved = self
             .resolve_session_model_failover(&resolved_session_key)
             .await;
+        if let Some(override_level) = params.thinking.as_deref() {
+            resolved.thinking = Some(
+                normalize_thinking_level(override_level)
+                    .unwrap_or(override_level)
+                    .to_owned(),
+            );
+        }
         let mut runtime_payload = AgentRuntimeExecutionView {
             executed: false,
             provider: resolved.model_provider.clone(),
@@ -5072,14 +5060,24 @@ impl RpcDispatcher {
         let config_snapshot = self.config.get_snapshot().await;
         let mut provider_runtime =
             resolve_provider_runtime_config(&config_snapshot.config, &resolved.model_provider);
-        if let Some(runtime) = provider_runtime.as_mut() {
+        let pinned = resolved.thinking.as_deref() == Some("persistent")
+            || provider_runtime
+                .as_ref()
+                .is_some_and(|rt| openai_direct::direct_route(rt, &resolved.model));
+        if pinned {
+            resolved.fallback_providers.clear();
+        } else if let Some(runtime) = provider_runtime.as_mut() {
             self.apply_oauth_provider_runtime(runtime, resolved.auth_profile.as_deref())
                 .await;
         }
         if let Some(provider_runtime) = provider_runtime {
             runtime_payload.api_mode = Some(provider_runtime.api_mode.clone());
             runtime_payload.reason = None;
-            if provider_runtime.api_key.is_none() && !provider_runtime.allow_missing_api_key {
+            if pinned && has_attachments {
+                runtime_payload.reason = Some("direct OpenAI agent turns require text only".into());
+            } else if provider_runtime.api_key.is_none()
+                && (pinned || !provider_runtime.allow_missing_api_key)
+            {
                 runtime_payload.reason = Some("provider credentials not configured".to_owned());
             } else if !provider_api_mode_supported(&provider_runtime.api_mode) {
                 runtime_payload.reason = Some(format!(
@@ -5165,7 +5163,10 @@ impl RpcDispatcher {
                         let mut attempted_providers: Vec<String> = Vec::new();
                         let mut tried_count = 0usize;
 
-                        if self_healing_runtime.enabled && self_healing_runtime.max_attempts > 0 {
+                        if !pinned
+                            && self_healing_runtime.enabled
+                            && self_healing_runtime.max_attempts > 0
+                        {
                             for fallback_provider_raw in &resolved.fallback_providers {
                                 if tried_count >= self_healing_runtime.max_attempts {
                                     break;
@@ -5242,6 +5243,7 @@ impl RpcDispatcher {
                                 }
 
                                 let fallback_resolved = ModelFailoverResolutionView {
+                                    thinking: None,
                                     model_provider: fallback_provider.clone(),
                                     model: fallback_model.clone(),
                                     auth_profile: resolved.auth_profile.clone(),
@@ -5351,7 +5353,7 @@ impl RpcDispatcher {
                         if !recovered {
                             runtime_payload.reason = Some(final_error.clone());
                             runtime_payload.self_healing = Some(AgentRuntimeSelfHealingView {
-                                enabled: self_healing_runtime.enabled,
+                                enabled: !pinned && self_healing_runtime.enabled,
                                 recovered: false,
                                 profile: Some(self_heal_profile),
                                 max_attempts: Some(self_healing_runtime.max_attempts),
@@ -5370,7 +5372,13 @@ impl RpcDispatcher {
             runtime_payload.reason = Some("provider is not configured".to_owned());
         }
 
-        if !run_completed {
+        if !run_completed && pinned {
+            let reason = runtime_payload
+                .reason
+                .clone()
+                .unwrap_or_else(|| "direct provider unavailable".into());
+            self.agent_runs.complete_error(run_id.clone(), reason).await;
+        } else if !run_completed {
             let agent_runs = self.agent_runs.clone();
             let complete_run_id = run_id.clone();
             tokio::spawn(async move {
@@ -9733,6 +9741,7 @@ impl RpcDispatcher {
         let patched = match self
             .sessions
             .patch(SessionPatch {
+                selection: self.openai_session_defaults().await,
                 session_key: session_key.clone(),
                 send_policy,
                 group_activation,
@@ -10494,7 +10503,18 @@ impl RpcDispatcher {
             primary_model = base.id.clone();
         }
 
-        let fallback_providers = model_provider_failover_chain(&primary_provider);
+        let thinking = state.as_ref().and_then(|s| s.thinking.clone());
+        // Explicit direct Responses is not an alternate route for another
+        // provider and cannot fall over to the website or a second provider.
+        let mut fallback_providers = model_provider_failover_chain(&primary_provider);
+        if openai_direct::pin_selection(&config_snapshot.config, &primary_provider, &primary_model)
+            || thinking.as_deref() == Some("persistent")
+        {
+            fallback_providers.clear();
+        } else {
+            fallback_providers
+                .retain(|p| !openai_direct::responses_configured(&config_snapshot.config, p));
+        }
         let mut provider_chain = Vec::with_capacity(1 + fallback_providers.len());
         provider_chain.push(primary_provider.clone());
         for provider in &fallback_providers {
@@ -10616,6 +10636,7 @@ impl RpcDispatcher {
         }
 
         ModelFailoverResolutionView {
+            thinking,
             model_provider: selected_provider,
             model: selected_model,
             auth_profile: selected_profile,
@@ -10629,7 +10650,7 @@ impl RpcDispatcher {
         provider_runtime: &mut ProviderRuntimeConfig,
         auth_profile: Option<&str>,
     ) {
-        if provider_runtime.api_key.is_some() {
+        if provider_runtime.api_key.is_some() || openai_direct::is_responses(provider_runtime) {
             return;
         }
         let provider_id = normalize_provider_id(&provider_runtime.provider);
@@ -10721,6 +10742,12 @@ impl RpcDispatcher {
         let tool_policy = resolve_tool_runtime_policy_config(&config);
         let tools =
             discovery::allowed_definitions(&tool_policy, &resolved.model_provider, &resolved.model);
+        let mut direct = openai_direct::Turn::begin(
+            &provider_runtime,
+            &resolved.model,
+            &tools,
+            resolved.thinking.as_deref(),
+        )?;
         let sandbox_root = workspace_root.join(".sandbox");
         let tool_runtime = ToolRuntimeHost::new(workspace_root, sandbox_root, tool_policy)
             .await
@@ -10730,13 +10757,14 @@ impl RpcDispatcher {
 
         for step in 0..AGENT_LLM_TOOL_LOOP_MAX_STEPS {
             let step_count = step.saturating_add(1);
-            let completion = invoke_openai_chat_completion(
-                &provider_runtime,
-                &resolved.model,
-                &messages,
-                &tools,
-            )
-            .await?;
+            let completion = if let Some(turn) = direct.as_mut() {
+                let agent = resolve_agent_id_from_session_key_input(&session_key)
+                    .map_err(|_| "invalid session agent")?;
+                turn.complete(&messages, &self.openai_meter, &agent).await?
+            } else {
+                invoke_openai_chat_completion(&provider_runtime, &resolved.model, &messages, &tools)
+                    .await?
+            };
             let choice = completion
                 .choices
                 .into_iter()
@@ -11799,18 +11827,14 @@ impl ModelRegistry {
         ];
         // Discovery entries from both pinned upstream catalog contracts.
         // No public model row constitutes an entitlement or authentication.
-        models.extend(
-            discovery::OPENAI_PROFILES
-                .iter()
-                .map(|(id, _)| ModelChoice {
-                    id: (*id).to_owned(),
-                    name: (*id).to_owned(),
-                    provider: "openai".into(),
-                    context_window: None,
-                    reasoning: Some(true),
-                    fallback_providers: model_provider_failover_chain("openai"),
-                }),
-        );
+        models.extend(openai_direct::PROFILES.iter().map(|(id, _)| ModelChoice {
+            id: (*id).to_owned(),
+            name: (*id).to_owned(),
+            provider: "openai".into(),
+            context_window: Some(1_050_000),
+            reasoning: Some(true),
+            fallback_providers: model_provider_failover_chain("openai"),
+        }));
         Self::sort_models(&mut models);
         Self { models }
     }
@@ -12209,6 +12233,8 @@ struct ModelFailoverAttemptView {
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct ModelFailoverResolutionView {
+    #[serde(skip)]
+    thinking: Option<String>,
     #[serde(rename = "modelProvider")]
     model_provider: String,
     model: String,
@@ -13618,6 +13644,7 @@ enum AgentRunStartOutcome {
     Started,
     InFlight,
     Completed,
+    Failed,
 }
 
 impl AgentRunRegistry {
@@ -13636,10 +13663,11 @@ impl AgentRunRegistry {
         }
         let mut guard = self.state.lock().await;
         if let Some(snapshot) = guard.entries.get(run_key) {
-            if normalize(&snapshot.status) == "ok" {
-                return AgentRunStartOutcome::Completed;
-            }
-            return AgentRunStartOutcome::InFlight;
+            return match normalize(&snapshot.status).as_str() {
+                "ok" => AgentRunStartOutcome::Completed,
+                "error" => AgentRunStartOutcome::Failed,
+                _ => AgentRunStartOutcome::InFlight,
+            };
         }
         let now = now_ms();
         guard.entries.insert(
@@ -27371,6 +27399,7 @@ struct SessionResolveQuery {
 
 #[derive(Debug, Clone)]
 struct SessionModelRuntimeState {
+    thinking: Option<String>,
     provider_override: Option<String>,
     model_override: Option<String>,
     auth_profile_override: Option<String>,
@@ -27570,6 +27599,11 @@ impl SessionRegistry {
     async fn patch(&self, patch: SessionPatch) -> Result<SessionView, String> {
         let now = now_ms();
         let mut guard = self.entries.lock().await;
+        patch.selection.check(
+            guard.get(&patch.session_key),
+            &patch.model_override,
+            &patch.thinking_level,
+        )?;
         if let PatchValue::Set(label) = &patch.label {
             let duplicate = guard.iter().any(|(key, existing)| {
                 key != &patch.session_key
@@ -27662,6 +27696,7 @@ impl SessionRegistry {
         let guard = self.entries.lock().await;
         let entry = guard.get(session_key)?;
         Some(SessionModelRuntimeState {
+            thinking: entry.thinking_level.clone(),
             provider_override: entry.provider_override.clone(),
             model_override: entry.model_override.clone(),
             auth_profile_override: entry.auth_profile_override.clone(),
@@ -28249,14 +28284,31 @@ impl SessionRegistry {
     }
 
     async fn usage_totals(&self) -> UsageTotals {
+        self.usage_totals_for(None).await
+    }
+
+    async fn usage_totals_for(&self, scope: Option<&str>) -> UsageTotals {
         let guard = self.entries.lock().await;
-        UsageTotals {
-            sessions: guard.len() as u64,
-            total_requests: guard.values().map(|e| e.total_requests).sum(),
-            allowed_count: guard.values().map(|e| e.allowed_count).sum(),
-            review_count: guard.values().map(|e| e.review_count).sum(),
-            blocked_count: guard.values().map(|e| e.blocked_count).sum(),
+        let mut value = UsageTotals {
+            sessions: 0,
+            total_requests: 0,
+            allowed_count: 0,
+            review_count: 0,
+            blocked_count: 0,
+        };
+        for entry in guard.values() {
+            if scope.is_some_and(|agent| {
+                !agent.eq_ignore_ascii_case(entry.agent_id.as_deref().unwrap_or(DEFAULT_AGENT_ID))
+            }) {
+                continue;
+            }
+            value.sessions += 1;
+            value.total_requests = value.total_requests.saturating_add(entry.total_requests);
+            value.allowed_count = value.allowed_count.saturating_add(entry.allowed_count);
+            value.review_count = value.review_count.saturating_add(entry.review_count);
+            value.blocked_count = value.blocked_count.saturating_add(entry.blocked_count);
         }
+        value
     }
 
     async fn summary(&self) -> SessionSummary {
@@ -28467,6 +28519,7 @@ impl SessionEntry {
 
 #[derive(Debug, Clone)]
 struct SessionPatch {
+    selection: openai_direct::SessionDefaults,
     session_key: String,
     send_policy: PatchValue<SendPolicyOverride>,
     group_activation: PatchValue<GroupActivationMode>,
@@ -28871,8 +28924,13 @@ struct SessionsListParams {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct UsageCostParams {
+    #[serde(rename = "agentId", alias = "agent_id")]
+    agent_id: Option<String>,
+    #[serde(rename = "agentScope", alias = "agent_scope")]
+    agent_scope: Option<String>,
+    mode: Option<String>,
     #[serde(rename = "startDate", alias = "start_date")]
     start_date: Option<String>,
     #[serde(rename = "endDate", alias = "end_date")]
@@ -28970,6 +29028,11 @@ struct TtsProvidersParams {}
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct EdgeVoiceTranscribeParams {
+    model: Option<String>,
+    #[serde(rename = "audioBase64", alias = "audio_base64")]
+    audio_base64: Option<String>,
+    #[serde(rename = "mimeType", alias = "mime_type")]
+    mime_type: Option<String>,
     #[serde(rename = "audioPath", alias = "audio_path")]
     audio_path: Option<String>,
     #[serde(rename = "hintText", alias = "hint_text")]
@@ -30952,6 +31015,9 @@ fn parse_patch_queue_mode(
 fn normalize_thinking_level(value: &str) -> Option<&'static str> {
     let key = normalize(value);
     let collapsed = key.replace([' ', '_', '-'], "");
+    if key == "persistent" {
+        return Some("persistent");
+    }
     if collapsed == "xhigh" || collapsed == "extrahigh" {
         return Some("xhigh");
     }
@@ -30974,7 +31040,8 @@ fn parse_patch_thinking_level(value: Option<Option<Value>>) -> Result<PatchValue
         Some(Some(Value::String(raw))) => normalize_thinking_level(&raw)
             .map(|v| PatchValue::Set(v.to_owned()))
             .ok_or_else(|| {
-                "thinkingLevel must be off|minimal|low|medium|high|xhigh|max|null".to_owned()
+                "thinkingLevel must be off|minimal|low|medium|high|xhigh|max|persistent|null"
+                    .to_owned()
             }),
         Some(_) => Err("thinkingLevel must be string or null".to_owned()),
     }
@@ -32108,6 +32175,7 @@ fn provider_api_mode_supported(api_mode: &str) -> bool {
     matches!(
         normalize(api_mode).as_str(),
         "openai-completions"
+            | "openai-responses"
             | "openai-compatible"
             | "openai-chat"
             | "website-openai-bridge"
@@ -32199,6 +32267,9 @@ async fn invoke_openai_chat_completion(
     messages: &[Value],
     tools: &[Value],
 ) -> Result<OpenAiChatCompletionResponse, String> {
+    if openai_direct::is_responses(provider_runtime) {
+        return Err("Responses requires a direct turn".into());
+    }
     let mut payload_object = provider_runtime.request_overrides.clone();
     payload_object.insert("model".to_owned(), Value::String(model.to_owned()));
     payload_object.insert("messages".to_owned(), Value::Array(messages.to_vec()));
@@ -32664,19 +32735,6 @@ fn resolve_usage_window(
     }
 }
 
-fn normalize_usage_range(
-    start_date: Option<String>,
-    end_date: Option<String>,
-    days: Option<u32>,
-) -> Value {
-    let window = resolve_usage_window(start_date, end_date, days);
-    json!({
-        "startDate": window.start_date,
-        "endDate": window.end_date,
-        "days": window.days
-    })
-}
-
 fn normalize_date_yyyy_mm_dd(value: Option<String>) -> Option<String> {
     let raw = value?.trim().to_owned();
     let days = parse_date_to_days(&raw)?;
@@ -32691,7 +32749,7 @@ fn normalize_date_yyyy_mm_dd(value: Option<String>) -> Option<String> {
 
 fn parse_date_to_days(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || !bytes.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
     let year = value[0..4].parse::<i32>().ok()?;
