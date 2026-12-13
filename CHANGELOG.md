@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Highlights
+- Order v4 session pages by eligible pins and recency, retained activity or user interaction.
+- Discover and page local chat catalogues, read retained turns and resolve or resume an existing, generation-bound session.
+- Project same-device online connections, expose process-local public gateway identity and match the disabled upstream tool-title contract.
 - Save, read, compare and roll back private text-only skill bundles per signed device. Redact credentials in skills.update replies.
 - Add optional loopback-only, signed device profiles with bounded private preferences, guarded personal notes and individual local cron dismissals.
 - Support guarded sidebar batch edits, snoozed-session views and hash-checked in-memory text edits from existing main-agent chats.

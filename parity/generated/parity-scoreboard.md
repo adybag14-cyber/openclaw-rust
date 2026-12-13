@@ -4,7 +4,7 @@ Generated (UTC): deterministic
 
 ## Current Snapshot
 
-Upstream: d1475d465f3dc48d2bd6fbe296b7a8d995094eec. Coverage counts exact RPC names, not equivalent behavior.
+Upstream: f608ac04f16201e90e07fbfe5d3c7571d4c1b34a. Coverage counts exact RPC names, not equivalent behavior.
 Audit rows below refer to the historical feature checklist, not current upstream coverage.
 
 | Metric | Value |
@@ -13,11 +13,11 @@ Audit rows below refer to the historical feature checklist, not current upstream
 | Audit Partial | 0 |
 | Audit Deferred | 0 |
 | Audit Not Started | 0 |
-| Rust RPC Methods | 196 |
-| Base Coverage (%) | 27.14 |
-| Base Missing In Rust | 408 |
-| Handlers Coverage (%) | 27.77 |
-| Handlers Missing In Rust | 424 |
+| Rust RPC Methods | 205 |
+| Base Coverage (%) | 28.75 |
+| Base Missing In Rust | 399 |
+| Handlers Coverage (%) | 29.3 |
+| Handlers Missing In Rust | 415 |
 
 ## Delta vs Baseline
 
@@ -27,11 +27,11 @@ Audit rows below refer to the historical feature checklist, not current upstream
 | Partial | -9 |
 | Deferred | -3 |
 | Not Started | 0 |
-| Rust RPC Methods | +95 |
-| Base Coverage (%) | -72.86 |
-| Base Missing In Rust | +408 |
-| Handlers Coverage (%) | -72.23 |
-| Handlers Missing In Rust | +424 |
+| Rust RPC Methods | +104 |
+| Base Coverage (%) | -71.25 |
+| Base Missing In Rust | +399 |
+| Handlers Coverage (%) | -70.7 |
+| Handlers Missing In Rust | +415 |
 
 ## Subsystem Status Deltas
 

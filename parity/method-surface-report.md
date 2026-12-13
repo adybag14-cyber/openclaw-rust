@@ -8,16 +8,16 @@ This is an exact method-name comparison, not behavioral parity. For current
 registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
-- Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 196
+- Upstream revision: f608ac04f16201e90e07fbfe5d3c7571d4c1b34a
+- Rust method count: 205
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 196
-- Shared methods: 152
-- Coverage vs upstream: 27.14%
+- Rust method count: 205
+- Shared methods: 161
+- Coverage vs upstream: 28.75%
 
 ### Missing In Rust
 
@@ -57,7 +57,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `chat.pendingInputs.own`
 - `chat.predict`
 - `chat.steerNow`
-- `chat.toolTitles`
 - `chat.videoUpload`
 - `commands.list`
 - `computer.invoke`
@@ -106,7 +105,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `exec.approval.list`
 - `exec.approvals.native.commit`
 - `fs.listDir`
-- `gateway.identity.get`
 - `gateway.restart.preflight`
 - `gateway.restart.request`
 - `gateway.stop.request`
@@ -208,8 +206,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `portal.session.close`
 - `portal.session.list`
 - `portal.session.open`
-- `presence.activity`
-- `presence.query`
 - `progressCard.get`
 - `progressCard.put`
 - `progressCard.refresh`
@@ -243,12 +239,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
 - `sessions.catalog.archive`
-- `sessions.catalog.continue`
 - `sessions.catalog.import`
-- `sessions.catalog.list`
-- `sessions.catalog.read`
-- `sessions.catalog.resolve`
-- `sessions.catalog.route`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
 - `sessions.companion.ask`
@@ -480,9 +471,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 196
-- Shared methods: 163
-- Coverage vs upstream: 27.77%
+- Rust method count: 205
+- Shared methods: 172
+- Coverage vs upstream: 29.3%
 
 ### Missing In Rust
 
@@ -523,7 +514,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `chat.pendingInputs.own`
 - `chat.predict`
 - `chat.steerNow`
-- `chat.toolTitles`
 - `chat.videoUpload`
 - `commands.list`
 - `computer.invoke`
@@ -577,7 +567,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `exec.approvals.native.commit`
 - `factory.githubPublication.redeem`
 - `fs.listDir`
-- `gateway.identity.get`
 - `gateway.restart.preflight`
 - `gateway.restart.request`
 - `gateway.stop.request`
@@ -681,8 +670,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `portal.session.close`
 - `portal.session.list`
 - `portal.session.open`
-- `presence.activity`
-- `presence.query`
 - `progressCard.get`
 - `progressCard.put`
 - `progressCard.refresh`
@@ -720,12 +707,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
 - `sessions.catalog.archive`
-- `sessions.catalog.continue`
 - `sessions.catalog.import`
-- `sessions.catalog.list`
-- `sessions.catalog.read`
-- `sessions.catalog.resolve`
-- `sessions.catalog.route`
 - `sessions.catalog.startTerminal`
 - `sessions.cleanup`
 - `sessions.companion.ask`

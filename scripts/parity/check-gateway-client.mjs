@@ -49,6 +49,17 @@ for (const [deviceIdentity, scope] of [
     assert.equal(hello.auth.method, "token");
     assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
+    const gateway=await client.request("gateway.identity.get",{});
+    const publicKey=Buffer.from(gateway.publicKey,"base64url");
+    assert.equal(publicKey.length,32);
+    assert.equal(gateway.deviceId,createHash("sha256").update(publicKey).digest("hex"));
+    assert.deepEqual(await client.request("gateway.identity.get",{}),gateway);
+    assert.equal(hello.features.methods.includes("chat.toolTitles"),scope==="operator.write");
+    if(scope==="operator.write"){
+      const titles=await client.request("chat.toolTitles",{sessionKey:"main",items:[{id:"1",name:"text",input:"fixture"}]});
+      assert.deepEqual(titles,{titles:{},disabled:true});
+    }
+    assert.equal(hello.features.methods.includes("presence.query"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("skills.library.list"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("skills.library.save"),!!deviceIdentity && scope==="operator.write");
@@ -72,6 +83,14 @@ for (const [deviceIdentity, scope] of [
       }
       const {profile} = await client.request("users.self",{});
       assert.match(profile.id,/^[a-f0-9]{64}$/u);
+      await client.request("presence.activity",{});
+      const mine=await client.request("presence.query",{action:"person",person:"me",include:["devices"]});
+      assert.equal(mine.totalPeople,1);
+      assert.equal(mine.people[0].profileId,profile.id);
+      assert.equal(mine.people[0].activity.source,"openclaw-interaction");
+      const deviceId=mine.people[0].activity.deviceId;
+      const details=await client.request("presence.query",{action:"device",deviceId});
+      assert(details.devices[0].connections.some(x=>x.id===hello.server.connId));
       const key="ui.localSdk";
       if (scope==="operator.read") {
         const saved=await client.request("users.prefs.set",{entries:{[key]:true},expectedEntries:{[key]:null}});
@@ -138,7 +157,10 @@ for (const [deviceIdentity, scope] of [
     assert(!hello.features.methods.includes("sessions.groups.update"));
     await assert.rejects(client.request("sessions.groups.defaults",{}), /scope/i);
     assert.deepEqual((await client.request("sessions.groups.list",{})).groups,[]);
+    const localCatalog=await client.request("sessions.catalog.route",{routeSegment:"rust-local"});
+    assert.equal("continue" in localCatalog.methods,scope==="operator.write");
     if (scope === "operator.read") {
+      await assert.rejects(client.request("sessions.catalog.continue",{}),/scope/i);
       await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
       await assert.rejects(client.request("sessions.create", draft), /scope/i);
       await assert.rejects(client.request("sessions.groups.create",{name:"Denied"}), /scope/i);
@@ -156,6 +178,14 @@ for (const [deviceIdentity, scope] of [
       assert.equal(cache.rowsUnchanged,true);
       assert.equal((await client.request("sessions.groups.delete",{name:"SDK2"})).updatedSessions,1);
       const key = created.key;
+      const catalogId="rust-local";
+      const listing=await client.request("sessions.catalog.list",{catalogId,search:draft.displayName});
+      const host=listing.catalogs[0].hosts[0];
+      const locator={catalogId,hostId:host.hostId,threadId:host.sessions[0].threadId};
+      const resolved=await client.request("sessions.catalog.resolve",locator);
+      assert.equal(resolved.sessionId,created.sessionId);
+      assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
+      assert.deepEqual((await client.request("sessions.catalog.read",locator)).items,[]);
       assert.equal((await client.request("sessions.create", draft)).key,key);
       assert.equal((await client.request("sessions.describe",{ key })).session.displayName,draft.displayName);
       assert.deepEqual((await client.request("sessions.get",{ key })).messages,[]);

@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 163 / 584 | 152 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 163 / 587 | 152 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 172 / 584 | 161 / 557 |
+| main snapshot on 2026-12-13 | [f608ac0](https://github.com/openclaw/openclaw/tree/f608ac04f16201e90e07fbfe5d3c7571d4c1b34a) | 172 / 587 | 161 / 560 |
 
-These are exact-name intersections with 196 registered local routes, up from
+These are exact-name intersections with 205 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -98,6 +98,47 @@ not be accessible by group or other users. Link paths are refused.
 - The file holds at most 64 device profiles and 4 MiB total. A new device
   key creates a different identity. This is not a migration of an upstream
   account database. Cross-device sync and preference notifications are absent.
+
+### Find a local conversation again
+
+An authenticated operator can discover `sessions.catalog.route` for
+`catalogId: "rust-local"`. This provider exposes only the local main,
+webchat DM and ordinary session namespaces, never terminal histories,
+filesystem sessions or other tools' home directories. These are **shared
+gateway conversations**, not signed-device private notes. Select `agentId`
+explicitly outside main. Search by name, key or thread prefix.
+
+1. `sessions.catalog.list` returns one gateway host and a page of rows.
+   Use `metadataOnly: true` for the descriptor alone. Pass a host's
+   `nextCursor` as `cursors.gateway` with the same catalog ID and filters.
+   A stale cursor is an error: repeat from the first page. A prefix does
+   not grant access: require a unique match and use its full thread ID.
+2. `sessions.catalog.read` takes the catalog, host and exact thread ID.
+   Its cursor pages backward, with each page in chronological order.
+   Only visible text turns are returned. No credentials, routing properties,
+   command fallbacks or raw tool arguments are included. The local transcript
+   retention and text size limits still apply.
+3. `sessions.catalog.resolve` returns the current session key and ID, or
+   null for an absent generation. `sessions.catalog.continue` requires write
+   scope and returns the local key for resuming chat. It does not start a
+   turn, create an account or launch a terminal. No foreign import, external
+   hosts, archive mutations or cross-profile selectors are implemented.
+
+### Live device state
+
+- `presence.activity` records an app interaction only for the calling live
+  WebSocket. `presence.query` lists the signed device's own live connections
+  and supports person and device selectors. Other profiles are not visible
+  even to an administrator. Last activity expires with its connection;
+  neither addresses nor location are collected. At most 64 simultaneous
+  connections for this feature per device. Enable signed profiles as above.
+- `gateway.identity.get` requires an authenticated gateway. Returns the public
+  Ed25519 key and its SHA-256 identifier for the lifetime of this process.
+  This key is **not persistent** across restarts, and does not pair a client
+  or establish trust in a remote host.
+- Like the TypeScript handlers at both pins, `chat.toolTitles` checks the
+  request and returns the explicit disabled response. It does not generate
+  titles, log arguments or call a model.
 
 ### A private skill library
 
@@ -211,8 +252,11 @@ OpenAI model details and v4-safe projection as a detailed `models.list`.
   message bodies, approvals, live tool output or nonlocal delivery streams.
 - The v4 `sessions.list` response uses public row projections, not
   the private local delivery/override record. It supports paging,
-  updated-time ordering, label and group filtering, title/key search,
+  shared pins before updated-time ordering, label and group filtering, title/key search,
   optional previews and conditional sidebar refresh via `ifRowsRevision`.
+  Alternative orders are `activity` (latest retained text send or updated time)
+  and `lastInteractionAt` (retained local user input, or zero); neither
+  inherits the shared pin order. Per-profile pin maps are not implemented.
   A changed page is resent in full. There are no computed owner facets,
   activity pulses or shared row dictionaries. Unsupported filters fail
   instead of leaking unrelated rows. A blank group selects ungrouped rows.
@@ -418,7 +462,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
@@ -431,7 +475,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 81 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 99 RPC/event
 result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 The library check separately validates six request samples against each

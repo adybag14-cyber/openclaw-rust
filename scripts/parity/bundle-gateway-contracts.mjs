@@ -21,7 +21,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
+const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 // Older releases place TypeBox definitions and build-generated checks
 // in one source. Import only the original schema expressions. No generated
@@ -33,6 +33,18 @@ if (existsSync(resolve(schema,"skill-library-schemas.ts"))) {
   const end = skill.indexOf("export type SkillLibraryFile = ");
   assert(end > 0 && skill.slice(0,end).includes("export const SkillsLibraryUploadParamsSchema"));
   statements.push(skill.slice(0,end));
+}
+// The release pin also keeps the presence schemas between two ranges
+// of generated validation calls. Keep only the original type expressions.
+if(existsSync(resolve(schema,"presence-schemas.ts"))){
+  statements.push('export * from "./presence-schemas.ts";');
+}else{
+  const presence=readFileSync(resolve(schema,"presence.ts"),"utf8");
+  const start=presence.indexOf("export const PresenceQueryParamsSchema = ");
+  const end=presence.indexOf("export type PresenceQueryParams = ");
+  assert(start>0 && end>start && presence.slice(start,end).includes("export const PresenceQueryResultSchema"));
+  statements.push('import { NonEmptyString } from "./primitives.js";');
+  statements.push(presence.slice(start,end));
 }
 statements.push('export {Value} from "typebox/value";');
 statements.push('export {calculateUsageCost} from "../../../llm-core/src/usage-cost.ts";');

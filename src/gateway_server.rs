@@ -63,6 +63,13 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "sessions.catalog.list",
+    "sessions.catalog.read",
+    "sessions.catalog.route",
+    "sessions.catalog.resolve",
+    "gateway.identity.get",
+    "presence.activity",
+    "presence.query",
     "memory.search",
     "memory.get",
     "memory.status",
@@ -150,6 +157,8 @@ const READ_METHODS: &[&str] = &[
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sessions.catalog.continue",
+    "chat.tooltitles",
     "skills.library.save",
     "skills.library.mutate",
     "session.reactions.set",
@@ -780,11 +789,23 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "sessions.catalog.list"
+                | "sessions.catalog.read"
+                | "sessions.catalog.route"
+                | "sessions.catalog.resolve"
+                | "sessions.catalog.continue"
                 | "sessions.patchmany"
                 | "sessions.patch"
                 | "users.list"
                 | "users.self"
                 | "users.setdisplayname"
+                | "gateway.identity.get"
+                | "presence.activity"
+                | "presence.query"
+                | "skills.library.list"
+                | "skills.library.read"
+                | "skills.library.save"
+                | "skills.library.mutate"
                 | "users.personalfile.get"
                 | "users.personalfile.set"
                 | "users.prefs.get"
@@ -1483,6 +1504,14 @@ async fn handle_connection(
                 writer: has_scope(&scopes, WRITE_SCOPE),
             },
         );
+    let online = match (state.profiles.as_ref(), principal.as_ref()) {
+        (Some(store), Some(actor))
+            if wire == Wire::V4 && !matches!(settings.auth, ResolvedGatewayAuth::None) =>
+        {
+            store.online(actor, &conn_id).await
+        }
+        _ => None,
+    };
     let live_updates = wire == Wire::V4
         && !matches!(settings.auth, ResolvedGatewayAuth::None)
         && role == "operator"
@@ -1510,6 +1539,8 @@ async fn handle_connection(
                                 | "sessions.messages.subscribe"
                                 | "sessions.messages.unsubscribe"
                         ))
+                    && (!matches!(*name, "presence.activity" | "presence.query")
+                        || online.is_some())
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
@@ -1646,6 +1677,15 @@ async fn handle_connection(
                                     live_updates.then_some(&mut subscriptions),
                                 )
                                 .await
+                        } else if matches!(method.as_str(), "presence.activity" | "presence.query")
+                        {
+                            state
+                                .rpc
+                                .handle_client_info(
+                                    &req,
+                                    online.as_ref().zip(state.profiles.as_ref()),
+                                )
+                                .await
                         } else if crate::gateway::local_profiles::handles(&method) {
                             state
                                 .rpc
@@ -1653,6 +1693,14 @@ async fn handle_connection(
                                     &req,
                                     state.profiles.as_ref(),
                                     subscriptions.principal.as_ref(),
+                                )
+                                .await
+                        } else if method.starts_with("sessions.catalog.") {
+                            state
+                                .rpc
+                                .handle_local_catalog(
+                                    &req,
+                                    operator_scope_satisfied(&scopes, WRITE_SCOPE),
                                 )
                                 .await
                         } else if method == "config.get" {
@@ -2482,11 +2530,23 @@ mod tests {
             "agents.files.set",
             "memory.get",
             " MEMORY.SEARCH ",
+            "sessions.catalog.list",
+            "sessions.catalog.read",
+            "sessions.catalog.route",
+            "sessions.catalog.resolve",
+            "sessions.catalog.continue",
             " Sessions.PatchMany ",
             "sessions.patch",
             "users.list",
             "users.self",
             "users.setDisplayName",
+            "presence.activity",
+            "presence.query",
+            "gateway.identity.get",
+            "skills.library.list",
+            "skills.library.read",
+            "skills.library.save",
+            "skills.library.mutate",
             "users.personalFile.get",
             "users.personalFile.set",
             "users.prefs.get",

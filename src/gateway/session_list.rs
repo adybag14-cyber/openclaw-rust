@@ -61,8 +61,10 @@ impl Filter {
         ) && matches!(
             self.row_mode.as_deref(),
             None | Some("sidebar" | "compact" | "dashboard")
-        ) && matches!(self.sort_by.as_deref(), None | Some("updatedAt"))
-            && self.if_rows_revision.as_ref().is_none_or(|r| r.len() <= 64)
+        ) && matches!(
+            self.sort_by.as_deref(),
+            None | Some("updatedAt" | "activity" | "lastInteractionAt")
+        ) && self.if_rows_revision.as_ref().is_none_or(|r| r.len() <= 64)
             && self.limit != Some(0)
             && self.active_minutes != Some(0)
             && self.agent_id.as_ref().is_none_or(|a| is_valid_agent_id(a))
@@ -128,6 +130,53 @@ impl Filter {
     }
 }
 
+// The local store has retained send events rather than independently
+// persisted lifecycle timestamps. Policy checks and sidebar edits do not
+// manufacture a user interaction.
+pub(super) fn times(entry: &SessionEntry) -> (Option<u64>, Option<u64>) {
+    let mut activity = None;
+    let mut interaction = None;
+    for event in &entry.history {
+        if event.kind != SessionHistoryKind::Send
+            || event.at_ms == 0
+            || event.text.as_ref().is_none_or(|s| s.trim().is_empty())
+        {
+            continue;
+        }
+        let time = Some(event.at_ms);
+        activity = activity.max(time);
+        if event.source.as_deref().is_some_and(|s| {
+            matches!(
+                s,
+                "chat" | "chat.local" | "chat.send" | "sessions.send" | "agent.user"
+            )
+        }) {
+            interaction = interaction.max(time);
+        }
+    }
+    (activity, interaction)
+}
+fn rank(entry: &SessionEntry, order: Option<&str>) -> (u64, u64) {
+    match order {
+        Some("activity") => (0, times(entry).0.unwrap_or(entry.updated_at_ms)),
+        Some("lastInteractionAt") => (0, times(entry).1.unwrap_or_default()),
+        _ => {
+            let pinnable = entry
+                .spawned_by
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+                && !is_subagent_session_key(&entry.key);
+            (
+                if pinnable {
+                    entry.sidebar.shared_pin()
+                } else {
+                    0
+                },
+                entry.updated_at_ms,
+            )
+        }
+    }
+}
 impl RpcDispatcher {
     pub(crate) async fn list_v4(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
         let filter = match self.session_params::<Filter>(req).await {
@@ -149,10 +198,13 @@ impl RpcDispatcher {
             .values()
             .filter(|e| filter.includes(e, now, &q))
             .collect::<Vec<_>>();
-        rows.sort_unstable_by(|a, b| {
-            b.updated_at_ms
-                .cmp(&a.updated_at_ms)
-                .then_with(|| a.key.cmp(&b.key))
+        // Compute the bounded history projection once per candidate, never
+        // once per comparator call. Only updated-time pages use shared pins.
+        rows.sort_by_cached_key(|e| {
+            (
+                std::cmp::Reverse(rank(e, filter.sort_by.as_deref())),
+                e.key.as_str(),
+            )
         });
         let total = rows.len();
         let page = rows
@@ -199,6 +251,67 @@ impl RpcDispatcher {
 mod tests {
     use super::super::chat_reads::tests::{read, request};
     use super::*;
+
+    #[tokio::test]
+    async fn shared_pins_sort_before_recency_but_not_activity_or_interaction() {
+        use super::super::chat_reads::tests::send;
+        let r = RpcDispatcher::new();
+        let a = "agent:main:session:pinned";
+        let b = "agent:main:session:active";
+        let c = "agent:main:session:input";
+        for key in [a, b, c] {
+            send(&r, key, "u", "fresh", "chat.send").await;
+        }
+        send(&r, b, "assistant", "later", "agent.assistant").await;
+        read(&r, "sessions.patch", json!({"key":a,"pinned":true})).await;
+        {
+            let mut entries = r.sessions.entries.lock().await;
+            for (key, stamp) in [(a, 10), (b, 20), (c, 30)] {
+                let row = entries.get_mut(key).unwrap();
+                row.updated_at_ms = stamp;
+                row.history.front_mut().unwrap().at_ms = stamp;
+            }
+            entries
+                .get_mut(b)
+                .unwrap()
+                .history
+                .back_mut()
+                .unwrap()
+                .at_ms = 55;
+        }
+        let mut samples = vec![];
+        for (order, expected) in [("updatedAt", a), ("activity", b), ("lastInteractionAt", c)] {
+            let page = read(
+                &r,
+                "sessions.list",
+                json!({"rowMode":"sidebar","sortBy":order,"limit":1}),
+            )
+            .await;
+            let first = &page["sessions"][0];
+            assert_eq!(first["key"], expected);
+            assert_eq!(page["totalCount"], 3);
+            if expected == b {
+                assert_eq!(first["lastInteractionAt"], 20);
+                assert_eq!(first["lastActivityAt"], 55);
+            }
+            samples.push(first.clone());
+        }
+        r.sessions
+            .entries
+            .lock()
+            .await
+            .get_mut(a)
+            .unwrap()
+            .spawned_by = Some("parent".into());
+        let page = read(
+            &r,
+            "sessions.list",
+            json!({"rowMode":"sidebar","sortBy":"updatedAt","limit":1}),
+        )
+        .await;
+        assert_eq!(page["sessions"][0]["key"], c);
+        println!("sort-fixture:{}", json!(samples));
+    }
 
     #[tokio::test]
     async fn stable_pages_sorted_revision_and_safe_fields() {

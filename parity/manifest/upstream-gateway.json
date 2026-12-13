@@ -1,5 +1,5 @@
 {
-  "revision": "d1475d465f3dc48d2bd6fbe296b7a8d995094eec",
+  "revision": "f608ac04f16201e90e07fbfe5d3c7571d4c1b34a",
   "protocol": 4,
   "methods": [
     ["health","health","operator.read","<=2026.7",true],

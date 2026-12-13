@@ -83,6 +83,13 @@ pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
         "updatedAt":entry.updated_at_ms,"hasMessages":texts().next().is_some()
     });
     entry.sidebar.project(&mut row);
+    let (activity, interaction) = session_list::times(entry);
+    if let Some(at) = activity {
+        row["lastActivityAt"] = json!(at);
+    }
+    if let Some(at) = interaction {
+        row["lastInteractionAt"] = json!(at);
+    }
     // Explicit allowlist: no delivery endpoints, policy or auth profile state.
     for (name, value) in [
         ("agentId", &entry.agent_id),
@@ -112,6 +119,23 @@ pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
         }
     }
     row
+}
+
+pub(super) fn local_key(key: &str, agent: &str) -> bool {
+    let prefix = format!("agent:{agent}:");
+    // A supplied key must be in the ordinary local chat namespace;
+    // never create reserved cron, hook, subagent or node sessions.
+    key.strip_prefix(&prefix).is_some_and(|rest| {
+        rest == "main"
+            || ["webchat:dm:", "session:"].iter().any(|prefix| {
+                rest.strip_prefix(prefix).is_some_and(|id| {
+                    !id.is_empty()
+                        && id
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                })
+            })
+    })
 }
 
 fn created(row: &SessionEntry) -> RpcDispatchOutcome {
@@ -176,20 +200,7 @@ impl RpcDispatcher {
                     Ok(key) => key,
                     Err(err) => return err,
                 };
-                let prefix = format!("agent:{agent}:");
-                // A supplied key must be in the ordinary local chat namespace;
-                // never create reserved cron, hook, subagent or node sessions.
-                if !key.strip_prefix(&prefix).is_some_and(|rest| {
-                    rest == "main"
-                        || ["webchat:dm:", "session:"].iter().any(|prefix| {
-                            rest.strip_prefix(prefix).is_some_and(|id| {
-                                !id.is_empty()
-                                    && id.chars().all(|c| {
-                                        c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
-                                    })
-                            })
-                        })
-                }) {
+                if !local_key(&key, &agent) {
                     return RpcDispatchOutcome::bad_request("unsupported local session key");
                 }
                 key

@@ -161,6 +161,7 @@ impl Disk {
 }
 
 pub(crate) struct Store {
+    online: presence::Registry,
     path: PathBuf,
     state: Arc<Mutex<Disk>>,
 }
@@ -185,7 +186,22 @@ impl Store {
         Ok(Self {
             path: path.into(),
             state: Arc::new(Mutex::new(disk)),
+            online: presence::Registry::default(),
         })
+    }
+
+    pub(crate) async fn online(&self, principal: &Principal, id: &str) -> Option<presence::Peer> {
+        let owner = self.state.lock().await.identity(principal);
+        self.online.join(owner, id)
+    }
+
+    pub(super) async fn display_name(&self, id: &str) -> Option<String> {
+        self.state
+            .lock()
+            .await
+            .profiles
+            .get(id)
+            .and_then(|p| p.display_name.clone())
     }
 
     async fn execute(&self, principal: &Principal, action: Action) -> Checked<Value> {

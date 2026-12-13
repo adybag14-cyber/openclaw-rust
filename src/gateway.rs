@@ -10,10 +10,12 @@ mod memory_provider;
 mod openai_audio;
 mod openai_direct;
 mod openai_meter;
+pub(crate) mod presence;
 mod projects;
 mod runtime_reports;
 mod session_batch;
 mod session_branches;
+mod session_catalog;
 pub(crate) mod session_feedback;
 mod session_files;
 mod session_groups;
@@ -673,6 +675,24 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "gateway.identity.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "presence.activity",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "presence.query",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "users.self",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -813,6 +833,36 @@ impl MethodRegistry {
                 MethodSpec {
                     name: "sessions.describe",
                     family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.route",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.read",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.continue",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.resolve",
+                    family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
@@ -1166,6 +1216,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "chat.metadata",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.tooltitles",
                     family: MethodFamily::Message,
                     requires_auth: true,
                     min_role: "client",
@@ -1682,6 +1738,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "chat.message.get",
     "chat.startup",
     "chat.metadata",
+    "chat.toolTitles",
     "chat.history",
     "send",
     "poll",
@@ -1693,6 +1750,9 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "projects.rename",
     "projects.remove",
     "users.list",
+    "gateway.identity.get",
+    "presence.activity",
+    "presence.query",
     "users.self",
     "users.setDisplayName",
     "users.personalFile.get",
@@ -1713,6 +1773,11 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.files.set",
     "sessions.get",
     "sessions.describe",
+    "sessions.catalog.route",
+    "sessions.catalog.list",
+    "sessions.catalog.read",
+    "sessions.catalog.continue",
+    "sessions.catalog.resolve",
     "sessions.create",
     "sessions.search",
     "sessions.abort",
@@ -2227,6 +2292,7 @@ impl RpcDispatcher {
             "chat.message.get" => self.handle_chat_message_get(req).await,
             "chat.startup" => self.handle_chat_history(req).await,
             "chat.metadata" => self.handle_chat_metadata(req).await,
+            "chat.tooltitles" => self.handle_client_info(req, None).await,
             "chat.history" => self.handle_chat_history(req).await,
             "send" => self.handle_send(req).await,
             "poll" => self.handle_poll(req).await,
@@ -2238,6 +2304,9 @@ impl RpcDispatcher {
             "projects.rename" => self.local_projects(req).await,
             "projects.remove" => self.local_projects(req).await,
             "users.list" => self.local_profile(req, None, None).await,
+            "gateway.identity.get" => self.handle_client_info(req, None).await,
+            "presence.activity" => self.handle_client_info(req, None).await,
+            "presence.query" => self.handle_client_info(req, None).await,
             "users.self" => self.local_profile(req, None, None).await,
             "users.setdisplayname" => self.local_profile(req, None, None).await,
             "users.personalfile.get" => self.local_profile(req, None, None).await,
@@ -2258,6 +2327,11 @@ impl RpcDispatcher {
             "sessions.files.set" => self.session_files(req).await,
             "sessions.get" => self.handle_sessions_get(req).await,
             "sessions.describe" => self.handle_sessions_describe(req).await,
+            "sessions.catalog.route" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.list" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.read" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.continue" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.resolve" => self.handle_local_catalog(req, true).await,
             "sessions.create" => self.handle_sessions_create(req).await,
             "sessions.search" => self.handle_sessions_search(req).await,
             "sessions.abort" => self.handle_sessions_abort(req).await,
@@ -9659,9 +9733,16 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        if ["source", "group", "rowMode", "ifRowsRevision", "offset"]
-            .iter()
-            .any(|key| req.params.get(*key).is_some())
+        if [
+            "source",
+            "group",
+            "rowMode",
+            "ifRowsRevision",
+            "offset",
+            "sortBy",
+        ]
+        .iter()
+        .any(|key| req.params.get(*key).is_some())
         {
             return self.list_v4(req).await;
         }

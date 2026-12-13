@@ -28,6 +28,10 @@ impl Sidebar {
         self == &Self::default()
     }
 
+    pub(super) fn shared_pin(&self) -> u64 {
+        self.pinned_at.unwrap_or_default()
+    }
+
     pub(super) fn snoozed(&self, now: u64) -> bool {
         self.snoozed_until.is_some_and(|wake| wake > now)
     }
