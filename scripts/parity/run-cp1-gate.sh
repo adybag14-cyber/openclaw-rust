@@ -16,6 +16,8 @@ tests=(
   "gateway::session_streams::tests::"
   "gateway::session_branches::tests::"
   "gateway::discovery::"
+  "gateway::runtime_reports::"
+  "scheduler::tests::diagnostic_lane_reports"
   "gateway::openai_direct::tests::"
   "gateway::openai_audio::tests::"
   "gateway::openai_meter::tests::"

@@ -8,6 +8,7 @@ mod memory_provider;
 mod openai_audio;
 mod openai_direct;
 mod openai_meter;
+mod runtime_reports;
 mod session_branches;
 pub(crate) mod session_feedback;
 mod session_groups;
@@ -326,6 +327,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "edge.collaboration.plan",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "diagnostics.capabilities",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "voicewake.routing.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "diagnostics.lanes",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "diagnostics.stability",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1144,6 +1169,7 @@ pub struct RpcDispatcher {
     agents: AgentRegistry,
     agent_runs: AgentRunRegistry,
     openai_meter: openai_meter::Meter,
+    diagnostics: runtime_reports::Diagnostics,
     nodes: NodePairRegistry,
     node_runtime: NodeRuntimeRegistry,
     apns: ApnsRegistrationRegistry,
@@ -1439,6 +1465,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "edge.alignment.evaluate",
     "edge.quantum.status",
     "edge.collaboration.plan",
+    "diagnostics.capabilities",
+    "voicewake.routing.get",
+    "diagnostics.lanes",
+    "diagnostics.stability",
     "voicewake.get",
     "voicewake.set",
     "models.list",
@@ -1720,6 +1750,7 @@ impl RpcDispatcher {
             agents: AgentRegistry::new(),
             agent_runs: AgentRunRegistry::new(),
             openai_meter: openai_meter::Meter::default(),
+            diagnostics: runtime_reports::Diagnostics::default(),
             nodes: NodePairRegistry::new(),
             node_runtime: NodeRuntimeRegistry::new(),
             apns: ApnsRegistrationRegistry::new(),
@@ -1919,7 +1950,9 @@ impl RpcDispatcher {
     }
 
     pub async fn handle_request(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        match normalize(&req.method).as_str() {
+        let method = normalize(&req.method);
+        let start = std::time::Instant::now();
+        let outcome = match method.as_str() {
             "connect" => self.handle_connect().await,
             "health" => self.handle_health().await,
             "status" => self.handle_status().await,
@@ -1964,6 +1997,10 @@ impl RpcDispatcher {
             "edge.alignment.evaluate" => self.handle_edge_alignment_evaluate(req).await,
             "edge.quantum.status" => self.handle_edge_quantum_status(req).await,
             "edge.collaboration.plan" => self.handle_edge_collaboration_plan(req).await,
+            "diagnostics.capabilities" => self.diagnostic_capabilities(req).await,
+            "voicewake.routing.get" => self.wake_routing(req).await,
+            "diagnostics.lanes" => self.report_lanes(req).await,
+            "diagnostics.stability" => self.report_stability(req).await,
             "voicewake.get" => self.handle_voicewake_get(req).await,
             "voicewake.set" => self.handle_voicewake_set(req).await,
             "models.list" => self.handle_models_list(req).await,
@@ -2094,7 +2131,11 @@ impl RpcDispatcher {
             "sessions.send" => self.handle_sessions_send(req).await,
             "session.status" | "sessions.status" => self.handle_session_status(req).await,
             _ => RpcDispatchOutcome::NotHandled,
+        };
+        if !method.starts_with("diagnostics.") {
+            self.diagnostics.rpc(start, &outcome);
         }
+        outcome
     }
 
     async fn apply_cron_execution_side_effects(
@@ -2181,6 +2222,7 @@ impl RpcDispatcher {
                 .log_line(format!("session.runtime sync failed: {err}"))
                 .await;
         }
+        self.diagnostics.decision(decision.action);
         self.sessions.record_decision(request, decision).await;
     }
 

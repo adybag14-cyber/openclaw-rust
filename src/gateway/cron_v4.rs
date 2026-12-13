@@ -193,7 +193,7 @@ fn status(job: &CronJob) -> &'static str {
     }
 }
 
-fn iso(ms: u64) -> String {
+pub(super) fn iso(ms: u64) -> String {
     format!(
         "{}T{:02}:{:02}:{:02}.{:03}Z",
         format_utc_date(ms),

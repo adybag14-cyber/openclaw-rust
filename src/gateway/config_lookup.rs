@@ -20,11 +20,21 @@ static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         "baseUrl":{"type":"string"},"apiKey":{"type":"string","writeOnly":true},
         "models":{"type":"array","items":model}
     }});
+    let target = json!({"type":"object","properties":{
+        "mode":{"type":"string","enum":["current"]},
+        "agentId":{"type":"string"},"sessionKey":{"type":"string"}
+    }});
     let stores = json!({"type":"object","properties":{"storePath":store}});
     json!({
         "type":"object",
         "properties":{
             "config":stores,
+            "voicewake":{"type":"object","properties":{"routing":{"type":"object","properties":{
+                "defaultTarget":target,"updatedAtMs":{"type":"number"},
+                "routes":{"type":"array","maxItems":512,"items":{"type":"object","properties":{
+                    "trigger":{"type":"string"},"target":target
+                }}}
+            }}}},
             "session":{"type":"object","properties":{"mainKey":{"type":"string"},"storePath":store}},
             "cron":{"type":"object","properties":{
                 "enabled":{"type":"boolean"},"storePath":store,

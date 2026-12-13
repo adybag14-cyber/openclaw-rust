@@ -152,6 +152,14 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl LocalChat {
+    pub(super) async fn diagnostic_lane(&self) -> Value {
+        let ledger = self.ledger.lock().await;
+        let active = ledger.runs.values().filter(|r| r.status.active()).count();
+        // New submissions beyond ACTIVE_LIMIT are rejected, never queued.
+        json!({"lane":"local-chat","maxConcurrent":ACTIVE_LIMIT,"activeCount":active,
+            "queuedCount":0,"generation":0,"draining":ledger.closed})
+    }
+
     pub(crate) fn new(
         config: LocalChatConfig,
         rpc: Arc<RpcDispatcher>,

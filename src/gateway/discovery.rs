@@ -212,6 +212,32 @@ impl RpcDispatcher {
         result
     }
 
+    pub(super) fn catalog_rows(
+        entries: Vec<ModelChoice>,
+        config: &Value,
+        modern: bool,
+        details: bool,
+    ) -> Vec<Value> {
+        let mut models = Vec::with_capacity(entries.len());
+        let persistent = openai_direct::persistent_available(config);
+        for entry in entries {
+            let mut m = json!(entry);
+            if entry.provider == "openai" && details {
+                openai_direct::enrich_catalog(&mut m, &entry.id, persistent);
+            }
+            if modern {
+                if let Some(fields) = m.as_object_mut() {
+                    fields.remove("fallbackProviders");
+                }
+            }
+            if !details {
+                m = json!({"id":entry.id,"name":entry.name,"provider":entry.provider});
+            }
+            models.push(m);
+        }
+        models
+    }
+
     pub(super) async fn handle_models_list(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
         let params = match decode_params::<Catalog>(&req.params) {
             Ok(v) => v,
@@ -264,23 +290,12 @@ impl RpcDispatcher {
         }
         ModelRegistry::sort_models(&mut entries);
         let modern = req.params.as_object().is_some_and(|p| !p.is_empty());
-        let mut models = Vec::with_capacity(entries.len());
-        let persistent = openai_direct::persistent_available(&snapshot.config);
-        for entry in entries {
-            let mut m = json!(entry);
-            if entry.provider == "openai" && params.include_details != Some(false) {
-                openai_direct::enrich_catalog(&mut m, &entry.id, persistent);
-            }
-            if modern {
-                if let Some(fields) = m.as_object_mut() {
-                    fields.remove("fallbackProviders");
-                }
-            }
-            if params.include_details == Some(false) {
-                m = json!({"id":entry.id,"name":entry.name,"provider":entry.provider});
-            }
-            models.push(m);
-        }
+        let models = Self::catalog_rows(
+            entries,
+            &snapshot.config,
+            modern,
+            params.include_details != Some(false),
+        );
         let mut payload = json!({"models":models});
         if params.include_default_models {
             // No separate automatic utility runtime in this local backend.

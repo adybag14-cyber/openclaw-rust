@@ -322,12 +322,14 @@ impl RpcDispatcher {
         include_models: bool,
         previous: Option<&str>,
     ) -> Value {
-        let config = self.config.get_snapshot().await;
         let mut data = json!({"swarmEnabled":false,"commands":[]});
         if include_models {
-            data["models"] = json!(self
+            let config = self.config.get_snapshot().await;
+            let mut entries = self
                 .models
-                .resolve_catalog_for_listing(Some(&config.config)));
+                .resolve_catalog_for_listing(Some(&config.config));
+            ModelRegistry::sort_models(&mut entries);
+            data["models"] = json!(Self::catalog_rows(entries, &config.config, true, true));
         }
         let revision = BASE64_URL_SAFE_NO_PAD
             .encode(Sha256::digest(json!([agent, &data]).to_string().as_bytes()));

@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 138 / 584 | 127 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 138 / 587 | 127 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 142 / 584 | 131 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 142 / 587 | 131 / 560 |
 
-These are exact-name intersections with 171 registered local routes, up from
+These are exact-name intersections with 175 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -68,6 +68,31 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   current secret values. Dotted properties, array indices, wildcards and
   sensitive hints work for the supported subset. `.` selects the root.
   The schema describes the gateway document, not the bootstrap TOML file.
+
+### Local diagnostics and routing
+
+An authenticated reader can use `diagnostics.capabilities` for a non-invasive
+report of the actual Rust target. It does not advertise Node, browser, profiler
+or native-module qualification. `diagnostics.lanes` reads the attached session
+scheduler, per-session backlog totals and (if configured) the live local-chat
+admission ledger. These aggregate views overlap: do not add their counts.
+There is no synthetic worker memory or Postgres census. A dispatcher without
+an attached scheduler returns an unavailable error.
+
+`diagnostics.stability` keeps the latest 1,000 local dispatcher outcomes and
+policy decisions in memory. It excludes its own diagnostic calls, user data,
+RPC names, session keys, error text and direct wire-only events. Numeric
+`sinceSeq` is exclusive. The count, bounds and summary cover all retained
+matches before the latest `limit` items are selected. Reconnect after a
+restart with a fresh cursor. It is not a persisted audit log.
+
+`voicewake.routing.get` projects `voicewake.routing` from the local gateway
+document. The result includes an ordered normalized trigger table (at most
+512 rules of 256 UTF-8 bytes each), its update timestamp and a default target.
+The target is the current conversation, a single agent or a single session.
+This does not open a microphone, invoke an agent or read another runtime's
+machine-state database. `chat.startup` and `chat.metadata` now use the same
+OpenAI model details and v4-safe projection as a detailed `models.list`.
 
 ### Local operators and discovery
 

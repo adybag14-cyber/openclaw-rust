@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 171
+- Rust method count: 175
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 171
-- Shared methods: 127
-- Coverage vs upstream: 22.68%
+- Rust method count: 175
+- Shared methods: 131
+- Coverage vs upstream: 23.39%
 
 ### Missing In Rust
 
@@ -82,12 +82,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `device.pair.rename`
 - `device.scopes.requestUpgrade`
 - `device.scopes.waitUpgrade`
-- `diagnostics.capabilities`
 - `diagnostics.cpuProfile`
 - `diagnostics.heapProfile`
 - `diagnostics.heapSnapshot`
-- `diagnostics.lanes`
-- `diagnostics.stability`
 - `doctor.memory.backfillDreamDiary`
 - `doctor.memory.dedupeDreamDiary`
 - `doctor.memory.dreamDiary`
@@ -439,7 +436,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`
-- `voicewake.routing.get`
 - `webSearch.status`
 - `webSearch.test`
 - `worker.desktop.launch`
@@ -505,9 +501,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 171
-- Shared methods: 138
-- Coverage vs upstream: 23.51%
+- Rust method count: 175
+- Shared methods: 142
+- Coverage vs upstream: 24.19%
 
 ### Missing In Rust
 
@@ -577,12 +573,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `device.pair.setupStatus`
 - `device.scopes.requestUpgrade`
 - `device.scopes.waitUpgrade`
-- `diagnostics.capabilities`
 - `diagnostics.cpuProfile`
 - `diagnostics.heapProfile`
 - `diagnostics.heapSnapshot`
-- `diagnostics.lanes`
-- `diagnostics.stability`
 - `doctor.memory.backfillDreamDiary`
 - `doctor.memory.dedupeDreamDiary`
 - `doctor.memory.dreamDiary`
@@ -945,7 +938,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`
-- `voicewake.routing.get`
 - `webSearch.status`
 - `webSearch.test`
 - `worker.desktop.launch`

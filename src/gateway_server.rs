@@ -100,6 +100,10 @@ const READ_METHODS: &[&str] = &[
     "agents.workspace.get",
     "agent.identity.get",
     "skills.status",
+    "diagnostics.capabilities",
+    "diagnostics.lanes",
+    "diagnostics.stability",
+    "voicewake.routing.get",
     "voicewake.get",
     "sessions.get",
     "sessions.branches.list",
@@ -378,6 +382,10 @@ impl GatewayServer {
             evaluator,
             broadcaster: GatewayBroadcaster::new(),
         });
+        state
+            .rpc
+            .attach_lanes(&state.scheduler, state.local_chat.as_ref())
+            .await;
         let cron_due_task = self.spawn_cron_due_task(state.rpc.clone());
         let tick_task = self.spawn_tick_task(state.broadcaster.clone());
         let http_task = self.spawn_control_http_task(state.clone(), live_settings.clone());
@@ -746,6 +754,10 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "agents.workspace.get"
                 | "agent"
                 | "edge.voice.transcribe"
+                | "voicewake.routing.get"
+                | "diagnostics.capabilities"
+                | "diagnostics.lanes"
+                | "diagnostics.stability"
                 | "usage.cost"
                 | "sessions.usage"
                 | "sessions.usage.logs"
@@ -2354,6 +2366,10 @@ mod tests {
             " MEMORY.SEARCH ",
             "agent",
             " Edge.Voice.Transcribe ",
+            " Voicewake.Routing.Get ",
+            "diagnostics.capabilities",
+            "diagnostics.lanes",
+            "diagnostics.stability",
             "usage.cost",
             "sessions.usage",
             "sessions.usage.logs",
