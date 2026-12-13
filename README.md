@@ -491,8 +491,15 @@ When using `x86_64-pc-windows-gnu` with `--features sqlite-state`, run through:
 
 ## Docker parity smoke
 
-Runs the full Rust validation matrix in Linux (`test`, `clippy`, `release build`,
-default + `sqlite-state`):
+Builds the release runtime with Rust 1.83 and runs the binary's `--help`
+inside the image. This checks that the runtime starts, not SQLite, linting,
+the full test suite or Compose. The Linux test image and runtime image use
+[Debian 12 (Bookworm)](https://www.debian.org/releases/bookworm/).
+[Debian 11](https://www.debian.org/releases/bullseye/) left LTS in August
+2026; its security mirror returned 404 for OpenSSL and CA packages.
+Both runtime stages now use the Bookworm ABI (glibc 2.36 and OpenSSL 3).
+Rebuild the image as a unit; do not copy its executable into an older
+Bullseye runtime. Native Rust's minimum compiler version is unchanged.
 
 ```bash
 bash ./scripts/run-docker-parity-smoke.sh

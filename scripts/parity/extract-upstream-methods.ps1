@@ -9,6 +9,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# PowerShell accepts .\repo on Unix; native node and git treat that
+# backslash as a literal character. Resolve before crossing that boundary.
+$UpstreamRepoPath = (Resolve-Path -LiteralPath $UpstreamRepoPath -ErrorAction Stop).ProviderPath
+
 function Extract-BaseMethods {
   param([string]$RepoPath)
   $methodsFile = Join-Path $RepoPath "src/gateway/server-methods-list.ts"

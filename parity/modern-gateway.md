@@ -518,3 +518,33 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
 ./scripts/parity/build-scoreboard.ps1
 ```
+
+### December 13 verification record
+
+The Rust source at [083b41b](https://github.com/adybag14-cyber/openclaw-rust/commit/083b41b34f151fa9a780bd63fc069a7f8193fe3e)
+was checked with Rust 1.83.0 and the locked dependency graph. The follow-up
+fixes the report scripts and container bases, not the Rust implementation.
+
+| Local environment | Default | `sqlite-state` |
+| --- | ---: | ---: |
+| Windows GNU | 513 passed | 517 passed |
+| Linux x86-64 (WSL) | 514 passed | 518 passed |
+
+Two tests are ignored by default. The upstream client test was run separately
+against both pins. The external OpenCode credential test was **not** run.
+Both Windows Clippy passes used `--all-targets -- -D warnings`.
+Replay and CP1–8 ran 201 nonempty fixture selectors locally, including
+overlapping cases. The optimized Linux binaries passed the separate-process
+CLI probe and both upstream client probes with a local HTTP fixture,
+without internet access. These checks prove the tested flows, not provider,
+plugin, UI or complete gateway parity. At the main pin 410 core method names
+are still absent, including 37 in `sessions` and 29 in `skills`.
+
+[The initial CI run](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49163659974)
+passed replay and CP1–8. Its scoreboard failed when PowerShell forwarded
+a Windows-style relative path to native Node on Linux. Its Docker smoke
+failed when Debian 11 security-package downloads returned HTTP 404.
+Validate the fix with the commands above, using `.\openclaw-upstream` on
+Linux as well as `./openclaw-upstream`. The Debian 12 image check must
+still build and launch the container. A local smoke in the extracted
+Bookworm filesystem is not a substitute for the Docker job.
