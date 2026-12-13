@@ -3,21 +3,21 @@
     "upstreamRevision": "d1475d465f3dc48d2bd6fbe296b7a8d995094eec",
     "manifestVersion": "1.0.0",
     "methodSurface": {
-      "rustCount": 147,
+      "rustCount": 151,
       "base": {
         "upstreamCount": 560,
-        "rustCount": 147,
-        "intersectionCount": 103,
-        "coveragePercent": 18.39,
-        "missingInRustCount": 457,
+        "rustCount": 151,
+        "intersectionCount": 107,
+        "coveragePercent": 19.11,
+        "missingInRustCount": 453,
         "rustOnlyCount": 44
       },
       "handlers": {
         "upstreamCount": 587,
-        "rustCount": 147,
-        "intersectionCount": 114,
-        "coveragePercent": 19.42,
-        "missingInRustCount": 473,
+        "rustCount": 151,
+        "intersectionCount": 118,
+        "coveragePercent": 20.1,
+        "missingInRustCount": 469,
         "rustOnlyCount": 33
       }
     },
@@ -65,11 +65,11 @@
       "notStarted": 0
     },
     "methodSurface": {
-      "rustCount": 46,
-      "baseCoveragePercent": -81.61,
-      "handlersCoveragePercent": -80.58,
-      "baseMissingInRustCount": 457,
-      "handlersMissingInRustCount": 473
+      "rustCount": 50,
+      "baseCoveragePercent": -80.89,
+      "handlersCoveragePercent": -79.9,
+      "baseMissingInRustCount": 453,
+      "handlersMissingInRustCount": 469
     },
     "changedSubsystems": [
       {

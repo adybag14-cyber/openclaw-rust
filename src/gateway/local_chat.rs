@@ -90,6 +90,18 @@ struct Input {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionSendInput {
+    key: String,
+    agent_id: Option<String>,
+    message: String,
+    timeout_ms: Option<u64>,
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Stop {
     #[serde(alias = "key")]
     session_key: Option<String>,
@@ -106,7 +118,7 @@ struct Stop {
     _user_initiated: bool,
 }
 
-fn check_agent(key: &str, agent: Option<&str>) -> Result<String, &'static str> {
+pub(super) fn check_agent(key: &str, agent: Option<&str>) -> Result<String, &'static str> {
     if key.trim().is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
         return Err("invalid sessionKey");
     }
@@ -184,7 +196,7 @@ impl LocalChat {
         out: &mpsc::Sender<Message>,
     ) {
         let result = match normalize(&req.method).as_str() {
-            "chat.send" => self.admit(req, owner).await,
+            "chat.send" | "sessions.send" => self.admit(req, owner).await,
             "sessions.abort" | "chat.abort" => self.stop(req).await.map(|payload| (payload, None)),
             _ => Err("unsupported local chat method"),
         };
@@ -230,8 +242,33 @@ impl LocalChat {
         req: &RpcRequestFrame,
         owner: &str,
     ) -> Result<(Value, Option<Job>), &'static str> {
-        let p = decode_params::<Input>(&req.params)
-            .map_err(|_| "invalid or unsupported local chat parameters")?;
+        let session_send = req.method.eq_ignore_ascii_case("sessions.send");
+        let p = if session_send {
+            let send = decode_params::<SessionSendInput>(&req.params)
+                .map_err(|_| "invalid or unsupported sessions.send parameters")?;
+            let idempotency_key = if let Some(value) = send.idempotency_key {
+                value
+            } else {
+                let mut bytes = [0u8; 16];
+                getrandom::getrandom(&mut bytes).map_err(|_| "cannot allocate run ID")?;
+                BASE64_URL_SAFE_NO_PAD.encode(bytes)
+            };
+            Input {
+                session_key: send.key,
+                agent_id: send.agent_id,
+                session_id: None,
+                expected_session_id: None,
+                message: send.message,
+                idempotency_key,
+                timeout_ms: send.timeout_ms,
+                deliver: false,
+                suppress_command_interpretation: false,
+                attachments: send.attachments,
+            }
+        } else {
+            decode_params::<Input>(&req.params)
+                .map_err(|_| "invalid or unsupported local chat parameters")?
+        };
         let key = check_agent(&p.session_key, p.agent_id.as_deref())?;
         let run_id = p.idempotency_key;
         if !valid_id(&run_id)
@@ -276,6 +313,16 @@ impl LocalChat {
             if prior.key != key || prior.fingerprint != fingerprint {
                 return Err("conflicting idempotency key");
             }
+            let rows = self.rpc.sessions.entries.lock().await;
+            if !rows.get(&key).is_some_and(|e| {
+                e.session_id == prior.session_id
+                    && e.history.iter().any(|item| {
+                        item.source.as_deref() == Some(USER_SOURCE)
+                            && item.request_id.as_ref() == Some(&run_id)
+                    })
+            }) {
+                return Err("prior run is no longer in the active conversation");
+            }
             return Ok((json!({"runId":run_id,"status":prior.status.ack()}), None));
         }
         if ledger
@@ -291,6 +338,9 @@ impl LocalChat {
         let registry = &self.rpc.sessions;
         let runtime = registry.runtime.lock().await;
         let mut entries = registry.entries.lock().await;
+        if session_send && key != "agent:main:main" && !entries.contains_key(&key) {
+            return Err("session not found");
+        }
         if [p.session_id.as_ref(), p.expected_session_id.as_ref()]
             .into_iter()
             .flatten()
@@ -303,12 +353,17 @@ impl LocalChat {
             .cloned()
             .unwrap_or_else(|| SessionEntry::new(&key));
         let reserved_reply = format!("{run_id}:assistant");
-        if row.history.iter().any(|event| {
-            event
-                .request_id
-                .as_ref()
-                .is_some_and(|id| id == &run_id || id == &reserved_reply)
-        }) {
+        if row
+            .history
+            .iter()
+            .chain(row.alternate_paths.iter().flatten())
+            .any(|event| {
+                event
+                    .request_id
+                    .as_ref()
+                    .is_some_and(|id| id == &run_id || id == &reserved_reply)
+            })
+        {
             return Err("run already recorded; review history before retrying");
         }
         if row.provider_override.as_ref().is_some_and(|p| p != "local")
@@ -415,6 +470,27 @@ impl LocalChat {
                 json!({"ok":true,"aborted":aborted.is_some(),"runIds":aborted.into_iter().collect::<Vec<_>>()}),
             )
         }
+    }
+
+    /// Hold the admission lock until the cut or legacy mutation commits.
+    /// A response from an older branch must not land on the replacement.
+    pub(crate) async fn session_mutation(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        let ledger = self.ledger.lock().await;
+        let keys: Vec<_> = ["sessionKey", "session_key", "key"]
+            .iter()
+            .filter_map(|k| req.params[*k].as_str())
+            .map(canonicalize_session_key)
+            .collect();
+        if ledger
+            .runs
+            .values()
+            .any(|r| r.status.active() && (keys.is_empty() || keys.contains(&r.key)))
+        {
+            return RpcDispatchOutcome::bad_request(
+                "abort the active turn before editing this session",
+            );
+        }
+        self.rpc.handle_request(req).await
     }
 
     pub(crate) async fn disconnected(&self, owner: &str) {
@@ -579,7 +655,7 @@ fn append(row: &mut SessionEntry, id: &str, source: &str, text: String) {
     });
 }
 
-fn install(
+pub(super) fn install(
     path: &str,
     entries: &mut HashMap<String, SessionEntry>,
     row: SessionEntry,
@@ -745,6 +821,80 @@ pub(crate) mod tests {
 
     fn service() -> Arc<LocalChat> {
         LocalChat::new(config(), Arc::new(RpcDispatcher::new())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn session_send_accepts_main_or_existing_local_chats_only() {
+        let chat = service();
+        let mut req = RpcRequestFrame {
+            id: "s".into(),
+            method: "sessions.send".into(),
+            params: json!({
+                "key":"agent:main:session:missing","message":"Hello"
+            }),
+        };
+        assert!(chat.admit(&req, "owner").await.is_err());
+        req.params = json!({"sessionKey":"main","message":"Hello"});
+        assert!(chat.admit(&req, "owner").await.is_err());
+        req.params = json!({"key":"main","message":"Hello","thinking":"low"});
+        assert!(chat.admit(&req, "owner").await.is_err());
+        req.params = json!({"key":"main","message":"Hello"});
+        let (ack, job) = chat.admit(&req, "owner").await.unwrap();
+        let job = job.unwrap();
+        assert_eq!(job.session_key, "agent:main:main");
+        assert!(valid_id(&job.run_id));
+        assert_eq!(ack["runId"], job.run_id);
+        assert_eq!(
+            chat.finish(&job, Ok("hi".into())).await["payload"]["state"],
+            "final"
+        );
+        req.params = json!({"key":"main","message":"Hello","idempotencyKey":"send-key"});
+        let job = chat.admit(&req, "owner").await.unwrap().1.unwrap();
+        assert_eq!(
+            chat.admit(&req, "owner").await.unwrap().0["status"],
+            "in_flight"
+        );
+        assert_eq!(
+            chat.finish(&job, Ok("hi".into())).await["payload"]["state"],
+            "final"
+        );
+        assert_eq!(chat.admit(&req, "owner").await.unwrap().0["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn active_turn_guards_edits_and_retired_ids_are_not_replayed() {
+        let chat = service();
+        let job = chat
+            .admit(&input("branch"), "owner")
+            .await
+            .unwrap()
+            .1
+            .unwrap();
+        let cut = RpcRequestFrame {
+            id: "c".into(),
+            method: "sessions.rewind".into(),
+            params: json!({
+                "sessionKey":"main","entryId":"branch"
+            }),
+        };
+        assert!(matches!(
+            chat.session_mutation(&cut).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert_eq!(
+            chat.finish(&job, Ok("yes".into())).await["payload"]["state"],
+            "final"
+        );
+        assert!(matches!(
+            chat.session_mutation(&cut).await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        assert!(chat.admit(&input("branch"), "owner").await.is_err());
+        let after_restart = LocalChat::new(config(), chat.rpc.clone()).unwrap();
+        assert!(after_restart
+            .admit(&input("branch"), "owner")
+            .await
+            .is_err());
     }
 
     #[tokio::test]

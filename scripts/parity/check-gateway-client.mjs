@@ -44,6 +44,10 @@ for (const [deviceIdentity, scope] of [
     assert(!hello.features.methods.includes("sessions.get")); // core but hidden
     assert(hello.features.methods.includes("sessions.describe"));
     assert(hello.features.methods.includes("sessions.search"));
+    assert(hello.features.methods.includes("sessions.branches.list"));
+    assert.equal(hello.features.methods.includes("sessions.send"),scope === "operator.write");
+    assert.equal(hello.features.methods.includes("sessions.fork"),scope === "operator.write");
+    assert(!hello.features.methods.includes("sessions.rewind"));
     assert(hello.features.methods.includes("tools.effective"));
     const models = await client.request("models.list", { provider:"openai", includeDetails:true });
     const astra = models.models.find(row => row.id === "gpt-6.3-astra");
@@ -74,6 +78,7 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual((await client.request("sessions.search",{ query:"not here", sessionKeys:[key] })).results,[]);
       await assert.rejects(client.request("sessions.create", {cwd:"."}), /invalid|unsupported|unknown/i);
       assert(hello.features.methods.includes("chat.send"));
+      await assert.rejects(client.request("sessions.send",{key:"agent:main:session:absent",message:"No"}),/not found/i);
       const params={ sessionKey:key, sessionId:created.sessionId, message:"SDK loopback question", idempotencyKey:"sdk-turn" };
       assert.equal((await client.request("chat.send",params)).status,"started");
       const done=await Promise.race([
@@ -88,6 +93,15 @@ for (const [deviceIdentity, scope] of [
       const found=await client.request("sessions.search",{query:"loopback response",sessionKeys:[key]});
       assert.equal(found.results[0].messageId,recent.messages[1].id);
       assert.equal((await client.request("sessions.abort",{key})).status,"no-active-run");
+      const cut = {sessionKey:key,entryId:recent.messages[0].id};
+      const fork = await client.request("sessions.fork",cut);
+      assert.equal(fork.editorText,params.message);
+      assert.deepEqual((await client.request("sessions.get",{key:fork.sessionKey})).messages,[]);
+      const tree = await client.request("sessions.branches.list",{sessionKey:key});
+      assert.equal(tree.branches[0].leafEntryId,recent.messages[1].id);
+      await assert.rejects(client.request("sessions.rewind",cut), /scope/i);
+      await assert.rejects(client.request("sessions.branches.switch",
+        {sessionKey:key,leafEntryId:tree.branches[0].leafEntryId}), /scope/i);
     }
     console.log("GatewayClient v4: cron, chat, sessions, scope checks OK;",scope,"signed=",!!deviceIdentity);
   } finally {

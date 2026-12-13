@@ -135,7 +135,7 @@ fn parse<T: serde::de::DeserializeOwned>(req: &RpcRequestFrame) -> Result<T, Rpc
 }
 
 impl RpcDispatcher {
-    async fn session_params<T: serde::de::DeserializeOwned>(
+    pub(super) async fn session_params<T: serde::de::DeserializeOwned>(
         &self,
         req: &RpcRequestFrame,
     ) -> Result<T, RpcDispatchOutcome> {

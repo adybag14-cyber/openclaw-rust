@@ -668,7 +668,9 @@ async fn dispatch_gateway_rpc_live(cli: &Cli, method: &str, params: Value) -> Re
     let receipt = protocol::parse_rpc_response(&response)
         .ok_or_else(|| anyhow!("invalid gateway response"))?
         .result;
-    if method.eq_ignore_ascii_case("chat.send") && receipt["status"] == "started" {
+    if (method.eq_ignore_ascii_case("chat.send") || method.eq_ignore_ascii_case("sessions.send"))
+        && receipt["status"] == "started"
+    {
         // The originating socket owns the new turn. Dropping it here
         // would cancel inference immediately after printing the receipt.
         let run_id = receipt["runId"]

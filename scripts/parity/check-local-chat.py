@@ -99,11 +99,21 @@ model = "loopback-fixture"
         assert one["receipt"]["status"] == "started"
         assert one["event"]["message"]["content"] == "Received first"
         assert call("chat.send", params)["status"] == "ok"
-        two = call("chat.send", dict(params, idempotencyKey="id2", message="second"))
+        two = call("sessions.send", {"key": key, "idempotencyKey": "id2", "message": "second"})
         assert two["event"]["message"]["content"] == "Received second"
         history = call("sessions.get", {"key": key})["messages"]
         assert len(history) == 4
         assert [m["content"] for m in history] == ["first", "Received first", "second", "Received second"]
+        cut = {"sessionKey": key, "entryId": history[2]["id"]}
+        fork = call("sessions.fork", cut)
+        assert fork["editorText"] == "second"
+        assert call("sessions.get", {"key": fork["sessionKey"]})["messages"] == history[:2]
+        assert call("sessions.rewind", cut)["editorText"] == "second"
+        tree = call("sessions.branches.list", {"sessionKey": key})["branches"]
+        assert tree[1]["leafEntryId"] == history[3]["id"]
+        assert not tree[1]["active"]
+        call("sessions.branches.switch", {"sessionKey": key, "leafEntryId": history[3]["id"]})
+        assert call("sessions.get", {"key": key})["messages"] == history
         assert len(mock.turns) == 2
         assert [m["content"] for m in mock.turns[1]] == ["first", "Received first", "second"]
     finally:
@@ -131,7 +141,7 @@ def main():
             finally:
                 mock.shutdown()
                 thread.join(timeout=2)
-    print("PASS: binary CLI, authenticated loopback gateway, two text turns, retry and stored history")
+    print("PASS: binary CLI, authenticated loopback gateway, two text turns, retry, history and branch edits")
 
 
 if __name__ == "__main__":

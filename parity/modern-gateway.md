@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 114 / 584 | 103 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 114 / 587 | 103 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 118 / 584 | 107 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 118 / 587 | 107 / 560 |
 
-These are exact-name intersections with 147 registered local routes, up from
+These are exact-name intersections with 151 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -85,6 +85,22 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   A failed store switch leaves the previous memory store selected. Reads do
   not overwrite the backing store. Session and memory file replacement no
   longer unlinks the previous file before rename.
+- `sessions.fork` and `sessions.rewind` split **before** a user
+  message on the active path, returning its editor text. Forking creates
+  a different session with none of the source's role, label, delivery,
+  execution settings or audit decisions. Rewinding preserves the original
+  path, including the selected question, as an alternative. Use
+  `sessions.branches.list` to find retained tips, then
+  `sessions.branches.switch` to choose one. Rewind and switch require
+  admin; ordinary local fork requires write. HTTP/model requests are not
+  made by these operations.
+  Only local main-agent text conversations qualify. No file, media,
+  workspace or repository state is copied or restored. Up to eight
+  alternative paths, 1 MiB of encoded data per session; operations that
+  exceed either limit or displace audit decisions fail. An effective
+  compaction or reset clears alternatives. Switching never carries
+  session settings between sessions. No branch action changes a running
+  conversation; abort an active turn first.
 - `models.list` selects local configured, provider-only or combined views
   and filters by provider. Four upstream OpenAI profile rows carry thinking
   levels; `max` stays distinct from `high`. This is discovery, **not**
@@ -122,6 +138,12 @@ or model. This path sends the prompt and up to 32 recent local-chat messages
 (48,000 characters) to that local service. Use a service you trust. The
 feature is disabled without the static config and requires a restart to
 change. Test fixtures bind ephemeral ports; they do not load real weights.
+
+`sessions.send` uses the same authenticated text endpoint. It takes
+`key` (an existing local chat, or `main`) and `message`. Send a
+unique `idempotencyKey` to make retries safe; omit it for a fresh turn
+each time. This path does not implement mentions, attachments or a
+thinking override. It requires a live v4 WebSocket for the terminal event.
 
 The main-agent keys allowed for `chat.send` are `main`,
 `agent:main:main` and ordinary local session keys described above. The
@@ -182,7 +204,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -194,7 +216,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 24 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 28 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

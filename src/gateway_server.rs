@@ -99,6 +99,7 @@ const READ_METHODS: &[&str] = &[
     "skills.status",
     "voicewake.get",
     "sessions.get",
+    "sessions.branches.list",
     "sessions.describe",
     "sessions.search",
     "sessions.list",
@@ -122,6 +123,7 @@ const READ_METHODS: &[&str] = &[
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sessions.fork",
     "sessions.create",
     "sessions.abort",
     "send",
@@ -1369,8 +1371,10 @@ async fn handle_connection(
             .iter()
             .copied()
             .filter(|name| {
-                (!matches!(*name, "chat.send" | "chat.abort" | "sessions.abort")
-                    || local_chat.is_some())
+                (!matches!(
+                    *name,
+                    "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
+                ) || local_chat.is_some())
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
             })
@@ -1446,7 +1450,7 @@ async fn handle_connection(
                         if wire == Wire::V4
                             && matches!(
                                 method.as_str(),
-                                "chat.send" | "chat.abort" | "sessions.abort"
+                                "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
                             )
                         {
                             if let Some(chat) = local_chat {
@@ -1458,7 +1462,22 @@ async fn handle_connection(
                             }
                             continue;
                         }
-                        let response = match state.rpc.handle_request(&req).await {
+                        let outcome = if let Some(chat) = state.local_chat.as_ref().filter(|_| {
+                            matches!(
+                                method.as_str(),
+                                "sessions.branches.switch"
+                                    | "sessions.rewind"
+                                    | "sessions.fork"
+                                    | "sessions.reset"
+                                    | "sessions.delete"
+                                    | "sessions.compact"
+                            )
+                        }) {
+                            chat.session_mutation(&req).await
+                        } else {
+                            state.rpc.handle_request(&req).await
+                        };
+                        let response = match outcome {
                             RpcDispatchOutcome::Handled(result) => {
                                 let result = if wire == Wire::V4 && method == "models.list" {
                                     RpcDispatcher::public_model_catalog(result)
@@ -1766,6 +1785,11 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
             };
             if !operator_scope_satisfied(scopes, required) {
                 return Some(format!("missing scope: {required}"));
+            }
+            // The v4 handler explicitly restricts this to the local chat
+            // endpoint. Do not relax the legacy channel-routing method.
+            if method == "sessions.send" && required == WRITE_SCOPE && role == "operator" {
+                return None;
             }
         }
     }

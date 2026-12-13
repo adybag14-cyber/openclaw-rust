@@ -3,6 +3,7 @@ mod config_lookup;
 mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
+mod session_branches;
 mod session_ops;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -639,6 +640,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.abort",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.branches.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.branches.switch",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.rewind",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.fork",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1375,6 +1400,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.create",
     "sessions.search",
     "sessions.abort",
+    "sessions.branches.list",
+    "sessions.branches.switch",
+    "sessions.rewind",
+    "sessions.fork",
     "sessions.list",
     "sessions.preview",
     "sessions.patch",
@@ -1875,6 +1904,10 @@ impl RpcDispatcher {
             "sessions.create" => self.handle_sessions_create(req).await,
             "sessions.search" => self.handle_sessions_search(req).await,
             "sessions.abort" => self.handle_sessions_abort(req).await,
+            "sessions.branches.list" => self.handle_session_branch(req).await,
+            "sessions.branches.switch" => self.handle_session_branch(req).await,
+            "sessions.rewind" => self.handle_session_branch(req).await,
+            "sessions.fork" => self.handle_session_branch(req).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
@@ -27771,6 +27804,7 @@ impl SessionRegistry {
         entry.last_risk_score = 0;
         entry.session_id = next_session_id();
         entry.history.clear();
+        entry.alternate_paths.clear();
         let reset = SessionReset {
             session: entry.to_view(false, false),
             reason,
@@ -27809,6 +27843,7 @@ impl SessionRegistry {
             };
         }
 
+        entry.alternate_paths.clear();
         while entry.history.len() > max_lines {
             let _ = entry.history.pop_front();
         }
@@ -28056,6 +28091,8 @@ struct SessionEntry {
     auth_profile_override: Option<String>,
     auth_profile_override_source: Option<AuthProfileSource>,
     auth_profile_override_compaction_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alternate_paths: Vec<Vec<SessionHistoryEvent>>,
     history: VecDeque<SessionHistoryEvent>,
 }
 
@@ -28101,6 +28138,7 @@ impl SessionEntry {
             auth_profile_override: None,
             auth_profile_override_source: None,
             auth_profile_override_compaction_count: None,
+            alternate_paths: Vec::new(),
             history: VecDeque::new(),
         }
     }

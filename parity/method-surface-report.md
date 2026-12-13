@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 147
+- Rust method count: 151
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 147
-- Shared methods: 103
-- Coverage vs upstream: 18.39%
+- Rust method count: 151
+- Shared methods: 107
+- Coverage vs upstream: 19.11%
 
 ### Missing In Rust
 
@@ -260,8 +260,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
-- `sessions.branches.list`
-- `sessions.branches.switch`
 - `sessions.catalog.archive`
 - `sessions.catalog.continue`
 - `sessions.catalog.import`
@@ -285,7 +283,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.files.reveal`
 - `sessions.files.set`
 - `sessions.files.stat`
-- `sessions.fork`
 - `sessions.github.action`
 - `sessions.github.confirm`
 - `sessions.github.options`
@@ -311,7 +308,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.processes.stop`
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
-- `sessions.rewind`
 - `sessions.setInvolvement`
 - `sessions.steerActive`
 - `sessions.steerTarget`
@@ -529,9 +525,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 147
-- Shared methods: 114
-- Coverage vs upstream: 19.42%
+- Rust method count: 151
+- Shared methods: 118
+- Coverage vs upstream: 20.1%
 
 ### Missing In Rust
 
@@ -786,8 +782,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `session.visibility.set`
 - `sessions.activitySummary.ensure`
 - `sessions.assignOwner`
-- `sessions.branches.list`
-- `sessions.branches.switch`
 - `sessions.catalog.archive`
 - `sessions.catalog.continue`
 - `sessions.catalog.import`
@@ -811,7 +805,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.files.reveal`
 - `sessions.files.set`
 - `sessions.files.stat`
-- `sessions.fork`
 - `sessions.github.action`
 - `sessions.github.confirm`
 - `sessions.github.options`
@@ -837,7 +830,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.processes.stop`
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
-- `sessions.rewind`
 - `sessions.setInvolvement`
 - `sessions.steer`
 - `sessions.steerActive`

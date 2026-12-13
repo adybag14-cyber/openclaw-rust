@@ -10,6 +10,7 @@ tests=(
   "gateway_wire::tests::"
   "gateway::chat_reads::tests::"
   "gateway::session_ops::tests::"
+  "gateway::session_branches::tests::"
   "gateway::discovery::"
   "gateway::config_lookup::tests::"
   "gateway::cron_v4::tests::"
