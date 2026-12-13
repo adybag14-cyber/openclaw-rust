@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Add separately enabled local composer titles and next-message predictions for v4 operators. Limit suggestions to ephemeral text with no automatic sends.
 - Order v4 session pages by eligible pins and recency, retained activity or user interaction.
 - Discover and page local chat catalogues, read retained turns and resolve or resume an existing, generation-bound session.
 - Project same-device online connections, expose process-local public gateway identity and match the disabled upstream tool-title contract.

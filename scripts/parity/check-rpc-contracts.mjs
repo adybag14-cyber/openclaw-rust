@@ -8,6 +8,7 @@ const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
+  "composer-fixture:": ["SessionsTitlePrepare","ChatPredict","SessionsTitlePrepare","ChatPredict"],
   "sort-fixture:": Array(3).fill("SessionRowSchema"),
   "local-catalog-fixture:": ["SessionsCatalogRoute","SessionsCatalogRoute","SessionsCatalogList","SessionsCatalogList","SessionsCatalogList","SessionsCatalogRead","SessionsCatalogRead","SessionsCatalogResolve","SessionsCatalogContinue","SessionsCatalogResolve"],
   "online-fixture:": ["PresenceQuery","PresenceQuery","PresenceQuery","PresenceQuery","ChatToolTitles"],

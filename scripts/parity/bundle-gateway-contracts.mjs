@@ -21,7 +21,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
+const statements = ["frames", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-title", "sessions-row", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 // Older releases place TypeBox definitions and build-generated checks
 // in one source. Import only the original schema expressions. No generated

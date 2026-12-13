@@ -1059,6 +1059,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.title.prepare",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "sessions.send",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
@@ -1240,6 +1246,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "poll",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.predict",
                     family: MethodFamily::Message,
                     requires_auth: true,
                     min_role: "client",
@@ -1742,6 +1754,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "chat.history",
     "send",
     "poll",
+    "chat.predict",
     "chat.send",
     "chat.abort",
     "chat.inject",
@@ -1813,6 +1826,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.usage.timeseries",
     "sessions.usage.logs",
     "sessions.history",
+    "sessions.title.prepare",
     "sessions.send",
     "session.status",
 ];
@@ -2296,6 +2310,7 @@ impl RpcDispatcher {
             "chat.history" => self.handle_chat_history(req).await,
             "send" => self.handle_send(req).await,
             "poll" => self.handle_poll(req).await,
+            "chat.predict" => self.handle_composer(req, None, "").await,
             "chat.send" => self.handle_chat_send(req).await,
             "chat.abort" => self.handle_chat_abort(req).await,
             "chat.inject" => self.handle_chat_inject(req).await,
@@ -2367,6 +2382,7 @@ impl RpcDispatcher {
             "sessions.usage.timeseries" => self.handle_sessions_usage_timeseries(req).await,
             "sessions.usage.logs" => self.handle_sessions_usage_logs(req).await,
             "sessions.history" => self.handle_sessions_history(req).await,
+            "sessions.title.prepare" => self.handle_composer(req, None, "").await,
             "sessions.send" => self.handle_sessions_send(req).await,
             "session.status" | "sessions.status" => self.handle_session_status(req).await,
             _ => RpcDispatchOutcome::NotHandled,

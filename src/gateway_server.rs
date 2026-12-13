@@ -181,6 +181,8 @@ const WRITE_METHODS: &[&str] = &[
     "voicewake.set",
     "node.invoke",
     "chat.send",
+    "chat.predict",
+    "sessions.title.prepare",
     "chat.abort",
     "browser.request",
     "browser.open",
@@ -789,6 +791,8 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "sessions.title.prepare"
+                | "chat.predict"
                 | "sessions.catalog.list"
                 | "sessions.catalog.read"
                 | "sessions.catalog.route"
@@ -1530,6 +1534,8 @@ async fn handle_connection(
                     *name,
                     "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
                 ) || local_chat.is_some())
+                    && (!matches!(*name, "chat.predict" | "sessions.title.prepare")
+                        || local_chat.is_some_and(|chat| chat.offers_suggestions()))
                     && (!matches!(*name, "sessions.groups.defaults" | "sessions.groups.update")
                         || !matches!(settings.auth, ResolvedGatewayAuth::None))
                     && (live_updates
@@ -1664,7 +1670,14 @@ async fn handle_connection(
                             }
                             continue;
                         }
-                        let outcome = if matches!(
+                        let outcome = if wire == Wire::V4
+                            && matches!(method.as_str(), "chat.predict" | "sessions.title.prepare")
+                        {
+                            state
+                                .rpc
+                                .handle_composer(&req, local_chat.map(Arc::as_ref), &conn_id)
+                                .await
+                        } else if matches!(
                             method.as_str(),
                             "sessions.subscribe"
                                 | "sessions.messages.subscribe"
@@ -2552,6 +2565,8 @@ mod tests {
             "users.prefs.get",
             "users.prefs.set",
             "cron.acknowledgeFailure",
+            " Chat.Predict ",
+            "Sessions.Title.Prepare",
             " Projects.List ",
             "projects.register",
             "projects.rename",
@@ -2678,6 +2693,9 @@ mod tests {
                 .contains(&json!("chat.send")),
             scope == "operator.write"
         );
+        let features = hello["payload"]["features"]["methods"].as_array().unwrap();
+        assert!(!features.contains(&json!("sessions.title.prepare")));
+        assert!(!features.contains(&json!("chat.predict")));
         Ok(ws)
     }
 
@@ -2691,6 +2709,7 @@ mod tests {
         let mut config = test_gateway(bind);
         config.server.local_chat = Some(crate::config::LocalChatConfig {
             address: listener.local_addr()?,
+            enable_suggestions: false,
             model: "test-local".into(),
         });
         let mock = tokio::spawn(async move {
@@ -2813,16 +2832,27 @@ mod tests {
         gateway.server.device_profiles_path = Some(store.clone());
         gateway.server.local_chat = Some(crate::config::LocalChatConfig {
             address: listener.local_addr()?,
+            enable_suggestions: true,
             model: "sdk-test".into(),
         });
         let mock = tokio::spawn(async move {
-            crate::gateway::local_chat::tests::fixture(
-                &listener,
-                json!({"choices":[{"message":{
-                    "role":"assistant","content":"SDK loopback response"
-                }}]}),
-            )
-            .await
+            let mut inputs = Vec::new();
+            for output in [
+                "SDK loopback response",
+                "SDK integration test",
+                "What's next?",
+            ] {
+                inputs.push(
+                    crate::gateway::local_chat::tests::fixture(
+                        &listener,
+                        json!({"choices":[{"message":{
+                            "role":"assistant","content":output
+                        }}]}),
+                    )
+                    .await?,
+                );
+            }
+            anyhow::Ok(inputs)
         });
         let server = GatewayServer::new(
             gateway,
@@ -2853,8 +2883,10 @@ mod tests {
         anyhow::ensure!(result??.success(), "upstream gateway client failed");
         let input = tokio::time::timeout(Duration::from_secs(4), mock).await???;
         std::fs::remove_file(store)?;
-        assert_eq!(input["model"], "sdk-test");
-        assert_eq!(input["messages"][0]["content"], "SDK loopback question");
+        assert!(input.iter().all(|x| x["model"] == "sdk-test"));
+        assert_eq!(input[0]["messages"][0]["content"], "SDK loopback question");
+        assert_eq!(input[1]["messages"][1]["content"], "Name the session");
+        assert_eq!(input[2]["messages"][2]["content"], "SDK loopback response");
         Ok(())
     }
 

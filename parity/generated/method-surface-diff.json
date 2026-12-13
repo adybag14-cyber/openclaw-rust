@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
   "upstreamRevision": "f608ac04f16201e90e07fbfe5d3c7571d4c1b34a",
-  "rustCount": 205,
+  "rustCount": 207,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 205,
-      "intersectionCount": 161,
-      "coveragePercent": 28.75,
+      "rustCount": 207,
+      "intersectionCount": 163,
+      "coveragePercent": 29.11,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -43,7 +43,6 @@
         "channels.stop",
         "chat.pendingInputs.dismiss",
         "chat.pendingInputs.own",
-        "chat.predict",
         "chat.steerNow",
         "chat.videoUpload",
         "commands.list",
@@ -260,7 +259,6 @@
         "sessions.steerTarget",
         "sessions.storage.run",
         "sessions.storage.status",
-        "sessions.title.prepare",
         "sessions.trajectoryArchive.ack",
         "sessions.trajectoryArchive.status",
         "sessions.viewers.set",
@@ -458,9 +456,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 205,
-      "intersectionCount": 172,
-      "coveragePercent": 29.3,
+      "rustCount": 207,
+      "intersectionCount": 174,
+      "coveragePercent": 29.64,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -497,7 +495,6 @@
         "channels.stop",
         "chat.pendingInputs.dismiss",
         "chat.pendingInputs.own",
-        "chat.predict",
         "chat.steerNow",
         "chat.videoUpload",
         "commands.list",
@@ -726,7 +723,6 @@
         "sessions.steerTarget",
         "sessions.storage.run",
         "sessions.storage.status",
-        "sessions.title.prepare",
         "sessions.trajectoryArchive.ack",
         "sessions.trajectoryArchive.status",
         "sessions.viewers.set",

@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 172 / 584 | 161 / 557 |
-| main snapshot on 2026-12-13 | [f608ac0](https://github.com/openclaw/openclaw/tree/f608ac04f16201e90e07fbfe5d3c7571d4c1b34a) | 172 / 587 | 161 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 174 / 584 | 163 / 557 |
+| main snapshot on 2026-12-13 | [f608ac0](https://github.com/openclaw/openclaw/tree/f608ac04f16201e90e07fbfe5d3c7571d4c1b34a) | 174 / 587 | 163 / 560 |
 
-These are exact-name intersections with 205 registered local routes, up from
+These are exact-name intersections with 207 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -24,7 +24,7 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   an additional ephemeral Ed25519 proof. Tests call health, list scheduler
   jobs, request chat startup, check discovery, enforce read-only scope and
   exercise session creation with a signed operator.write client. An actual HTTP loopback fixture
-  answers a text turn; the client checks the event, retried receipt, history
+  answers a text turn, a title and a prediction; the client checks scope, incognito handling, the event, retried receipt, history
   and search result. The operator subset accepts protocol 4. The live Rust
   CLI consumes the upstream response envelope, including symbolic errors.
 - A supplied device proof must be v3, match the key hash and connection nonce,
@@ -385,6 +385,7 @@ administrator's existing configuration, not to a chat frame:
 [gateway.server.local_chat]
 address = "127.0.0.1:8080"
 model = "replace-with-the-loaded-model-id"
+enable_suggestions = false
 ```
 
 Use an authenticated standalone server bound to loopback. The address must
@@ -396,6 +397,16 @@ or model. This path sends the prompt and up to 32 recent local-chat messages
 (48,000 characters) to that local service. Use a service you trust. The
 feature is disabled without the static config and requires a restart to
 change. Test fixtures bind ephemeral ports; they do not load real weights.
+
+Optional composer help requires `enable_suggestions = true` and a v4
+authenticated operator with write scope. The fixed local model can suggest a
+`sessions.title.prepare` label (main agent only; incognito or empty input
+returns null) or a `chat.predict` follow-up to the latest completed pair
+from the same socket and session generation. The gateway never commits,
+sends or acts on a suggestion. A local model may still log its inputs.
+Only one helper runs at a time, with a five-second model timeout. Busy,
+obsolete or unsuitable suggestions return null. No personal or remote
+model selection, cross-client history lookup or automatic titles.
 
 `sessions.send` uses the same authenticated text endpoint. It takes
 `key` (an existing local chat, or `main`) and `message`. Send a
@@ -475,7 +486,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 99 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 103 RPC/event
 result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 The library check separately validates six request samples against each

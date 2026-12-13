@@ -159,7 +159,11 @@ for (const [deviceIdentity, scope] of [
     assert.deepEqual((await client.request("sessions.groups.list",{})).groups,[]);
     const localCatalog=await client.request("sessions.catalog.route",{routeSegment:"rust-local"});
     assert.equal("continue" in localCatalog.methods,scope==="operator.write");
+    assert.equal(hello.features.methods.includes("chat.predict"),scope==="operator.write");
+    assert.equal(hello.features.methods.includes("sessions.title.prepare"),scope==="operator.write");
     if (scope === "operator.read") {
+      await assert.rejects(client.request("sessions.title.prepare",{agentId:"main",message:"no"}),/scope/i);
+      await assert.rejects(client.request("chat.predict",{sessionKey:"main",runId:"t"}),/scope/i);
       await assert.rejects(client.request("sessions.catalog.continue",{}),/scope/i);
       await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
       await assert.rejects(client.request("sessions.create", draft), /scope/i);
@@ -225,6 +229,10 @@ for (const [deviceIdentity, scope] of [
       assert.equal((await client.request("sessions.messages.unsubscribe",watch)).subscribed,false);
       assert.equal(done.state,"final");
       assert.equal(done.message.content,"SDK loopback response");
+      const title = {agentId:"main",message:"Name the session"};
+      assert.deepEqual(await client.request("sessions.title.prepare",{...title,incognito:true}),{title:null});
+      assert.deepEqual(await client.request("sessions.title.prepare",title),{title:"SDK integration test"});
+      assert.deepEqual(await client.request("chat.predict",{sessionKey:key,runId:"sdk-turn"}),{text:"What's next?"});
       assert.equal((await client.request("chat.send",params)).status,"ok");
       const recent=await client.request("sessions.get",{key});
       assert.equal(recent.messages.length,2);

@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: f608ac04f16201e90e07fbfe5d3c7571d4c1b34a
-- Rust method count: 205
+- Rust method count: 207
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 205
-- Shared methods: 161
-- Coverage vs upstream: 28.75%
+- Rust method count: 207
+- Shared methods: 163
+- Coverage vs upstream: 29.11%
 
 ### Missing In Rust
 
@@ -55,7 +55,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `channels.stop`
 - `chat.pendingInputs.dismiss`
 - `chat.pendingInputs.own`
-- `chat.predict`
 - `chat.steerNow`
 - `chat.videoUpload`
 - `commands.list`
@@ -272,7 +271,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.steerTarget`
 - `sessions.storage.run`
 - `sessions.storage.status`
-- `sessions.title.prepare`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
 - `sessions.viewers.set`
@@ -471,9 +469,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 205
-- Shared methods: 172
-- Coverage vs upstream: 29.3%
+- Rust method count: 207
+- Shared methods: 174
+- Coverage vs upstream: 29.64%
 
 ### Missing In Rust
 
@@ -512,7 +510,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `channels.stop`
 - `chat.pendingInputs.dismiss`
 - `chat.pendingInputs.own`
-- `chat.predict`
 - `chat.steerNow`
 - `chat.videoUpload`
 - `commands.list`
@@ -741,7 +738,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.steerTarget`
 - `sessions.storage.run`
 - `sessions.storage.status`
-- `sessions.title.prepare`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
 - `sessions.viewers.set`

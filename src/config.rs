@@ -29,6 +29,9 @@ pub struct GatewayConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalChatConfig {
+    /// Explicit permission for bounded, non-persistent composer requests.
+    #[serde(default)]
+    pub enable_suggestions: bool,
     pub address: std::net::SocketAddr,
     pub model: String,
 }
