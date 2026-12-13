@@ -64,6 +64,8 @@ const PAIRING_METHODS: &[&str] = &[
 ];
 const READ_METHODS: &[&str] = &[
     "memory.search",
+    "memory.get",
+    "memory.status",
     "health",
     "logs.tail",
     "channels.status",
@@ -95,6 +97,8 @@ const READ_METHODS: &[&str] = &[
     "tools.catalog",
     "tools.effective",
     "agents.list",
+    "agents.workspace.list",
+    "agents.workspace.get",
     "agent.identity.get",
     "skills.status",
     "voicewake.get",
@@ -682,6 +686,8 @@ async fn handle_control_http_connection(
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("POST", "/rpc") => match parse_control_http_rpc_request(&request.body) {
+            Ok(req) if private_data_denied(&auth,&req.method) =>
+                write_http_json_response(&mut stream,401,&json!({"ok":false,"error":{"code":401,"message":"gateway authorization required"}})).await,
             Ok(req) => {
                 let payload = dispatch_http_rpc(&state.rpc, req).await;
                 write_http_json_response(&mut stream, 200, &payload).await
@@ -721,6 +727,16 @@ struct ControlHttpRequest {
     body: Vec<u8>,
     bearer: Option<String>,
     browser_origin: bool,
+}
+
+// A local connection is not a credential. Never expose retained text
+// through an anonymous operator or HTTP control request.
+fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
+    matches!(auth, ResolvedGatewayAuth::None)
+        && matches!(
+            normalize_method(name).as_str(),
+            "memory.search" | "memory.get" | "agents.workspace.list" | "agents.workspace.get"
+        )
 }
 
 fn control_authorized(
@@ -1392,6 +1408,7 @@ async fn handle_connection(
                                 | "sessions.messages.subscribe"
                                 | "sessions.messages.unsubscribe"
                         ))
+                    && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
             })
@@ -1478,6 +1495,10 @@ async fn handle_connection(
                             .check_request(&frame)
                             .err()
                             .map(String::from)
+                            .or_else(|| {
+                                private_data_denied(&settings.auth, &method)
+                                    .then(|| "gateway authorization required".to_owned())
+                            })
                             .or_else(|| check_method(wire, &method, &role, &scopes))
                         {
                             let response = wire.error(&req.id, 400, &message, None);
@@ -2278,6 +2299,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn anonymous_readers_are_not_private_data_operators() {
+        use super::{private_data_denied, ResolvedGatewayAuth};
+        for name in [
+            "agents.workspace.get",
+            " Agents.Workspace.List ",
+            "memory.get",
+            " MEMORY.SEARCH ",
+        ] {
+            assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
+            assert!(!private_data_denied(
+                &ResolvedGatewayAuth::Token("local-test".into()),
+                name
+            ));
+        }
+        assert!(!private_data_denied(
+            &ResolvedGatewayAuth::None,
+            "memory.status"
+        ));
+    }
     #[test]
     fn control_auth_and_bounded_fixed_length_requests() {
         use super::{

@@ -61,6 +61,17 @@ for (const [deviceIdentity, scope] of [
     assert.equal(tools.toolAccess.checked,"local-config");
     assert(tools.groups.some(group => group.id === "core"));
     await assert.rejects(client.request("memory.search", {query:""}), /invalid/i);
+    const workspace = await client.request("agents.workspace.list",{agentId:"main",offset:0,limit:5});
+    assert.equal(workspace.path,"");
+    assert(Array.isArray(workspace.entries));
+    await assert.rejects(client.request("agents.workspace.get",{agentId:"main",path:"../USER.md"}),/document/i);
+    const memory = await client.request("memory.status", {});
+    assert.equal(memory.version,2);
+    assert.equal(memory.providerId,"rust-local");
+    assert.equal(memory.status,"ready");
+    const hits=await client.request("memory.search",{version:2,query:"tide clock",sources:["sessions"]});
+    assert(Array.isArray(hits.hits));
+    assert.equal((await client.request("memory.get",{reference:{providerId:"rust-local",id:"unknown"}})).status,"not_found");
     assert.equal(hello.features.methods.includes("sessions.create"), scope === "operator.write");
     assert.equal((await client.request("health", {})).ok, true);
     const page = await client.request("cron.list", { limit: 1, compact: true });

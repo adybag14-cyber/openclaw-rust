@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 128 / 584 | 117 / 557 |
-| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 128 / 587 | 117 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 132 / 584 | 121 / 557 |
+| main snapshot on 2026-12-13 | [d1475d4](https://github.com/openclaw/openclaw/tree/d1475d465f3dc48d2bd6fbe296b7a8d995094eec) | 132 / 587 | 121 / 560 |
 
-These are exact-name intersections with 161 registered local routes, up from
+These are exact-name intersections with 165 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -116,6 +116,21 @@ surface. Do not interpret a changed denominator as removed Rust handlers.
   subagent and cron flags). It reports truncation when the result or scan
   budget is reached (25 hits, 2,000 sessions, 8 MiB text). No remote
   catalog, archived file fallback, delegated recall or pending-input receipts.
+- `agents.workspace.list` and `agents.workspace.get` require a credential
+  on the standalone server. They expose only the existing, flat document set
+  of `memory://` agents, never directory traversal or files from host disk.
+  Previews accept an exact bootstrap or memory document name and at most
+  256 KiB of UTF-8 text. No image or subdirectory support in this store.
+- `memory.status` reports the current local provider state, not key status or
+  global record counts. Pass `version:2` to `memory.search` for up to 50
+  retained-session hits with provider-scoped references. `memory.get` accepts
+  one returned `reference` plus optional 1-based `from` and `lines` (200 by
+  default, at most 500). Missing, mismatched or stale references do not
+  fall back to a file lookup. Neither operation exposes host paths. Results
+  cut off by the page size or a request for unindexed memory files report
+  partial coverage. There is no provider plugin, free-form path, cursor,
+  shared-resident policy or remote embedding service. Both search versions
+  and reads require a configured credential on the standalone server.
 - `memory.search` version 1 searches retained session vectors with keyword
   weights, not a hosted provider. It requires a configured agent and returns
   logical paths. Recall and graph counts now filter before ranking; old
@@ -243,7 +258,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -255,7 +270,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
 not a user's live gateway. Against **both** pins, the TypeBox harness validated
-13 gateway envelopes (including separate connect and hello checks) and 41 RPC/event
+13 gateway envelopes (including separate connect and hello checks) and 44 RPC/event
 result samples for chat, scratch, configuration, sessions, models and tools. The fixture trace contains
 only synthetic inputs; the health payload is reduced to its success flag.
 

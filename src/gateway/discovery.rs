@@ -12,7 +12,10 @@ struct SearchParams {
 }
 
 impl RpcDispatcher {
-    async fn discovery_agent(&self, agent: Option<&str>) -> Result<String, RpcDispatchOutcome> {
+    pub(super) async fn discovery_agent(
+        &self,
+        agent: Option<&str>,
+    ) -> Result<String, RpcDispatchOutcome> {
         self.sync_agents_runtime_from_config()
             .await
             .map_err(|_| RpcDispatchOutcome::internal_error("agent runtime unavailable"))?;
@@ -30,6 +33,9 @@ impl RpcDispatcher {
     }
 
     pub(super) async fn handle_memory_search(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        if req.params.get("version").and_then(Value::as_u64) == Some(2) {
+            return self.search_v2(req).await;
+        }
         let p = match decode_params::<SearchParams>(&req.params) {
             Ok(p) => p,
             Err(err) => {
@@ -49,7 +55,7 @@ impl RpcDispatcher {
             return RpcDispatchOutcome::bad_request("invalid memory search query or bounds");
         }
         if p.version.unwrap_or(1) != 1 {
-            return RpcDispatchOutcome::bad_request("local memory supports version 1 only");
+            return RpcDispatchOutcome::bad_request("local memory supports versions 1 and 2");
         }
         let agent = match self.discovery_agent(p.agent_id.as_deref()).await {
             Ok(id) => id,
@@ -128,7 +134,7 @@ mod tests {
         for data in [
             json!({"query":" "}),
             json!({"query":"tide","agentId":"other"}),
-            json!({"query":"tide","version":2}),
+            json!({"query":"tide","version":3}),
             json!({"query":"tide","minScore":2}),
             json!({"query":"tide","agentId":null}),
         ] {

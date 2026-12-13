@@ -389,6 +389,35 @@ impl PersistentMemoryRegistry {
 
     /// Operator search over retained local session memories. Filter before
     /// ranking or deduplication so another agent can neither leak nor mask a hit.
+    async fn operator_hits(
+        &self,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+        min_score: Option<f64>,
+    ) -> Option<Vec<VectorHit>> {
+        let runtime = self.runtime.lock().await;
+        if !runtime.enabled {
+            return None;
+        }
+        let mut options = runtime.clone();
+        options.recall_top_k = limit.clamp(1, 51);
+        if let Some(min) = min_score {
+            options.recall_min_score = min;
+        }
+        let tokens = extract_keywords(query, MAX_GRAPH_KEYWORDS);
+        let vector = embed_text(query);
+        let state = self.state.lock().await;
+        Some(collect_vector_hits(
+            &state.zvec_entries,
+            &options,
+            None,
+            agent_id,
+            &tokens,
+            &vector,
+        ))
+    }
+
     pub async fn search_agent(
         &self,
         agent_id: &str,
@@ -396,26 +425,9 @@ impl PersistentMemoryRegistry {
         limit: usize,
         min_score: Option<f64>,
     ) -> Option<Vec<serde_json::Value>> {
-        let runtime = self.runtime.lock().await;
-        if !runtime.enabled {
-            return None;
-        }
-        let mut options = runtime.clone();
-        options.recall_top_k = limit.clamp(1, 50);
-        if let Some(min) = min_score {
-            options.recall_min_score = min;
-        }
-        let tokens = extract_keywords(query, MAX_GRAPH_KEYWORDS);
-        let vector = embed_text(query);
-        let state = self.state.lock().await;
-        let hits = collect_vector_hits(
-            &state.zvec_entries,
-            &options,
-            None,
-            agent_id,
-            &tokens,
-            &vector,
-        );
+        let hits = self
+            .operator_hits(agent_id, query, limit.min(50), min_score)
+            .await?;
         Some(
             hits.into_iter()
                 .map(|hit| {
@@ -432,6 +444,71 @@ impl PersistentMemoryRegistry {
         )
     }
 
+    pub(crate) async fn provider_enabled(&self) -> bool {
+        self.runtime.lock().await.enabled
+    }
+
+    pub(crate) async fn provider_hits(
+        &self,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+        min_score: Option<f64>,
+    ) -> Option<Vec<serde_json::Value>> {
+        let hits = self
+            .operator_hits(agent_id, query, limit.min(51), min_score)
+            .await?;
+        Some(hits.into_iter().map(|hit|{
+            let id=reference_id(&hit.id,&hit.session_key);
+            let reference=provider_reference(&id,&hit.text);
+            let excerpt=hit.text.chars().take(700).collect::<String>();
+            serde_json::json!({"reference":reference,"excerpt":excerpt,"score":hit.score.clamp(0.0,1.0),"source":"sessions"})
+        }).collect())
+    }
+
+    pub(crate) async fn provider_read(
+        &self,
+        agent_id: &str,
+        id: &str,
+        revision: Option<&str>,
+        from: usize,
+        lines: usize,
+    ) -> Option<serde_json::Value> {
+        let runtime = self.runtime.lock().await;
+        if !runtime.enabled {
+            return None;
+        }
+        let missing = serde_json::json!({"status":"not_found"});
+        let state = self.state.lock().await;
+        let mut matches = state.zvec_entries.iter().filter(|e| {
+            memory_agent(&e.session_key).is_some_and(|owner| owner.eq_ignore_ascii_case(agent_id))
+                && reference_id(&e.id, &e.session_key) == id
+        });
+        let Some(entry) = matches.next() else {
+            return Some(missing);
+        };
+        let reference = provider_reference(id, &entry.text);
+        // Never guess which row to expose after a disk ID collision, or
+        // silently serve a new revision for a stale citation.
+        if matches.next().is_some()
+            || revision.is_some_and(|v| reference["revision"] != v)
+            || entry.text.chars().count() > MAX_MEMORY_TEXT_CHARS
+        {
+            return Some(missing);
+        }
+        let start = from.saturating_sub(1);
+        let rows = entry.text.lines().collect::<Vec<_>>();
+        let start = start.min(rows.len());
+        let end = (start + lines.min(500)).min(rows.len());
+        let mut result = serde_json::json!({
+            "status":"ok","reference":reference,"text":rows[start..end].join("\n"),
+            "from":start+1,"lines":end-start,"truncated":end<rows.len()
+        });
+        if end < rows.len() {
+            result["nextFrom"] = serde_json::json!(end + 1);
+        }
+        Some(result)
+    }
     pub async fn stats(&self) -> MemoryStats {
         let runtime = { self.runtime.lock().await.clone() };
         let state = self.state.lock().await;
@@ -466,6 +543,23 @@ impl PersistentMemoryRegistry {
 
 // Legacy unqualified keys belong to the main agent. Malformed agent keys
 // never fall back to main. Keep hyphens and underscores distinct.
+
+fn reference_id(entry: &str, session_key: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"rust-local:session:v2");
+    hash.update((entry.len() as u64).to_le_bytes());
+    hash.update(entry.as_bytes());
+    hash.update(session_key.as_bytes());
+    format!("session:{:x}", hash.finalize())
+}
+
+fn provider_reference(id: &str, text: &str) -> serde_json::Value {
+    let mut hash = Sha256::new();
+    hash.update(id.as_bytes());
+    hash.update(text.as_bytes());
+    serde_json::json!({"providerId":"rust-local","id":id,"revision":format!("sha256:{:x}",hash.finalize())})
+}
+
 fn memory_agent(key: &str) -> Option<&str> {
     let mut parts = key.trim().splitn(3, ':');
     if !parts.next()?.eq_ignore_ascii_case("agent") {

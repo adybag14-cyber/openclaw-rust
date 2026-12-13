@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Highlights
+- Add bounded v4 browsing and UTF-8 preview for in-memory agent workspace documents. Disk roots are not exposed.
+- Support provider v2 search, scoped references, bounded line reads and status for retained agent text; block anonymous memory reads.
 - Add bounded cron run metadata, filterable v4 pages and atomic scheduler snapshot commits.
 - Stream v4 roster updates and explicitly subscribed local transcripts with bounded queues and reconnect semantics.
 - Add a persisted sidebar group catalog, session category edits and scoped, revision-aware v4 list pages.

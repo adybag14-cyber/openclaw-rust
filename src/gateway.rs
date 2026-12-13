@@ -4,11 +4,13 @@ mod cron_runs;
 mod cron_v4;
 mod discovery;
 pub(crate) mod local_chat;
+mod memory_provider;
 mod session_branches;
 mod session_groups;
 mod session_list;
 mod session_ops;
 pub(crate) mod session_streams;
+mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -86,6 +88,18 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "memory.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "memory.status",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -362,6 +376,18 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "agents.delete",
+                    family: MethodFamily::Agent,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "agents.workspace.list",
+                    family: MethodFamily::Agent,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "agents.workspace.get",
                     family: MethodFamily::Agent,
                     requires_auth: true,
                     min_role: "client",
@@ -1333,6 +1359,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "connect",
     "health",
     "status",
+    "memory.get",
+    "memory.status",
     "memory.search",
     "doctor.memory.status",
     "usage.status",
@@ -1379,6 +1407,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "agents.create",
     "agents.update",
     "agents.delete",
+    "agents.workspace.list",
+    "agents.workspace.get",
     "agents.files.list",
     "agents.files.get",
     "agents.files.set",
@@ -1845,6 +1875,8 @@ impl RpcDispatcher {
             "connect" => self.handle_connect().await,
             "health" => self.handle_health().await,
             "status" => self.handle_status().await,
+            "memory.get" => self.get_v2(req).await,
+            "memory.status" => self.health_v2(req).await,
             "memory.search" => self.handle_memory_search(req).await,
             "doctor.memory.status" => self.handle_doctor_memory_status(req).await,
             "usage.status" => self.handle_usage_status().await,
@@ -1893,6 +1925,8 @@ impl RpcDispatcher {
             "agents.create" => self.handle_agents_create(req).await,
             "agents.update" => self.handle_agents_update(req).await,
             "agents.delete" => self.handle_agents_delete(req).await,
+            "agents.workspace.list" => self.browse_workspace(req, false).await,
+            "agents.workspace.get" => self.browse_workspace(req, true).await,
             "agents.files.list" => self.handle_agents_files_list(req).await,
             "agents.files.get" => self.handle_agents_files_get(req).await,
             "agents.files.set" => self.handle_agents_files_set(req).await,

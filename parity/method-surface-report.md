@@ -9,21 +9,19 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: d1475d465f3dc48d2bd6fbe296b7a8d995094eec
-- Rust method count: 161
+- Rust method count: 165
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 161
-- Shared methods: 117
-- Coverage vs upstream: 20.89%
+- Rust method count: 165
+- Shared methods: 121
+- Coverage vs upstream: 21.61%
 
 ### Missing In Rust
 
 - `agents.avatar.generate`
-- `agents.workspace.get`
-- `agents.workspace.list`
 - `approval.get`
 - `approval.history`
 - `approval.resolve`
@@ -144,9 +142,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `mcp.authLogout`
 - `mcp.authStatus`
 - `mcp.events.list`
-- `memory.get`
 - `memory.search.owner`
-- `memory.status`
 - `mentions.dismiss`
 - `mentions.list`
 - `message.action`
@@ -515,15 +511,13 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 161
-- Shared methods: 128
-- Coverage vs upstream: 21.81%
+- Rust method count: 165
+- Shared methods: 132
+- Coverage vs upstream: 22.49%
 
 ### Missing In Rust
 
 - `agents.avatar.generate`
-- `agents.workspace.get`
-- `agents.workspace.list`
 - `approval.get`
 - `approval.history`
 - `approval.resolve`
@@ -650,9 +644,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `mcp.authLogout`
 - `mcp.authStatus`
 - `mcp.events.list`
-- `memory.get`
 - `memory.search.owner`
-- `memory.status`
 - `mentions.dismiss`
 - `mentions.list`
 - `message.action`
