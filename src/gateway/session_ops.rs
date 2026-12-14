@@ -361,7 +361,9 @@ impl SessionRegistry {
                 .chain(std::iter::once(&entry))
                 .cloned()
                 .collect::<Vec<_>>();
-            if persist_session_store_disk_state(&runtime.store_path, &rows, &groups).is_err() {
+            if persist_session_store_disk_state(&runtime.store_path, &rows, &groups, &runtime.usage)
+                .is_err()
+            {
                 return RpcDispatchOutcome::internal_error("could not persist new session");
             }
         }
