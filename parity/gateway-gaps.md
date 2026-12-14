@@ -1,0 +1,48 @@
+# OpenClaw gateway gap ledger
+
+**Baseline:** [owner main after PR #5](https://github.com/adybag14-cyber/openclaw-rust/commit/eed812152ee6f330ffe195514a24768875532dce). The current code and later work are separate from these starting figures. The upstreams are [v2026.12.11](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb) and [2026-12-14 development](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2), not a moving branch. GitHub's tag verification reported valid for annotated tag `fa417fa0d0993b9a823945ffd51a607b15d81ab8`. No method is considered implemented merely because its name appears in the registry.
+
+## Reproduce the surface audit
+
+From this repo with Node 22+ and upstream directories containing the original LF bytes of the three files listed in [the checker](../scripts/parity/audit-gateway-domains.mjs):
+
+```sh
+node --test scripts/parity/gateway-registry.test.mjs scripts/parity/audit-gateway-domains.test.mjs
+node scripts/parity/audit-gateway-domains.mjs "$RELEASE_ROOT" "$DEVELOPMENT_ROOT" > gateway-audit.json
+```
+
+The checker verifies Git blob IDs and reads the two upstream declaration tables as data, not executable code. It reports the exact current Rust source, per-family and per-method, including unsupported names, policy scope and visibility. To replay the *baseline* exactly, run that checker against a copy of the repo with the baseline `src/gateway.rs` (Git blob `92e26a4effd4042eb676f984a74cae946612b452`). The embedded runtime policy pin is not changed by the audit.
+
+| Baseline (matched / total) | Released | Development |
+| --- | ---: | ---: |
+| Core declarations | 198 / 584 | 198 / 587 |
+| Advertised in upstream policy | 187 / 557 | 187 / 560 |
+| Unadvertised | 11 / 27 | 11 / 27 |
+| Central dispatch (null family, already in counts above) | 9 / 27 | 9 / 27 |
+| Families with zero name overlap (central counted once) | 68 / 128 | 69 / 129 |
+| Rust declarations only | 33 / 231 | 33 / 231 |
+
+The three development-only declarations are `talk.dictation.recovery` and `sessions.trajectoryArchive.{status,ack}`. Unadvertised does not mean unauthorized: e.g. `connect` is a reserved handshake, not a normal post-connect RPC; signed user preferences are private but can be advertised to eligible peers. Conversely “advertised” here is an upstream policy flag, **not** a promise that a given Rust client sees or may call it. Legacy aliases (`heartbeat`, `presence`, `sessions.status`) do not count as extra coverage. Rust-only names include local edge functions and older API surfaces. Runtime plugin additions are outside this denominator.
+
+## Functional evidence, not just names
+
+No whole domain has been shown equivalent by executing every upstream feature, negative case, lifecycle, and integration. “SDK” means the stock client performs specific operations against the Rust loopback; it is **not** a full upstream service. “Contract” compares selected emitted values with pinned TypeBox schemas. “Differential” compares a bounded set of values with TypeScript behavior. See [test procedure and historical pins](modern-gateway.md#reproduce). Counts below refer solely to the stable baseline family named in each row, not all subfamilies and not a percentage of working behavior.
+
+| Area (family) | Names | Concrete partial evidence | Outstanding boundary |
+| --- | ---: | --- | --- |
+| Auth and transport (`connect`) | 1/1 | SDK, signed handshake, [wire checks](../scripts/parity/check-gateway-wire.mjs), bad scopes | Operator v4 only; no equivalent node admission, pairing database or device-token lifecycle. |
+| Chat (`chat`) | 7/11 | [SDK](../scripts/parity/check-gateway-client.mjs) exercises retry, readback and negative checks on a fixture model | Hosted providers, all model turns, remote sharing and delivery are not certified. |
+| Sessions (`sessions-read`) | 6/9 | [Local reads](../src/gateway/chat_reads.rs), [pin differential](../scripts/parity/check-pin-behavior.mjs) and SDK | Bounded retained events, not an upstream transcript store; no complete cross-device behavior. |
+| Scheduler (`cron`) | 12/14 | [Receipt and filter tests](../src/gateway/cron_runs.rs), SDK listing | Receipts alone do not bind a transcript, certify external delivery or establish an owner turn. No baseline history or bind route. |
+| Workspace (`sessions-files`) | 4/9 | [Local list/get/stat/set](../src/gateway/session_files.rs), contract and stale-write checks | In-memory named text only. No generic disk, host reveal, download grant, asset service or sandbox preview in baseline. |
+| Skills (`skills`) | 9/37 | [Per-device saved library](../src/gateway/local_profiles/library.rs), SDK upload/read and removal | Not the global registry; no claim to remote security verdicts, safe activation or installer parity. |
+| User state (`users`) | 7/33 | [Device profiles](../src/gateway/local_profiles.rs) and SDK | Not a hosted team/user account store. |
+| Read-only capabilities (`system`) | 7/7 | [Aggregate counters](../src/gateway_server/system_info.rs), [heartbeat checks](../scripts/parity/check-heartbeat.mjs) | Local process data, not complete host diagnostics or every OS. |
+| Models (`models`) | 1/1 | [Profiles and fixtures](../scripts/parity/check-openai-profiles.mjs) | A model list does not prove live inference, account setup or compatibility of all providers. |
+| Config (`config`) | 6/7 | [Local compare-and-swap](../src/gateway/config_commit.rs), negative views | A restart request is not proof that the host restarted. |
+| Devices (`nodes`) | 9/18 | Local control-plane fixtures | No end-to-end remote-node equivalence; not an authorization to perform actions. |
+| Plugins, environments, terminal | 0/10, 0/15, 0/7 | No matching names in these families | Unsupported via these exact upstream calls. Do not infer the availability of privileged operations from other handlers. |
+
+[PR #5 CI](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49264357214) and [merged-main CI](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49285437854) passed 11 jobs each. They cover selected fixtures and smoke paths, not every upstream behavior, all optional Compose/chaos cases, real external accounts or full SDK playback on every push. The signed `.11` check was a separate follow-up to the older PR test inputs. Counts of samples, CI jobs and registered names are **not additive**.
+
+**Planning:** 386 stable core names were absent, or 370 when considering only advertised ones. Merely declaring every missing name in 48 hours would require more than eight per hour. This is a throughput requirement, not an ETA. Data migration, ownership, process lifecycle, collision/failure handling and side effects often span multiple methods, and even matching names need more behavior tests. The numbers cannot produce a defensible percentage of engineering effort or a finish date.
