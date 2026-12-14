@@ -115,6 +115,11 @@ const READ_METHODS: &[&str] = &[
     "agents.workspace.get",
     "agent.identity.get",
     "skills.status",
+    "skills.categories",
+    "skills.search",
+    "skills.detail",
+    "skills.files.get",
+    "skills.skillcard",
     "skills.library.list",
     "skills.library.read",
     "diagnostics.capabilities",
@@ -123,6 +128,7 @@ const READ_METHODS: &[&str] = &[
     "voicewake.routing.get",
     "voicewake.get",
     "sessions.files.get",
+    "sessions.files.preview",
     "sessions.files.list",
     "sessions.files.stat",
     "sessions.get",
@@ -141,6 +147,7 @@ const READ_METHODS: &[&str] = &[
     "cron.list",
     "cron.status",
     "cron.runs",
+    "cron.history",
     "system.info",
     "system-presence",
     "last-heartbeat",
@@ -821,7 +828,10 @@ fn legacy_methods() -> Vec<&'static str> {
         .copied()
         .filter(|method| {
             let name = normalize_method(method);
-            name != "system.info"
+            !matches!(
+                name.as_str(),
+                "system.info" | "cron.history" | "sessions.files.preview"
+            ) && !crate::gateway::local_profiles::is_discovery(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
                 && !tasks::handles(&name)
@@ -838,6 +848,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "cron.history"
                 | "system.info"
                 | "question.request"
                 | "question.waitanswer"
@@ -864,6 +875,11 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "presence.activity"
                 | "sessions.viewers.set"
                 | "presence.query"
+                | "skills.categories"
+                | "skills.search"
+                | "skills.detail"
+                | "skills.files.get"
+                | "skills.skillcard"
                 | "skills.library.list"
                 | "skills.library.read"
                 | "skills.library.save"
@@ -898,6 +914,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "memory.get"
                 | "sessions.files.list"
                 | "sessions.files.get"
+                | "sessions.files.preview"
                 | "sessions.files.stat"
                 | "sessions.files.set"
                 | "agents.files.list"
@@ -2081,6 +2098,10 @@ async fn handle_connection(
                             let admin = has_scope(&scopes, ADMIN_SCOPE)
                                 && !matches!(settings.auth, ResolvedGatewayAuth::None);
                             state.rpc.handle_session_groups(&req, admin).await
+                        } else if wire == Wire::V4 && method == "sessions.files.preview" {
+                            state.rpc.session_files(&req).await
+                        } else if wire == Wire::V4 && method == "cron.history" {
+                            state.rpc.cron_history_v4(&req).await
                         } else if wire == Wire::V4 && method == "cron.runs" {
                             state.rpc.runs_v4(&req).await
                         } else if wire == Wire::V4 && method == "sessions.usage.logs" {
@@ -2418,6 +2439,15 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    if crate::gateway::local_profiles::is_discovery(method) && wire != Wire::V4 {
+        return Some("personal discovery requires a signed v4 operator".to_owned());
+    }
+    if method == "sessions.files.preview" && wire != Wire::V4 {
+        return Some("file preview requires an authenticated v4 gateway".to_owned());
+    }
+    if method == "cron.history" && wire != Wire::V4 {
+        return Some("cron.history requires an authenticated v4 gateway".to_owned());
+    }
     if method == "system.info" && (wire != Wire::V4 || !system_info::SUPPORTED) {
         return Some("system.info requires a supported authenticated v4 gateway".to_owned());
     }
@@ -2955,6 +2985,96 @@ mod tests {
     }
 
     #[test]
+    fn only_v4_operator_readers_can_request_file_previews() {
+        use super::{check_method, legacy_methods, Wire};
+        let name = "sessions.files.preview";
+        assert!(!legacy_methods().contains(&name));
+        for scope in ["operator.read", "operator.write", "operator.admin"] {
+            let scopes = [scope.to_owned()];
+            assert!(check_method(Wire::V4, name, "operator", &scopes).is_none());
+            assert!(check_method(Wire::V4, name, "node", &scopes).is_some());
+            assert!(check_method(Wire::Legacy, name, "operator", &scopes).is_some());
+        }
+        assert!(check_method(
+            Wire::V4,
+            name,
+            "operator",
+            &["operator.sessions.read".to_owned()]
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn cron_transcript_is_an_authenticated_v4_operator_read() {
+        use super::{check_method, legacy_methods, private_data_denied, ResolvedGatewayAuth, Wire};
+        let name = "cron.history";
+        assert!(!legacy_methods().contains(&name));
+        assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
+        for role in ["node", "other"] {
+            assert!(check_method(Wire::V4, name, role, &["operator.admin".into()]).is_some());
+        }
+        assert!(check_method(Wire::V4, name, "operator", &[]).is_some());
+        assert!(check_method(Wire::V4, name, "operator", &["operator.pairing".into()]).is_some());
+        for scope in ["operator.read", "operator.write", "operator.admin"] {
+            let scopes = [scope.to_owned()];
+            assert!(check_method(Wire::V4, name, "operator", &scopes).is_none());
+            assert!(check_method(Wire::Legacy, name, "operator", &scopes).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn v4_cron_history_wire_never_accepts_a_caller_selected_session() -> Result<()> {
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let server = GatewayServer::new(
+            test_gateway(bind),
+            "security.decision".to_owned(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut ws = connect_ws_with_retry(&url).await?;
+        let challenge = next_wire(&mut ws).await?;
+        assert_eq!(challenge["event"], "connect.challenge");
+        let mut connect = crate::gateway_wire::cli_connect("v4", Some("cp1-token"), None);
+        connect["params"]["scopes"] = json!(["operator.read"]);
+        ws.send(Message::Text(connect.to_string())).await?;
+        let hello = next_wire(&mut ws).await?;
+        assert!(hello["payload"]["features"]["methods"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cron.history")));
+        for (params, expected) in [
+            (json!({"id":"hidden","runId":"secret"}), "UNAVAILABLE"),
+            (
+                json!({"id":"hidden","runId":"secret","sessionKey":"forbidden"}),
+                "INVALID_REQUEST",
+            ),
+        ] {
+            let frame = json!({"type":"req","id":"read","method":"cron.history","params":params});
+            ws.send(Message::Text(frame.to_string())).await?;
+            let reply = next_wire(&mut ws).await?;
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["error"]["code"], expected);
+            for marker in ["hidden", "secret", "forbidden"] {
+                assert!(!reply.to_string().contains(marker));
+            }
+        }
+        ws.close(None).await?;
+        let _ = shutdown_tx.send(());
+        task.await??;
+        Ok(())
+    }
+
+    #[test]
     fn anonymous_readers_are_not_private_data_operators() {
         use super::{private_data_denied, ResolvedGatewayAuth};
         for name in [
@@ -2967,6 +3087,7 @@ mod tests {
             "question.resolve",
             "sessions.files.list",
             "sessions.files.get",
+            "sessions.files.preview",
             "sessions.files.set",
             "sessions.files.stat",
             "agents.files.list",
@@ -2989,6 +3110,11 @@ mod tests {
             "sessions.viewers.set",
             "presence.query",
             "gateway.identity.get",
+            "skills.categories",
+            "skills.search",
+            "skills.detail",
+            "skills.files.get",
+            "skills.skillCard",
             "skills.library.list",
             "skills.library.read",
             "skills.library.save",

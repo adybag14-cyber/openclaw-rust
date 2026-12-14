@@ -8,6 +8,7 @@ const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
+  "personal-skill-proof:": ["SkillsCategories","SkillsSearch","SkillsSearch","SkillsSearch","SkillsSearch","SkillsDetail","SkillsFileGet","SkillsSkillCard"],
   "system-info-fixture:": ["SystemInfo"],
   "pin-results:": ["SessionsPatchMany","SessionRowSchema","SessionRowSchema"],
   "card-results:": [
@@ -44,6 +45,8 @@ const groups = {
   "proposal-fixture:": ["SessionSuggestionsAdd","SessionSuggestionsList","SessionSuggestionsResolve","SessionSuggestionEventSchema"],
   "workspace-fixture:": ["AgentsWorkspaceList","AgentsWorkspaceList","AgentsWorkspaceGet"],
   "runs-fixture:": Array(4).fill("CronRunLogEntrySchema"),
+  "document-preview-fixture:": ["SessionsFilesPreview","SessionsFilesPreview"],
+  "cron-history-fixture:": Array(3).fill("CronHistory"),
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
   "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],
   "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
@@ -75,6 +78,12 @@ for (const input of inputs) {
     assert.equal(found.length,1,marker);
     return JSON.parse(found[0].split(marker)[1]);
   };
+  const previews=one("document-preview-inputs:");
+  assert.equal(previews.length,2);
+  for(const request of previews) {
+    assert(contracts.Value.Check(contracts.SessionsFilesPreviewParamsSchema,request));
+  }
+  console.log("Validated two local document preview requests");
   const pins = one("pin-requests:");
   assert.equal(pins.length,4);
   for (const [index,request] of pins.entries()) {

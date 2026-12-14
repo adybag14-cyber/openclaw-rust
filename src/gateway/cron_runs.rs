@@ -16,6 +16,8 @@ pub(super) struct Receipt {
     duration_ms: Option<u64>,
     status: CronRunStatus,
     delivery_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_binding: Option<String>,
 }
 
 pub(super) fn append(state: &mut CronState, entry: CronRunLogEntry) {
@@ -64,6 +66,7 @@ pub(super) fn retain(state: &CronState) -> Vec<Receipt> {
                 duration_ms: e.duration_ms,
                 status: e.status.clone()?,
                 delivery_status: e.delivery_status.clone(),
+                history_binding: e.history_binding.clone(),
             })
         })
         .collect()
@@ -84,6 +87,12 @@ pub(super) fn restore(
             || !BASE64_URL_SAFE_NO_PAD
                 .decode(&r.run_id)
                 .is_ok_and(|bytes| bytes.len() == 16)
+            || r.history_binding.as_ref().is_some_and(|v| {
+                v.len() != 43
+                    || !BASE64_URL_SAFE_NO_PAD
+                        .decode(v)
+                        .is_ok_and(|bytes| bytes.len() == 32)
+            })
             || !seen.insert(r.run_id.clone())
             || !DELIVERY.contains(&r.delivery_status.as_str())
         {
@@ -94,6 +103,7 @@ pub(super) fn restore(
             return Err(bad());
         }
         logs.push_back(CronRunLogEntry {
+            history_binding: r.history_binding,
             ts: r.ts,
             job_id: r.job_id,
             run_id: r.run_id,
@@ -451,7 +461,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         assert!(second
             .cron
-            .run(id.as_str().unwrap(), CronRunMode::Force)
+            .run(id.as_str().unwrap(), CronRunMode::Force, None)
             .await
             .is_err());
         assert!(second.cron.remove(id.as_str().unwrap()).await.is_err());
@@ -476,7 +486,7 @@ mod tests {
         let task = add(&rpc, "Test", false).await;
         let first = rpc
             .cron
-            .run(task["id"].as_str().unwrap(), CronRunMode::Force)
+            .run(task["id"].as_str().unwrap(), CronRunMode::Force, None)
             .await
             .unwrap();
         let mut state = rpc.cron.state.lock().await;

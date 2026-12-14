@@ -1,6 +1,19 @@
 # OpenClaw v4 gateway interoperability
 
-## Test inputs
+## Latest local-read snapshot
+
+| Input | Git commit | Core names matched | Advertised names matched |
+| --- | --- | ---: | ---: |
+| v2026.12.11 | [15f856a](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb) | 205 / 584 | 194 / 557 |
+| Development, 2026-12-14 | [216226e](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2) | 205 / 587 | 194 / 560 |
+
+The current 238 Rust declarations leave **379** and **382** core names
+unmatched respectively. This is an inventory, not a percentage of
+functionality. See the [gap ledger](gateway-gaps.md) for ownership limits,
+visibility and per-family checks. The separate embedded policy snapshot
+is unchanged. Interpret older figures below only at their stated pins.
+
+## Earlier personal sidebar test inputs
 
 The runtime is a Rust implementation, not a bundled copy of the upstream
 TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/openclaw):
@@ -63,11 +76,23 @@ The two figures overlap and must not be added together.
   receipt is not an agent transcript or evidence of successful delivery.
   Both views omit upstream-only diagnostics and delivery traces. The local
   queue keeps up to 500 runs per job and 4,096 total. Deleted jobs age out
-  of memory and are not persisted. File-backed jobs save only IDs, timing
-  and statuses for each run, not copies of task text; after a restart the
+  of memory and are not persisted. File-backed jobs save IDs, timing,
+  statuses and an optional opaque local chat binding, not task text. After a restart the
   summary and session fields may be absent. Old version-1 stores without
   run metadata still load. Invalid snapshots or failed replacements leave
   the current scheduler state intact.
+- `cron.history` is a v4 authenticated operator read. Use `id` and an exact
+  `runId` or `runAtMs` from `cron.runs`. A successful, non-delivering main
+  system event with **explicit** `sessionKey: "main"` can reference a local
+  main chat that already existed at dispatch. This reads that **live chat
+  generation**, not a time slice or a generated answer. Force and due ticks
+  both bind the job, run, selected stores and session generation. An unbound,
+  legacy, ambiguous, remote, archived, redirected or reset target is unavailable;
+  there is no fallback by job text or client-supplied session. Only a retained
+  ordinary local conversation can be read. Pages run newest to oldest in
+  chronological order per page, up to 200 messages and 4 MiB escaped data.
+  The cursor must still match the same retained projection. No isolated sessions,
+  arbitrary transcript files, shared roles or delivery records are supported.
 - `chat.startup`, `chat.history` and `chat.message.get` read one local session.
   A history cursor returns a delta or an explicit reset on a changed prefix.
   The existing 400-event retained window applies. `chat.metadata` provides
@@ -354,6 +379,17 @@ and read, and an operator with write scope can save and mutate. Use the same
 client identity across restarts. Neither scripts nor extra instructions are
 loaded into the agent.
 
+- Signed v4 readers can browse their **own** `personal` category with
+  `skills.categories` and `skills.search`. Browse cursors bind the owner,
+  filter and ordered current revisions; free-text matches rank by exact slug,
+  prefix, substring and description. This is not the public registry.
+- Pass a result's revision-qualified `installRef` as `slug` to `skills.detail`,
+  append `/SKILL.md` and use it as `path` for `skills.files.get`, or pass
+  the reference as `skillKey` to `skills.skillCard` for the author's optional
+  `references/skill-card.md`. These are opaque local keys, not filesystem
+  paths. Modified or removed references fail. The wire field is named
+  `installRef` but these references are **not installable**. No security
+  scan, automatic trust, third-party browsing, installation or execution.
 - `skills.library.list` returns an owner's index. `team` returns no entries.
   `skills.library.read` takes a `skillId` and optional exact `revision`.
 - `skills.library.save`: create with `expectedRevision: null`; update with
@@ -542,6 +578,19 @@ const sidebar = await client.request("sessions.list", {
   attachment, worktree or remote execution fallback; no caller-supplied
   paths beyond exact supported document names. In-memory files do not
   survive a workspace change or process restart.
+  The source token and last-writer attribution now bind the selected session
+  store and key as well as generation and agent workspace. Re-read documents
+  to obtain new tokens after upgrading. A copied session store does not
+  inherit write receipts. Archived, spawned, nonlocal or redirected sessions
+  cannot use these operations. No historical `messageEntryId` lookup.
+- `sessions.files.preview` is authenticated v4 read-only. It accepts the
+  exact current local document text as `html` (256 KiB maximum). The ready
+  subset has a strict authored CSP and only balanced attribute-free formatting;
+  see `HEAD`/`FOOT` in `src/gateway/session_files.rs` for the exact envelope.
+  There are no scripts, assets, renderer, grant or preview-release claims.
+  `allowScripts` never relaxes the policy. Unsupported markup returns
+  `status: "unsupported"` with an empty `html` rather than reflecting it;
+  stale document text is rejected.
 - `sessions.groups.list`, `.create`, `.put`, `.rename` and `.delete`
   act on the same catalog and labels as `sessions.create` and sidebar
   `sessions.patch`. Deleting a group unsets matching categories and does
@@ -781,7 +830,7 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::session_pins::tests:: gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::session_pins::tests:: gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway::cron_history:: v4_cron_history_wire gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
@@ -843,6 +892,93 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
 ./scripts/parity/build-scoreboard.ps1
 ```
+
+### Extra checks for the 2026-12-14 local-read increment
+
+Use the two exact source revisions in [the gap ledger](gateway-gaps.md),
+not a moving branch. For the extra checks below use Node 24 or later,
+a separate disposable absolute `OUT` directory, and a clean full upstream
+checkout. As well as the packages for the normal SDK build, `OUT/node_modules`
+must contain `parse5@8.0.1`, the exact dependency declared at both pins.
+These checks load trusted source code in process. They are not network
+queries and do not require a real account, provider or device token.
+
+Run the trace, bundle, wire, RPC, model-profile and usage-overview
+steps above for each pin and Cargo profile. The old question, pin,
+heartbeat, goal and card reducer checks are for their historical pins;
+do not silently substitute new sources into those checks. With `PIN` set to
+the checked-out SHA, the SDK bundle must be
+named `$PIN-client.mjs`. Save one client run per pin in an SDK log:
+
+```sh
+OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" \
+  cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture \
+  > "$OUT/$PIN-sdk.log" 2>&1
+node scripts/parity/check-operator-admission.mjs "$OUT/$PIN-sdk.log" "$UPSTREAM" "$PIN"
+node scripts/parity/check-session-preview.mjs "$OUT/trace.log" "$UPSTREAM" "$PIN" "$OUT"
+```
+
+For the SQLite variant add `--features sqlite-state` before the test
+selector. The first comparison reads only the synthetic hello catalogs
+(a token-authenticated reader without a device signature, a signed reader,
+a signed writer, and a signed admin). It checks advertised names and
+fixed scopes against the original upstream `operatorScopeSatisfied`
+implementation; dynamic entries are counted separately. It is neither a
+claim that all authorized operations are offered nor an exhaustive call
+matrix. The second applies the original upstream HTML analyzer to a
+ready authored document and a no-policy document; the latter's markup
+is deliberately withheld by the local implementation.
+
+The current registry has the same 587 policy rows as the older embedded
+development snapshot. The stable release lacks three later names; it
+is not the same source revision. Keep historical verification below
+separate from these observations.
+
+### Verification of the local-read increment
+
+On Windows x86-64 GNU, the locked Rust 1.83.0 test suites passed **584**
+(default) and **588** (`sqlite-state`). Each ignored two opt-ins. We then
+ran the real loopback v4 GatewayClient test independently for both Cargo
+profiles on both pins. The live provider test stayed off. Node 26.13.0
+checked 13 wire samples and 179 RPC result samples per profile and pin;
+these are examples, not counts of methods. The profile, tariff and
+usage-overview probes used synthetic inputs. Rustfmt, both all-target
+Clippy runs with warnings denied, and the four registry tests passed.
+Both optimized desktop executables passed a separate-process local CLI
+smoke: a mock HTTP model on loopback, a duplicate turn, fork/rewind/switch,
+a source-bound edit and authored preview, and an explicitly selected main
+chat read through a forced local scheduler run. No real credentials or
+deliveries were used. The Windows fixture ended its own test child; that
+is not a graceful shutdown or POSIX signal test.
+
+For a separate binary check, use the optimized executable for each
+feature set *before* the next build replaces it. On Windows the explicit
+smoke option isolates the fixture and terminates its own server process;
+this is not the POSIX graceful-shutdown test.
+
+```powershell
+python -I scripts/parity/check-local-chat.py --windows-smoke target/release/openclaw-agent-rs.exe
+```
+
+The fixed-scope admission comparator inspected the following real
+`hello-ok` frames using the pinned policy and the original upstream
+`operatorScopeSatisfied` implementation. Both profiles and both pins
+gave the same counts. Dynamic policy decisions are explicitly excluded
+from that check; it is one-way, not proof that every allowed route exists.
+
+| Identity | Advertised | Checked fixed | Dynamic (not checked) |
+| --- | ---: | ---: | ---: |
+| Token-only read | 62 | 62 | 0 |
+| Signed read | 86 | 86 | 0 |
+| Signed write | 125 | 124 | 1 |
+| Signed admin | 191 | 184 | 7 |
+
+All four frames per run had no duplicate, unknown or hidden methods.
+The new personal library reads were absent from the token-only view.
+Each build also produced two document samples checked against each
+upstream HTML analyzer, covering the allowed envelope and a document
+without the required policy. This does not extend the preview to arbitrary
+HTML.
 
 ### December 14 personal sidebar verification
 

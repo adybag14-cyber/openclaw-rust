@@ -3,6 +3,7 @@
 mod library;
 mod themes;
 use super::*;
+pub(crate) use library::discovery::handles as is_discovery;
 use session_feedback::Principal;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,26 +16,28 @@ type Entries = BTreeMap<String, Value>;
 type Checked<T> = Result<T, RpcDispatchOutcome>;
 
 pub(crate) fn handles(method: &str) -> bool {
-    matches!(
-        normalize(method).as_str(),
-        "users.self"
-            | "users.list"
-            | "users.setdisplayname"
-            | "themes.list"
-            | "themes.get"
-            | "themes.set"
-            | "themes.import"
-            | "users.prefs.get"
-            | "users.prefs.set"
-            | "users.personalfile.get"
-            | "users.personalfile.set"
-            | "cron.acknowledgefailure"
-            | "skills.library.list"
-            | "skills.library.read"
-            | "skills.library.save"
-            | "skills.library.mutate"
-            | "skills.library.upload"
-    )
+    let name = normalize(method);
+    is_discovery(&name)
+        || matches!(
+            name.as_str(),
+            "users.self"
+                | "users.list"
+                | "users.setdisplayname"
+                | "themes.list"
+                | "themes.get"
+                | "themes.set"
+                | "themes.import"
+                | "users.prefs.get"
+                | "users.prefs.set"
+                | "users.personalfile.get"
+                | "users.personalfile.set"
+                | "cron.acknowledgefailure"
+                | "skills.library.list"
+                | "skills.library.read"
+                | "skills.library.save"
+                | "skills.library.mutate"
+                | "skills.library.upload"
+        )
 }
 fn invalid() -> RpcDispatchOutcome {
     RpcDispatchOutcome::bad_request("invalid or unsupported local profile request")
@@ -622,6 +625,10 @@ impl RpcDispatcher {
                 "requires signed authenticated v4 operator and configured local profiles",
             );
         };
+        let name = normalize(&req.method);
+        if is_discovery(&name) {
+            return library::discovery::read(store, principal, &name, &req.params).await;
+        }
         let action = match Action::parse(self, req).await {
             Ok(action) => action,
             Err(e) => return e,
@@ -1196,6 +1203,130 @@ mod tests {
             r.local_profile(&frame(m, p), Some(s), Some(a)).await,
             RpcDispatchOutcome::Error { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn discovery_is_read_only_and_private_even_for_an_administrator() {
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let mut a = device("a");
+        let mut other = device("b");
+        other.admin = true;
+        let query = "skills.search";
+        let list = "skills.categories";
+        let detail = "skills.detail";
+        let file_get = "skills.files.get";
+        let card = "skills.skillCard";
+        let empty = call(&rpc, &store, &a, query, json!({})).await;
+        assert_eq!(empty["results"], json!([]));
+        assert!(!path.exists());
+        let mut first = create();
+        first["files"] = json!([{"path":"references/skill-card.md","content":"Café ☕"}]);
+        let saved = call(&rpc, &store, &a, SAVE, first).await;
+        let second = json!({"expectedRevision":null,"slug":"alpha",
+            "content":"---\nname: alpha\ndescription: A simple example\n---\nMore."});
+        call(&rpc, &store, &a, SAVE, second).await;
+        let before = std::fs::read(&path).unwrap();
+        a.writer = false;
+        let categories = call(&rpc, &store, &a, list, json!({})).await;
+        let page = call(
+            &rpc,
+            &store,
+            &a,
+            query,
+            json!({"category":"personal","limit":1}),
+        )
+        .await;
+        assert_eq!(page["results"][0]["slug"], "alpha");
+        let next = json!({"category":"personal","cursor":page["nextCursor"]});
+        let rest = call(&rpc, &store, &a, query, next.clone()).await;
+        assert_eq!(rest["results"][0]["slug"], "quick-note");
+        assert!(rest.get("nextCursor").is_none());
+        let matched = call(&rpc, &store, &a, query, json!({"query":"SEPARATE"})).await;
+        assert_eq!(matched["results"].as_array().unwrap().len(), 1);
+        let reference = matched["results"][0]["installRef"].as_str().unwrap();
+        let version = saved["entry"]["revision"].as_str().unwrap();
+        assert!(reference.contains(version));
+        assert!(!matched.to_string().contains("An example."));
+        let crumb = json!({"slug":reference,"version":version});
+        let selected = call(&rpc, &store, &a, detail, crumb.clone()).await;
+        assert_eq!(selected["security"]["status"], "unavailable");
+        assert_eq!(selected["card"]["content"], "Café ☕");
+        assert_eq!(selected["registry"], "local-library");
+        let file_params = json!({"agentId":"main","path":format!("{reference}/SKILL.md")});
+        let full = call(&rpc, &store, &a, file_get, file_params.clone()).await;
+        assert_eq!(full["content"], create()["content"]);
+        let card_params = json!({"skillKey":reference});
+        let preview = call(&rpc, &store, &a, card, card_params.clone()).await;
+        assert_eq!(preview["sizeBytes"], "Café ☕".len());
+        assert_eq!(preview["content"], "Café ☕");
+        let other_list = call(&rpc, &store, &other, query, json!({})).await;
+        assert_eq!(other_list["results"], json!([]));
+        for (method, params) in [
+            (query, next.clone()),
+            (detail, crumb.clone()),
+            (file_get, file_params.clone()),
+            (card, card_params.clone()),
+        ] {
+            deny(&rpc, &store, &other, method, params).await;
+            assert!(matches!(
+                rpc.local_profile(&frame(method, json!({})), Some(&store), None)
+                    .await,
+                RpcDispatchOutcome::Error { code: 400, .. }
+            ));
+        }
+        for (method, params) in [
+            (list, json!({"remote":true})),
+            (query, json!({"limit":0})),
+            (query, json!({"query":null})),
+            (query, json!({"cursor":page["nextCursor"],"query":"quick"})),
+            (query, json!({"cursor":page["nextCursor"]})),
+            (query, json!({"category":"a/b"})),
+            (query, json!({"limit":101})),
+            (query, json!({"query":"x".repeat(1025)})),
+            (detail, json!({"slug":"remote:quick-note"})),
+            (detail, json!({"slug":"alpha","version":version})),
+            (card, json!({"skillKey":"alpha"})),
+            (card, json!({"skillKey":reference,"agentId":"other"})),
+            (file_get, json!({"path":"C:\\SKILL.md"})),
+            (file_get, json!({"path":"alpha/SKILL.md"})),
+            (file_get, json!({"path":format!("{reference}/../SKILL.md")})),
+            (
+                file_get,
+                json!({"path":format!("{reference}/SKILL.md"),"agentId":"other"}),
+            ),
+        ] {
+            deny(&rpc, &store, &a, method, params).await;
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(matches!(
+            rpc.handle_request(&frame(
+                "skills.install",
+                json!({
+                    "name":reference,"installId":"dry"
+                })
+            ))
+            .await,
+            RpcDispatchOutcome::Error { code: 400, .. }
+        ));
+        println!(
+            "personal-skill-proof:{}",
+            json!([categories, empty, page, rest, matched, selected, full, preview])
+        );
+        a.writer = true;
+        let updated = json!({"skillId":saved["entry"]["skillId"],"expectedRevision":version,
+            "slug":"quick-note","content":"---\nname: quick-note\ndescription: Replacement note\n---\nChanged."});
+        call(&rpc, &store, &a, SAVE, updated).await;
+        for (method, params) in [
+            (query, next),
+            (detail, crumb),
+            (file_get, file_params),
+            (card, card_params),
+        ] {
+            deny(&rpc, &store, &a, method, params).await;
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

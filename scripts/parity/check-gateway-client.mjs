@@ -70,6 +70,11 @@ for (const [deviceIdentity, scope] of [
     assert.equal(hello.protocol, 4);
     assert.equal(hello.auth.method, "token");
     assert.deepEqual(hello.auth.scopes, [scope]);
+    // Emit just the method names, never credentials, keys or the full hello.
+    const snapshotPin = /([a-f0-9]{40})-client\.mjs$/u.exec(input)?.[1];
+    if(snapshotPin) console.log("operator-catalog-fixture:"+JSON.stringify({
+      pin:snapshotPin,scope,signed:!!deviceIdentity,methods:hello.features.methods,
+    }));
     assert(hello.features.methods.includes("health"));
     if (["win32","linux"].includes(process.platform)) {
       assert(hello.features.methods.includes("system.info"));
@@ -98,6 +103,23 @@ for (const [deviceIdentity, scope] of [
     }
     if (scope === "operator.admin") {
       const {key,sessionId}=billedSession;
+      assert(hello.features.methods.includes("sessions.files.preview"));
+      const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; "+
+        "font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+      const html='<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="'+
+        csp+'"></head><body><p>SDK document</p></body></html>';
+      const file={sessionKey:key,path:"USER.md"};
+      await client.request("agents.files.set",{agentId:"main",name:file.path,content:html});
+      const loaded=await client.request("sessions.files.get",file);
+      assert.equal(loaded.file.content,html);
+      const preview=payload=>client.request("sessions.files.preview",{...file,html:payload,allowScripts:false});
+      assert.deepEqual(await preview(html),{status:"ready",omitted:0,html});
+      const documentEdit={...file,content:"Plain text",expectedHash:loaded.file.hash,expectedSource:loaded.source};
+      await client.request("sessions.files.set",documentEdit);
+      await assert.rejects(preview(html));
+      await assert.rejects(client.request("sessions.files.set",documentEdit));
+      assert.deepEqual(await preview(documentEdit.content),{status:"unsupported",omitted:0,html:""});
+      console.log("GatewayClient v4: authored preview, source compare-and-swap and stale read denial OK");
       const usage=await client.request("sessions.usage",{key,agentId:"main",range:"all"});
       assert.equal(usage.sessions[0].sessionId,sessionId);
       assert.equal(usage.sessions[0].scope,"instance");
@@ -234,6 +256,10 @@ for (const [deviceIdentity, scope] of [
     }
     assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("skills.library.list"),!!deviceIdentity);
+    for(const name of ["skills.search","skills.categories","skills.detail","skills.skillCard","skills.files.get"]){
+      assert.equal(hello.features.methods.includes(name),!!deviceIdentity,name);
+    }
+    if(!deviceIdentity) await assert.rejects(client.request("skills.search",{}),/signed/i);
     assert.equal(hello.features.methods.includes("skills.library.save"),!!deviceIdentity && scope==="operator.write");
     const upload = args => client.request("skills.library.upload",args);
     assert.equal(hello.features.methods.includes("skills.library.upload"),!!deviceIdentity && scope==="operator.write");
@@ -275,8 +301,24 @@ for (const [deviceIdentity, scope] of [
         assert(own.entries.some(entry=>entry.skillId===skillId && entry.canEdit));
         const copy=await client.request("skills.library.read",{skillId,revision});
         assert.equal(copy.content,skill.content);
+        const personal=await client.request("skills.categories",{});
+        assert.deepEqual(personal.categories.map(c=>c.slug),["personal"]);
+        const results=await client.request("skills.search",{category:"personal",query:"sdk"});
+        assert.equal(results.results.length,1);
+        assert.equal(results.results[0].official,false);
+        const ref="personal:"+skillId+"@"+revision;
+        assert.equal(results.results[0].installRef,ref);
+        const described=await client.request("skills.detail",{slug:ref,version:revision});
+        assert.equal(described.skill.slug,skill.slug);
+        assert.equal(described.security.status,"unavailable");
+        assert.equal(described.card.status,"unavailable");
+        const path=ref+"/SKILL.md";
+        const reviewed=await client.request("skills.files.get",{path});
+        assert.deepEqual(reviewed,{name:skill.slug,path,content:skill.content});
         const deleted=await client.request("skills.library.mutate",{skillId,expectedRevision:revision,action:"remove"});
         assert.equal(deleted.state,"removed");
+        await assert.rejects(client.request("skills.files.get",{path}));
+        assert.deepEqual((await client.request("skills.search",{})).results,[]);
       }else{
         await assert.rejects(client.request("skills.library.save",skill),/operator.write/i);
         const list=await client.request("skills.library.list",{});
@@ -362,6 +404,9 @@ for (const [deviceIdentity, scope] of [
     assert.equal((await client.request("memory.get",{reference:{providerId:"rust-local",id:"unknown"}})).status,"not_found");
     assert.equal(hello.features.methods.includes("sessions.create"), scope === "operator.write");
     assert.equal((await client.request("health", {})).ok, true);
+    assert(hello.features.methods.includes("cron.history"));
+    await assert.rejects(client.request("cron.history",{id:"missing",runId:"not-bound"}),/unavailable/i);
+    await assert.rejects(client.request("cron.history",{id:"missing",runId:"not-bound",sessionKey:"main"}));
     const page = await client.request("cron.list", { limit: 1, compact: true });
     assert.equal(page.total, 0);
     const runs = await client.request("cron.runs", { scope:"all", view:"summary", limit:2 });

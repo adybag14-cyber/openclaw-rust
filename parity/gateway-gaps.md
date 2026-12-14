@@ -2,6 +2,12 @@
 
 **Baseline:** [owner main after PR #5](https://github.com/adybag14-cyber/openclaw-rust/commit/eed812152ee6f330ffe195514a24768875532dce). The current code and later work are separate from these starting figures. The upstreams are [v2026.12.11](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb) and [2026-12-14 development](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2), not a moving branch. GitHub's tag verification reported valid for annotated tag `fa417fa0d0993b9a823945ffd51a607b15d81ab8`. No method is considered implemented merely because its name appears in the registry.
 
+At 14:11 UTC on December 14, GitHub reported the same verified release
+tag and [development head `7450cdb`](https://github.com/openclaw/openclaw/tree/7450cdb7e60be4a118ca222bdf531ac8004ecdf4).
+The three core inventory/protocol files and the retired-skills handler
+had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
+drift only. The behavioral test pin remains `216226e`.
+
 ## Reproduce the surface audit
 
 From this repo with Node 22+ and upstream directories containing the original LF bytes of the three files listed in [the checker](../scripts/parity/audit-gateway-domains.mjs):
@@ -46,3 +52,36 @@ No whole domain has been shown equivalent by executing every upstream feature, n
 [PR #5 CI](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49264357214) and [merged-main CI](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49285437854) passed 11 jobs each. They cover selected fixtures and smoke paths, not every upstream behavior, all optional Compose/chaos cases, real external accounts or full SDK playback on every push. The signed `.11` check was a separate follow-up to the older PR test inputs. Counts of samples, CI jobs and registered names are **not additive**.
 
 **Planning:** 386 stable core names were absent, or 370 when considering only advertised ones. Merely declaring every missing name in 48 hours would require more than eight per hour. This is a throughput requirement, not an ETA. Data migration, ownership, process lifecycle, collision/failure handling and side effects often span multiple methods, and even matching names need more behavior tests. The numbers cannot produce a defensible percentage of engineering effort or a finish date.
+
+## Local-read increment after the baseline
+
+| Registry (same two pinned revisions) | Exact names | Missing | Matched public names |
+| --- | ---: | ---: | ---: |
+| v2026.12.11 | 205 / 584 | 379 | 194 / 557 |
+| Development, 2026-12-14 | 205 / 587 | 382 | 194 / 560 |
+
+Rust declares 238 distinct names. All seven additions are public upstream.
+The family counts move to 13/14 scheduler, 5/9 session files and 14/37
+skills. They deepen three existing families, so the count of families
+without **any** exact match does not change. The independent local
+`MethodRegistry` test also caught seven mixed-case metadata lookups
+(`question.waitAnswer`, two progress-card and four task-suggestion methods).
+Those fixes do **not** add seven more names.
+
+- [Scheduled transcript binding](../src/gateway/cron_history.rs):
+  only an explicitly selected current local main chat. A tick cannot mint
+  missing messages. No isolated-job or arbitrary-session access.
+- [Local documents](../src/gateway/session_files.rs): source and relevance
+  include store, session and generation. The reviewed exact text envelope
+  can be previewed with no external resources; unsupported markup is
+  deliberately withheld, unlike upstream's unsupported response.
+- [Library discovery](../src/gateway/local_profiles/library/discovery.rs):
+  read-only owner data under a signed local identity, not the global
+  registry. The card is the author's text, not an independent scan.
+- [Scope comparison](../scripts/parity/check-operator-admission.mjs):
+  checks actual hello advertisements against upstream's method policy and
+  compatibility function. This is not a test of all unadvertised calls,
+  role combinations, dynamic method policies, or state transitions.
+
+See the [bounded behaviors and reproduction](modern-gateway.md) for details.
+No family has been certified fully equivalent.

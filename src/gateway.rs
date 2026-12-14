@@ -1,6 +1,7 @@
 mod chat_reads;
 mod config_commit;
 mod config_lookup;
+mod cron_history;
 mod cron_runs;
 mod cron_v4;
 mod discovery;
@@ -480,6 +481,36 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "skills.categories",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.search",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.detail",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.files.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.skillcard",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "skills.library.list",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -750,37 +781,37 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "progressCard.get",
+                    name: "progresscard.get",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "progressCard.put",
+                    name: "progresscard.put",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "taskSuggestions.list",
+                    name: "tasksuggestions.list",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "taskSuggestions.create",
+                    name: "tasksuggestions.create",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "taskSuggestions.dismiss",
+                    name: "tasksuggestions.dismiss",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "taskSuggestions.accept",
+                    name: "tasksuggestions.accept",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -792,7 +823,7 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
-                    name: "question.waitAnswer",
+                    name: "question.waitanswer",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -931,6 +962,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.files.get",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.preview",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -1351,6 +1388,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "cron.runs",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "cron.history",
                     family: MethodFamily::Cron,
                     requires_auth: true,
                     min_role: "client",
@@ -1834,6 +1877,11 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "agent.identity.get",
     "agent.wait",
     "skills.status",
+    "skills.categories",
+    "skills.search",
+    "skills.detail",
+    "skills.files.get",
+    "skills.skillCard",
     "skills.library.list",
     "skills.library.read",
     "skills.library.save",
@@ -1853,6 +1901,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "cron.remove",
     "cron.run",
     "cron.runs",
+    "cron.history",
     "channels.status",
     "channels.logout",
     "update.run",
@@ -1949,6 +1998,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "logs.tail",
     "sessions.files.list",
     "sessions.files.get",
+    "sessions.files.preview",
     "sessions.files.stat",
     "sessions.files.set",
     "sessions.get",
@@ -2185,7 +2235,8 @@ impl RpcDispatcher {
                 .await;
             return 0;
         }
-        let executions = self.cron.run_due_batch(max_jobs).await;
+        let chat = self.main_chat_for_tick().await;
+        let executions = self.cron.run_due_batch(max_jobs, chat.as_ref()).await;
         let mut executed = 0usize;
         for execution in executions {
             executed = executed.saturating_add(1);
@@ -2416,6 +2467,7 @@ impl RpcDispatcher {
             "agent.identity.get" => self.handle_agent_identity_get(req).await,
             "agent.wait" => self.handle_agent_wait(req).await,
             "skills.status" => self.handle_skills_status(req).await,
+            name if local_profiles::is_discovery(name) => self.local_profile(req, None, None).await,
             "skills.library.list" => self.local_profile(req, None, None).await,
             "skills.library.read" => self.local_profile(req, None, None).await,
             "skills.library.save" => self.local_profile(req, None, None).await,
@@ -2435,6 +2487,9 @@ impl RpcDispatcher {
             "cron.remove" => self.handle_cron_remove(req).await,
             "cron.run" => self.handle_cron_run(req).await,
             "cron.runs" => self.handle_cron_runs(req).await,
+            "cron.history" | "sessions.files.preview" => {
+                RpcDispatchOutcome::bad_request("requires an authenticated v4 operator")
+            }
             "channels.status" => self.handle_channels_status(req).await,
             "channels.logout" => self.handle_channels_logout(req).await,
             "update.run" => self.handle_update_run(req).await,
@@ -6042,6 +6097,12 @@ impl RpcDispatcher {
                 ));
             }
         };
+        if [&params.name, &params.install_id]
+            .iter()
+            .any(|value| value.trim().to_ascii_lowercase().starts_with("personal:"))
+        {
+            return RpcDispatchOutcome::bad_request("private authoring references are read-only");
+        }
         if matches!(params.timeout_ms, Some(timeout_ms) if timeout_ms < 1_000) {
             return RpcDispatchOutcome::bad_request(
                 "invalid skills.install params: timeoutMs must be >= 1000",
@@ -6212,7 +6273,8 @@ impl RpcDispatcher {
             Ok(mode) => mode,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        let run = match self.cron.run(&job_id, mode).await {
+        let chat = self.main_chat_for_tick().await;
+        let run = match self.cron.run(&job_id, mode, chat.as_ref()).await {
             Ok(run) => run,
             Err(CronRegistryError::NotFound(message)) => {
                 return RpcDispatchOutcome::not_found(message)
@@ -14371,6 +14433,8 @@ enum CronRunStatus {
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct CronRunLogEntry {
+    #[serde(skip)]
+    history_binding: Option<String>,
     ts: u64,
     #[serde(rename = "runId")]
     run_id: String,
@@ -14708,11 +14772,12 @@ impl CronRegistry {
         &self,
         job_id: &str,
         mode: CronRunMode,
+        chat: Option<&cron_history::MainChat>,
     ) -> Result<CronRunExecution, CronRegistryError> {
         let now = now_ms();
         let mut current = self.state.lock().await;
         let mut guard = current.clone();
-        let (entry, system_event_text, job_snapshot, should_disable, should_delete) = {
+        let (mut entry, system_event_text, job_snapshot, should_disable, should_delete) = {
             let Some(job) = guard.jobs.get_mut(job_id) else {
                 return Err(CronRegistryError::NotFound(format!(
                     "cron job not found: {job_id}"
@@ -14778,6 +14843,7 @@ impl CronRegistry {
             getrandom::getrandom(&mut nonce)
                 .map_err(|_| CronRegistryError::Invalid("cannot allocate run ID".to_owned()))?;
             let entry = CronRunLogEntry {
+                history_binding: None,
                 run_id: BASE64_URL_SAFE_NO_PAD.encode(nonce),
                 delivery_status: if status == CronRunStatus::Ok
                     && (job.notify == Some(true)
@@ -14810,6 +14876,8 @@ impl CronRegistry {
             )
         };
 
+        entry.history_binding =
+            chat.and_then(|c| c.binding(&guard.store_path, &job_snapshot, &entry));
         cron_runs::append(&mut guard, entry.clone());
 
         if should_delete {
@@ -14832,12 +14900,16 @@ impl CronRegistry {
         })
     }
 
-    async fn run_due_batch(&self, limit: usize) -> Vec<CronRunExecution> {
+    async fn run_due_batch(
+        &self,
+        limit: usize,
+        chat: Option<&cron_history::MainChat>,
+    ) -> Vec<CronRunExecution> {
         let max_jobs = limit.max(1);
         let due_job_ids = self.due_job_ids(now_ms(), max_jobs).await;
         let mut executions = Vec::with_capacity(due_job_ids.len());
         for job_id in due_job_ids {
-            let Ok(execution) = self.run(&job_id, CronRunMode::Due).await else {
+            let Ok(execution) = self.run(&job_id, CronRunMode::Due, chat).await else {
                 continue;
             };
             if matches!(
@@ -33210,6 +33282,32 @@ mod tests {
     }
 
     #[test]
+    fn advertised_rpcs_have_a_unique_authenticated_registry_spec() {
+        let registry = MethodRegistry::default_registry();
+        let mut normalized = std::collections::BTreeSet::new();
+        for name in super::SUPPORTED_RPC_METHODS {
+            let resolved = registry.resolve(name);
+            assert!(
+                normalized.insert(resolved.canonical.clone()),
+                "duplicate: {name}"
+            );
+            let spec = resolved
+                .spec
+                .unwrap_or_else(|| panic!("unregistered: {name}"));
+            assert!(spec.requires_auth, "unscoped: {name}");
+            assert_eq!(
+                registry
+                    .known
+                    .iter()
+                    .filter(|s| s.name == spec.name)
+                    .count(),
+                1,
+                "ambiguous: {name}"
+            );
+        }
+    }
+
+    #[test]
     fn flags_unknown_method() {
         let registry = MethodRegistry::default_registry();
         for method in ["foo.bar", "gateway.restart", "message.send"] {
@@ -50569,6 +50667,7 @@ mod tests {
             state: CronJobState::default(),
         };
         let entry = CronRunLogEntry {
+            history_binding: None,
             ts: now_ms(),
             run_id: "synthetic".to_owned(),
             delivery_status: "unknown".to_owned(),

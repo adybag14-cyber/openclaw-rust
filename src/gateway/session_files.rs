@@ -45,7 +45,19 @@ struct Set {
     expected_source: Option<Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Preview {
+    session_key: String,
+    agent_id: Option<String>,
+    path: String,
+    html: String,
+    #[serde(rename = "allowScripts")]
+    _allow_scripts: Option<bool>,
+}
+
 enum Operation {
+    Preview(Preview),
     List(String),
     Get(String),
     Stat(Vec<Reference>),
@@ -81,6 +93,16 @@ fn decode(req: &RpcRequestFrame) -> Checked<(String, Operation)> {
             Ok((
                 session(&p.session_key, p.agent_id.as_deref())?,
                 Operation::List(p.search.unwrap_or_default().trim().to_lowercase()),
+            ))
+        }
+        "sessions.files.preview" => {
+            let p = parse::<Preview>(req)?;
+            if !is_allowed_agent_file_name(&p.path) || !text_ok(&p.html) {
+                return Err(invalid());
+            }
+            Ok((
+                session(&p.session_key, p.agent_id.as_deref())?,
+                Operation::Preview(p),
             ))
         }
         "sessions.files.get" => {
@@ -167,8 +189,112 @@ fn view(agent: &AgentEntry, key: &str, id: &str, query: &str) -> Value {
     json!({"sessionKey":key,"gitCheckout":false,"files":modified,"browser":browser})
 }
 
+// Bootstrap documents are local in-memory text, never file-system paths.
+// The same receipt binds compare-and-swap, last-writer attribution and
+// browser relevance; a reused session id in another store is not the writer.
+fn source_receipt(store: &str, agent: &AgentEntry, row: &SessionEntry) -> String {
+    digest(
+        &json!([
+            "local-document-v2",
+            store,
+            agent.id,
+            agent.workspace,
+            row.key,
+            row.session_id
+        ])
+        .to_string(),
+    )
+}
+
+fn live(row: &SessionEntry, key: &str) -> bool {
+    let local = parse_session_key(key);
+    row.key == key
+        && !row.session_id.is_empty()
+        && row.agent_id.as_deref() == Some(DEFAULT_AGENT_ID)
+        && row.kind == local.kind
+        && (row.channel == local.channel || row.channel.as_deref() == Some("webchat"))
+        && row.exec_node.is_none()
+        && row.spawned_by.is_none()
+        && row.spawn_depth.unwrap_or_default() == 0
+        && !row.sidebar.archived()
+        && row.last_to.is_none()
+        && row.last_account_id.is_none()
+        && row.last_thread_id.is_none()
+}
+
+// One explicitly supported CSP envelope with an attribute-free, bounded
+// text/formatting grammar. A closed positive grammar, not an HTML sanitizer.
+// Nothing outside that exact subset is returned for rendering (even with
+// allowScripts=true). It produces no external, sandbox, or release grant.
+const HEAD: &str = concat!(
+    r#"<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content=""#,
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; ",
+    "font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+    r#""></head><body>"#
+);
+const FOOT: &str = "</body></html>";
+
+fn admitted_html(input: &str) -> bool {
+    if !text_ok(input)
+        || input
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        return false;
+    }
+    let Some(mut rest) = input.strip_prefix(HEAD).and_then(|s| s.strip_suffix(FOOT)) else {
+        return false;
+    };
+    let mut open = Vec::new();
+    let mut count = 0;
+    while let Some((_, tail)) = rest.split_once('<') {
+        let Some((tag, next)) = tail.split_once('>') else {
+            return false;
+        };
+        rest = next;
+        count += 1;
+        if count > 4096 {
+            return false;
+        }
+        if let Some(end) = tag.strip_prefix('/') {
+            if open.pop() != Some(end) {
+                return false;
+            }
+        } else {
+            match tag {
+                "br" | "hr" => {}
+                "p" | "strong" | "em" | "code" | "pre" | "ul" | "ol" | "li" | "blockquote"
+                | "div" | "span" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    if open.len() < 32 =>
+                {
+                    open.push(tag)
+                }
+                _ => return false,
+            }
+        }
+    }
+    open.is_empty()
+}
+
+fn preview(agent: &AgentEntry, request: Preview) -> Checked<Value> {
+    let file = agent
+        .files
+        .get(&request.path)
+        .ok_or_else(|| RpcDispatchOutcome::not_found("workspace document not found"))?;
+    if !text_ok(&file.content) || request.html != file.content {
+        return Err(RpcDispatchOutcome::bad_request(
+            "workspace document changed; reopen before previewing",
+        ));
+    }
+    if admitted_html(&request.html) {
+        Ok(json!({"status":"ready","html":request.html,"omitted":0}))
+    } else {
+        Ok(json!({"status":"unsupported","html":"","omitted":0}))
+    }
+}
+
 impl RpcDispatcher {
-    pub(super) async fn session_files(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+    pub(crate) async fn session_files(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
         match self.local_document(req).await {
             Ok(value) => RpcDispatchOutcome::Handled(value),
             Err(err) => err,
@@ -203,9 +329,8 @@ impl RpcDispatcher {
         let sessions = self.sessions.entries.lock().await;
         let session = sessions
             .get(&key)
-            .filter(|s| s.exec_node.is_none() && s.agent_id.as_deref() == Some(DEFAULT_AGENT_ID))
+            .filter(|s| live(s, &key))
             .ok_or_else(|| RpcDispatchOutcome::not_found("local session not found"))?;
-        let id = &session.session_id;
         let mut agents = self.agents.state.lock().await;
         let agent = agents
             .entries
@@ -218,11 +343,12 @@ impl RpcDispatcher {
                         .is_some_and(|e| e.workspace == a.workspace)
             })
             .ok_or_else(invalid)?;
-        let workspace_id = digest(&json!([agent.id, agent.workspace, id]).to_string());
+        let workspace_id = source_receipt(&runtime.store_path, agent, session);
         let source = json!({"workspaceId":workspace_id,"root":null,"fileRoot":null});
         let missing = || RpcDispatchOutcome::not_found("workspace document not found");
         let path = match op {
-            Operation::List(query) => return Ok(view(agent, &key, id, &query)),
+            Operation::Preview(request) => return preview(agent, request),
+            Operation::List(query) => return Ok(view(agent, &key, &workspace_id, &query)),
             Operation::Stat(files) => {
                 let items = files
                     .into_iter()
@@ -253,7 +379,7 @@ impl RpcDispatcher {
                 }
                 file.content = update.content;
                 file.updated_at_ms = now_ms();
-                file.last_writer = Some(id.clone());
+                file.last_writer = Some(workspace_id.clone());
                 update.path
             }
         };
@@ -261,7 +387,9 @@ impl RpcDispatcher {
         if !text_ok(&file.content) {
             return Err(invalid());
         }
-        Ok(json!({"sessionKey":key,"source":source,"file":file_record(file,&path,id,true)}))
+        Ok(
+            json!({"sessionKey":key,"source":source,"file":file_record(file,&path,&workspace_id,true)}),
+        )
     }
 }
 #[cfg(test)]
@@ -350,6 +478,201 @@ mod tests {
             "documents-fixture:{}",
             json!([list, file, stat, updated, browser])
         );
+    }
+
+    const PREVIEW: &str = "sessions.files.preview";
+
+    #[tokio::test]
+    async fn source_and_write_relevance_do_not_cross_copied_session_stores() {
+        let tmp = std::env::temp_dir().join(format!(
+            "session-file-proof-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir(&tmp).unwrap();
+        let one = tmp.join("one.json");
+        let two = tmp.join("two.json");
+        let rpc = RpcDispatcher::new();
+        patch_config(&rpc, json!({"session":{"storePath":one}})).await;
+        read(&rpc, "sessions.create", json!({"key":"main"})).await;
+        read(
+            &rpc,
+            "agents.files.set",
+            json!({"agentId":"main","name":"USER.md","content":"one"}),
+        )
+        .await;
+        let query = json!({"sessionKey":"main","path":"USER.md"});
+        let before = read(&rpc, GET, query.clone()).await;
+        let edited=read(&rpc,SET,json!({"sessionKey":"main","path":"USER.md",
+            "expectedSource":before["source"],"expectedHash":before["file"]["hash"],"content":"two"})).await;
+        assert_eq!(edited["file"]["kind"], "modified");
+        std::fs::copy(&one, &two).unwrap();
+        patch_config(&rpc, json!({"session":{"storePath":two}})).await;
+        let reopened = read(&rpc, GET, query.clone()).await;
+        assert_eq!(reopened["file"]["content"], "two");
+        assert_ne!(reopened["source"], edited["source"]);
+        assert_eq!(reopened["file"]["kind"], "read");
+        assert_eq!(
+            read(&rpc, LIST, json!({"sessionKey":"main"})).await["files"],
+            json!([])
+        );
+        let stale = json!({"sessionKey":"main","path":"USER.md","content":"discard",
+            "expectedSource":edited["source"],"expectedHash":edited["file"]["hash"]});
+        assert!(matches!(
+            request(&rpc, SET, stale).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert_eq!(read(&rpc, GET, query).await, reopened);
+        drop(rpc);
+        for file in [one, two] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(tmp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn scope_is_checked_for_every_operation_before_accessing_the_workspace() {
+        let r = seeded().await;
+        let name = "agent:main:main";
+        let original = r.sessions.entries.lock().await.get(name).unwrap().clone();
+        let reference = read(&r, GET, json!({"sessionKey":"main","path":"USER.md"})).await;
+        for index in 0..=10 {
+            let mut changed = original.clone();
+            match index {
+                0 => changed.key = "agent:main:session:elsewhere".into(),
+                1 => changed.channel = Some("shared".into()),
+                2 => changed.last_thread_id = Some("shared".into()),
+                3 => changed.last_account_id = Some("someone".into()),
+                4 => changed.last_to = Some("recipient".into()),
+                5 => changed.exec_node = Some("remote".into()),
+                6 => changed.spawned_by = Some("parent".into()),
+                7 => changed.sidebar.archive(true, 1),
+                8 => changed.session_id.clear(),
+                9 => changed.spawn_depth = Some(1),
+                _ => changed.kind = SessionKind::Group,
+            }
+            r.sessions.entries.lock().await.insert(name.into(), changed);
+            for (method, p) in [
+                (LIST, json!({"sessionKey":"main"})),
+                (GET, json!({"sessionKey":"main","path":"USER.md"})),
+                (
+                    STAT,
+                    json!({"sessionKey":"main","files":[{"path":"USER.md"}]}),
+                ),
+                (
+                    SET,
+                    json!({"sessionKey":"main","path":"USER.md","content":"unwanted","expectedHash":reference["file"]["hash"]}),
+                ),
+                (
+                    PREVIEW,
+                    json!({"sessionKey":"main","path":"USER.md","html":"café"}),
+                ),
+            ] {
+                assert!(
+                    r.local_document(&super::super::cron_v4::tests::frame(method, p))
+                        .await
+                        .is_err(),
+                    "scope {index} admitted {method}"
+                );
+            }
+        }
+        r.sessions
+            .entries
+            .lock()
+            .await
+            .insert(name.into(), original);
+        assert_eq!(
+            read(&r, GET, json!({"sessionKey":"main","path":"USER.md"})).await,
+            reference
+        );
+    }
+
+    #[test]
+    fn authored_preview_only_accepts_balanced_resource_free_markup() {
+        let wrap = |text: &str| format!("{HEAD}{text}{FOOT}");
+        assert!(admitted_html(&wrap("hello <p>Café &amp; tea</p>")));
+        assert!(admitted_html(&wrap(
+            &("<div>".repeat(32) + &"</div>".repeat(32))
+        )));
+        assert!(admitted_html(&wrap(&"<br>".repeat(4096))));
+        for body in [
+            "<div>".repeat(33) + &"</div>".repeat(33),
+            "<br>".repeat(4097),
+            "x".repeat(MAX_BYTES),
+            "<b>unknown</b>".into(),
+            "<div id=\"section\"></div>".into(),
+            "<div><p>x</div></p>".into(),
+            "<p>".into(),
+            "</p>".into(),
+            "text <".into(),
+            "x\u{1}".into(),
+            "<img src=\"local.png\">".into(),
+            "<script></script>".into(),
+            HEAD.into(),
+            FOOT.into(),
+        ] {
+            assert!(!admitted_html(&wrap(&body)));
+        }
+        assert!(!admitted_html(
+            "<!doctype html><html><body>no policy</body></html>"
+        ));
+    }
+
+    #[tokio::test]
+    async fn preview_is_bound_to_an_exact_live_local_document_without_grant() {
+        use super::super::cron_v4::tests::frame;
+        let r = seeded().await;
+        let html = format!("{HEAD}<h1>Café</h1><p>2 &lt; 3</p>{FOOT}");
+        read(
+            &r,
+            "agents.files.set",
+            json!({"agentId":"main","name":"USER.md","content":html}),
+        )
+        .await;
+        let query = json!({"sessionKey":"main","path":"USER.md","html":html,"allowScripts":false});
+        let ready = r
+            .local_document(&frame(PREVIEW, query.clone()))
+            .await
+            .unwrap();
+        assert_eq!(ready, json!({"status":"ready","html":html,"omitted":0}));
+        assert!(matches!(
+            request(&r, PREVIEW, query.clone()).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        for (key, value) in [
+            ("allowScripts", json!("no")),
+            ("sessionKey", json!("remote")),
+            ("path", json!("other.md")),
+            ("path", json!("AGENTS.md")),
+            ("html", json!("old")),
+            ("html", json!("x".repeat(MAX_BYTES + 1))),
+            ("messageEntryId", json!("unknown")),
+            ("agentId", json!("other")),
+        ] {
+            let mut p = query.clone();
+            p[key] = value;
+            assert!(r.local_document(&frame(PREVIEW, p)).await.is_err());
+        }
+        let unsupported = "<p>no policy</p>";
+        read(
+            &r,
+            "agents.files.set",
+            json!({"agentId":"main","name":"USER.md","content":unsupported}),
+        )
+        .await;
+        assert!(r
+            .local_document(&frame(PREVIEW, query.clone()))
+            .await
+            .is_err());
+        let p =
+            json!({"sessionKey":"main","path":"USER.md","html":unsupported,"allowScripts":true});
+        let rejected = r.local_document(&frame(PREVIEW, p.clone())).await.unwrap();
+        assert_eq!(
+            rejected,
+            json!({"status":"unsupported","html":"","omitted":0})
+        );
+        println!("document-preview-fixture:{}", json!([ready, rejected]));
+        println!("document-preview-inputs:{}", json!([query, p]));
     }
 
     #[tokio::test]

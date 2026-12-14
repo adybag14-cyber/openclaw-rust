@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""POSIX end-to-end test of the actual binary, not a Rust test harness.
+"""End-to-end test of a trusted executable. No external provider or API keys.
 
-Usage: python3 scripts/parity/check-local-chat.py target/debug/openclaw-agent-rs
-Requires Python 3.10+ and only a loopback interface. No external API keys.
+POSIX:  python3 scripts/parity/check-local-chat.py target/debug/openclaw-agent-rs
+Windows: python -I scripts/parity/check-local-chat.py --windows-smoke PATH_TO_EXE
+Python 3.10+. POSIX verifies SIGINT shutdown; Windows is explicitly a
+process smoke only, without sending console signals to a shared host.
 """
 import argparse
 import json
@@ -60,13 +62,21 @@ model = "loopback-fixture"
 """
     path = folder / "config.toml"
     path.write_text(config, encoding="utf8")
-    options = dict(cwd=folder, env={"HOME": str(folder), "PATH": "/usr/bin:/bin"}, text=True)
+    env = {"HOME": str(folder), "PATH": "/usr/bin:/bin"}
+    options = dict(cwd=folder, env=env, text=True, encoding="utf-8")
+    if os.name == "nt":
+        system = os.environ["SYSTEMROOT"]
+        env.update(
+            SYSTEMROOT=system, PATH=str(Path(system) / "System32"),
+            USERPROFILE=str(folder), TEMP=str(folder), TMP=str(folder),
+        )
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
     base = [str(binary), "--config", str(path)]
     started = time.monotonic()
     server = subprocess.Popen(
         base + ["gateway", "run"],
         **options,
-        start_new_session=True,
+        start_new_session=os.name == "posix",
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
     )
@@ -111,6 +121,18 @@ model = "loopback-fixture"
                                               "expectedSource":first["source"], "content":"edited"})
         assert edited["file"]["kind"] == "modified"
         assert call("sessions.files.get", doc)["file"]["content"] == "edited"
+        policy = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; "
+                  "font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        html = ('<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="'
+                + policy + '"></head><body><p>Release document</p></body></html>')
+        snapshot = call("sessions.files.get", doc)
+        call("sessions.files.set", {
+            **doc, "expectedHash": snapshot["file"]["hash"],
+            "expectedSource": snapshot["source"], "content": html,
+        })
+        preview = call("sessions.files.preview", {**doc, "html": html, "allowScripts": False})
+        assert preview == {"status": "ready", "html": html, "omitted": 0}
+        print("Loopback CLI preview and source-bound update passed", flush=True)
         assert call("config.get", {})["valid"]
         params = {"sessionKey": key, "idempotencyKey": "id1", "message": "first"}
         one = call("chat.send", params)
@@ -134,20 +156,53 @@ model = "loopback-fixture"
         assert call("sessions.get", {"key": key})["messages"] == history
         assert len(mock.turns) == 2
         assert [m["content"] for m in mock.turns[1]] == ["first", "Received first", "second"]
+        answer = call("chat.send", {
+            "sessionKey": "main", "idempotencyKey": "main-local", "message": "bound",
+        })
+        assert answer["event"]["message"]["content"] == "Received bound"
+        job = call("cron.add", {
+            "name": "Local fixture", "enabled": True, "sessionTarget": "main",
+            "sessionKey": "main", "wakeMode": "next-heartbeat",
+            "schedule": {"kind": "every", "everyMs": 600000},
+            "payload": {"kind": "systemEvent", "text": "not a transcript"},
+        })
+        row = call("cron.run", {"id": job["id"], "mode": "force"})
+        msgs = call("cron.history", {"id": job["id"], "runId": row["runId"]})["messages"]
+        assert [m["content"] for m in msgs] == ["bound", "Received bound"]
+        assert len(mock.turns) == 3
+        print("Loopback real local cron history passed; no extra model call", flush=True)
     finally:
-        if server.poll() is None:
-            server.send_signal(signal.SIGINT)
-        rc = server.wait(timeout=10)
+        live = server.poll() is None
+        if live:
+            if os.name == "nt":
+                # Exactly this owned fixture, no process-name search or shared console signal.
+                server.terminate()
+            else:
+                server.send_signal(signal.SIGINT)
+        try:
+            rc = server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait(timeout=5)
+            raise
         print(f"owned test gateway pid={server.pid} exit={rc} elapsed={time.monotonic()-started:.2f}s")
-    assert rc == 0
+    assert live, "fixture gateway exited early"
+    if os.name == "nt":
+        assert rc == 1, "expected Windows TerminateProcess(1), not a shutdown assertion"
+        print("Windows process smoke passed; no graceful shutdown claim")
+    else:
+        assert rc == 0
 
 
 def main():
-    if os.name != "posix" or not __debug__:
-        raise SystemExit("run on POSIX with assertions enabled")
+    if not __debug__:
+        raise SystemExit("assertions must be enabled")
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--windows-smoke", action="store_true")
     args = parser.parse_args()
+    if os.name not in ("posix", "nt") or (os.name == "nt") != args.windows_smoke:
+        parser.error("use --windows-smoke only on Windows, or run the POSIX signal test")
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="openclaw-chat-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), LocalEndpoint) as mock:
@@ -159,7 +214,7 @@ def main():
             finally:
                 mock.shutdown()
                 thread.join(timeout=2)
-    print("PASS: binary CLI, authenticated loopback gateway, two text turns, retry, history and branch edits")
+    print("PASS: binary CLI, authenticated loopback, three turns, retry, branches, preview and scheduled history")
 
 
 if __name__ == "__main__":
