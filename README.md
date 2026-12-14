@@ -17,9 +17,10 @@ This is a partial Rust implementation. The previous 100% result described an old
 gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
 counts exact names only; branches, plugins, providers and payload behavior need separate testing.
 
+- With signed local chat, start, pause, edit, resume and clear session goals. See [what stays in the transcript](parity/modern-gateway.md#explicit-local-goals).
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
-- The December comparison matches 193 of 587 core names and 182 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
+- The December comparison matches 198 of 587 core names and 187 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)

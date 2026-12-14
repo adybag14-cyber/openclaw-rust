@@ -28,12 +28,21 @@ for (const [deviceIdentity, scope] of [
   const reacted = Promise.withResolvers();
   const taskNotice = Promise.withResolvers();
   const followUp = Promise.withResolvers();
+  const goalStart = Promise.withResolvers();
+  const goalResume = Promise.withResolvers();
+  const cardUpdated = Promise.withResolvers();
+  const cardCleared = Promise.withResolvers();
   const paletteEdit = Promise.withResolvers();
   const proposed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
       if(event.event==="chat" && event.payload?.runId?.startsWith("task-suggestion:")) followUp.resolve(event.payload);
+      if(event.event==="chat" && event.payload?.runId==="sdk-goal") goalStart.resolve(event.payload);
+      if(event.event==="chat" && event.payload?.runId==="sdk-resume") goalResume.resolve(event.payload);
       if(event.event==="task.suggestion" && event.payload?.action==="created") taskNotice.resolve(event.payload);
+      if (event.event === "progressCard.changed") {
+        (event.payload.revision === null ? cardCleared : cardUpdated).resolve(event.payload);
+      }
       if(event.event==="users.prefs.changed" && event.payload?.keys?.includes("ui.themeDefinition.sdk-night")) paletteEdit.resolve(event.payload);
       if (event.event === "presence" && event.payload?.presence?.some(row=>row.watchedSessions?.includes("agent:main:main"))) {
         watching.resolve(event);
@@ -62,9 +71,30 @@ for (const [deviceIdentity, scope] of [
     assert.equal(hello.auth.method, "token");
     assert.deepEqual(hello.auth.scopes, [scope]);
     assert(hello.features.methods.includes("health"));
+    if (["win32","linux"].includes(process.platform)) {
+      assert(hello.features.methods.includes("system.info"));
+      const stats = await client.request("system.info",{});
+      for (const name of ["machineName","hostname","release","nodeVersion"]) {
+        assert.equal(stats[name],"");
+      }
+      for (const name of ["lanAddress","port","diskPath","disks","processInstanceId","cpuModel"]) {
+        assert(!Object.hasOwn(stats,name));
+      }
+      assert(stats.pid>0 && stats.cpuCount>0 && stats.uptimeMs>=0);
+      assert(stats.memoryTotalBytes>0 && stats.memoryFreeBytes>=0 && stats.memoryFreeBytes<=stats.memoryTotalBytes);
+      await assert.rejects(client.request("system.info",{details:true}),/invalid/i);
+    }
     for (const method of ["sessions.usage","sessions.usage.timeseries","sessions.usage.logs"]) {
       assert(!hello.features.methods.includes(method));
       if (scope !== "operator.admin") await assert.rejects(client.request(method,{key:"main"}),/scope/i);
+    }
+    if(scope==="operator.read"){
+      assert(!hello.features.methods.includes("progressCard.put"));
+      assert.equal(hello.features.methods.includes("progressCard.get"), !!deviceIdentity);
+      await assert.rejects(client.request("progressCard.put",{sessionKey:"main",markdown:"blocked"}), /scope/i);
+      assert(!hello.features.methods.includes("sessions.goal.update"));
+      assert(!hello.features.methods.includes("sessions.goal.clear"));
+      await assert.rejects(client.request("sessions.goal.clear",{sessionKey:"main"}),/scope/i);
     }
     if (scope === "operator.admin") {
       const {key,sessionId}=billedSession;
@@ -117,6 +147,61 @@ for (const [deviceIdentity, scope] of [
       const after=await client.request("sessions.usage.logs",{key,agentId:"main"});
       assert.deepEqual(after.logs.map(turn=>turn.content),["SDK loopback question","SDK loopback response","Follow up once","Accepted task outcome"]);
       console.log("GatewayClient v4: admin usage, one admitted turn for two task accepts OK");
+      for(const method of ["sessions.goal.update","sessions.goal.clear"]){
+        assert(hello.features.methods.includes(method));
+      }
+      const describeGoal=async()=> (await client.request("sessions.describe",{key})).session;
+      const binding={sessionKey:key,sessionId:(await describeGoal()).sessionId};
+      const initial={...binding,message:"Check a specific condition",idempotencyKey:"sdk-goal",intent:{
+        kind:"session-goal-start",version:1,issuedAtMs:Date.now()
+      }};
+      const start=await client.request("chat.send",initial);
+      assert.equal(start.status,"started");
+      const waitGoal=promise=>Promise.race([promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("goal reply missing")),3000).unref())]);
+      assert.equal((await waitGoal(goalStart.promise)).message.content,"Initial goal answer");
+      const goal=(await describeGoal()).goal;
+      assert.equal(goal.id,createHash("sha256").update("openclaw.session-goal-start\0"+binding.sessionId+"\0sdk-goal").digest("hex").slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/u,"$1-$2-$3-$4-$5"));
+      assert.equal(goal.objective,initial.message);
+      assert.equal(goal.status,"active");
+      const mutation=(operationId)=>({...binding,goalId:goal.id,operationId,issuedAtMs:Date.now()});
+      const pause={...mutation("sdk-pause"),action:"pause"};
+      const edit={...mutation("sdk-edit"),action:"edit",objective:"Inspect one case"};
+      const update=request=>client.request("sessions.goal.update",request);
+      assert.equal((await update(pause)).goal.status,"paused");
+      assert.equal((await update(edit)).goal.objective,edit.objective);
+      await assert.rejects(update({...edit,objective:"conflict"}));
+      const resume={...mutation("sdk-resume"),action:"resume",note:"Only this case"};
+      const launched=await Promise.all([update(resume),update(resume)]);
+      assert.equal(launched.filter(result=>result.replayed===true).length,1);
+      for(const item of launched) assert.equal(item.runId,"sdk-resume");
+      assert.equal((await waitGoal(goalResume.promise)).message.content,"Resumed once");
+      const complete=await update({...mutation("sdk-complete"),action:"complete"});
+      assert.equal(complete.goal.status,"complete");
+      const clear=mutation("sdk-clear");
+      assert.equal((await client.request("sessions.goal.clear",clear)).status,"cleared");
+      assert.equal((await client.request("sessions.goal.clear",clear)).replayed,true);
+      assert.equal((await describeGoal()).goal,undefined);
+      await assert.rejects(client.request("chat.send",initial));
+      console.log("GatewayClient v4: goal start, pause, edit, exactly one concurrent resume, complete, clear and stale replay denial OK");
+      assert(hello.features.methods.includes("progressCard.get"));
+      assert(hello.features.methods.includes("progressCard.put"));
+      assert(!hello.features.methods.includes("progressCard.refresh"));
+      assert(hello.features.events.includes("progressCard.changed"));
+      const cardScope = { sessionKey: key };
+      const writeCard = input => client.request("progressCard.put",{...cardScope,...input});
+      const plan = [{ step: "Verify the receipt", status: "in_progress" }];
+      const {card} = await writeCard({markdown:"Follow\u200b-up",plan});
+      assert.equal(card.markdown,"Follow-up");
+      assert.deepEqual(card.steps,plan);
+      assert.deepEqual(await waitGoal(cardUpdated.promise), {sessionKey:key,revision:card.revision});
+      assert.deepEqual((await client.request("progressCard.get",cardScope)).card, card);
+      const changedCard = (await writeCard({markdown:"Final check"})).card;
+      assert.equal(changedCard.revision,card.revision+1);
+      assert(!Object.hasOwn(changedCard,"steps"));
+      assert.deepEqual((await writeCard({expectedRevision:card.revision})).card,changedCard);
+      assert.equal((await writeCard({expectedRevision:changedCard.revision})).card,null);
+      assert.deepEqual(await waitGoal(cardCleared.promise),{sessionKey:key,revision:null});
+      console.log("GatewayClient v4: progress replacement, private revision event and conditional clear OK");
       continue;
     }
     const gateway=await client.request("gateway.identity.get",{});

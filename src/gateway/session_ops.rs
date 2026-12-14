@@ -274,9 +274,10 @@ impl RpcDispatcher {
         RpcDispatchOutcome::Handled(json!({"messages":messages}))
     }
 
-    pub(super) async fn handle_sessions_describe(
+    pub(crate) async fn handle_sessions_describe(
         &self,
         req: &RpcRequestFrame,
+        principal: Option<&session_feedback::Principal>,
     ) -> RpcDispatchOutcome {
         let p = match self.session_params::<Describe>(req).await {
             Ok(p) => p,
@@ -287,9 +288,14 @@ impl RpcDispatcher {
             Err(err) => return err,
         };
         let entries = self.sessions.entries.lock().await;
-        let session = entries
-            .get(&key)
-            .map(|e| project(e, p.include_derived_titles, p.include_last_message));
+        let session = entries.get(&key).map(|e| {
+            let mut session = project(e, p.include_derived_titles, p.include_last_message);
+            if let Some(goal) = principal.and_then(|p| e.goals.projection(&p.actor(&e.session_id)))
+            {
+                session["goal"] = goal;
+            }
+            session
+        });
         RpcDispatchOutcome::Handled(json!({"session":session}))
     }
 }

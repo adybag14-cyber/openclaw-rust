@@ -1092,6 +1092,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "wasmtime",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

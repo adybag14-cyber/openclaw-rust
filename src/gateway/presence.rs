@@ -78,6 +78,10 @@ impl Peer {
     pub(super) fn profile(&self) -> &str {
         &self.owner
     }
+    pub(super) fn card_notice(&self, payload: Value) {
+        self.registry
+            .notify(&self.owner, "progressCard.changed", payload);
+    }
     pub(super) fn task_notice(&self, payload: Value) {
         self.registry
             .notify(&self.owner, "task.suggestion", payload);

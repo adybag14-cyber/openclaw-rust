@@ -1,3 +1,6 @@
+mod heartbeat;
+mod system_info;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -6,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::gateway::local_chat::{companion, tasks};
-use crate::gateway::questions;
+use crate::gateway::{questions, session_card};
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
@@ -138,6 +141,7 @@ const READ_METHODS: &[&str] = &[
     "cron.list",
     "cron.status",
     "cron.runs",
+    "system.info",
     "system-presence",
     "last-heartbeat",
     "node.list",
@@ -151,6 +155,7 @@ const READ_METHODS: &[&str] = &[
     "users.setdisplayname",
     "users.personalfile.get",
     "users.personalfile.set",
+    "progresscard.get",
     "tasksuggestions.list",
     "themes.list",
     "themes.get",
@@ -169,6 +174,9 @@ const WRITE_METHODS: &[&str] = &[
     "sessions.catalog.archive",
     "chat.tooltitles",
     "skills.library.save",
+    "sessions.goal.update",
+    "sessions.goal.clear",
+    "progresscard.put",
     "tasksuggestions.create",
     "tasksuggestions.dismiss",
     "themes.set",
@@ -750,9 +758,9 @@ async fn handle_control_http_connection(
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("GET", "/rpc/methods") => {
-            let methods = supported_rpc_methods()
-                .iter()
-                .map(|method| Value::String((*method).to_owned()))
+            let methods = legacy_methods()
+                .into_iter()
+                .map(|method| Value::String(method.to_owned()))
                 .collect::<Vec<_>>();
             let payload = json!({
                 "ok": true,
@@ -805,6 +813,24 @@ struct ControlHttpRequest {
     browser_origin: bool,
 }
 
+// These routes require an authenticated v4 connection, not just a
+// valid static method name. Never offer them on HTTP or legacy sockets.
+fn legacy_methods() -> Vec<&'static str> {
+    supported_rpc_methods()
+        .iter()
+        .copied()
+        .filter(|method| {
+            let name = normalize_method(method);
+            name != "system.info"
+                && !crate::gateway::local_chat::goals::handles(&name)
+                && !questions::handles(&name)
+                && !tasks::handles(&name)
+                && !session_card::handles(&name)
+                && !name.starts_with("themes.")
+        })
+        .collect()
+}
+
 // A local connection is not a credential. Never expose retained text
 // through an anonymous operator or HTTP control request.
 fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
@@ -812,6 +838,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "system.info"
                 | "question.request"
                 | "question.waitanswer"
                 | "question.resolve"
@@ -844,7 +871,11 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "skills.library.upload"
                 | "users.personalfile.get"
                 | "users.personalfile.set"
+                | "progresscard.get"
+                | "progresscard.put"
                 | "tasksuggestions.list"
+                | "sessions.goal.update"
+                | "sessions.goal.clear"
                 | "tasksuggestions.create"
                 | "tasksuggestions.dismiss"
                 | "tasksuggestions.accept"
@@ -1531,12 +1562,22 @@ async fn handle_connection(
         }
     };
 
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
+    let (out_tx, out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
+    let live =
+        heartbeat::Heartbeat::new(wire, &role, client.as_ref().and_then(|c| c.id.as_deref()));
+    let (input_tx, mut input_rx) = mpsc::channel(1);
+    let mut direct = Some(read);
+    let source = if wire == Wire::V4 {
+        direct.take()
+    } else {
+        None
+    };
+    let (stop_writer, stop) = tokio::sync::oneshot::channel::<()>();
     let writer = tokio::spawn(async move {
-        while let Some(message) = out_rx.recv().await {
-            if write.send(message).await.is_err() {
-                break;
-            }
+        tokio::select! {
+            _ = stop => {},
+            _ = live.run(write, out_rx) => {},
+            _ = live.pump(source, input_tx) => {},
         }
     });
 
@@ -1554,7 +1595,7 @@ async fn handle_connection(
                 .unwrap_or("unknown"),
         },
         "features": {
-            "methods": supported_rpc_methods(),
+            "methods": legacy_methods(),
             "events": supported_gateway_events(&state.decision_event)
         },
         "policy": {
@@ -1642,6 +1683,10 @@ async fn handle_connection(
                         *name,
                         "presence.activity" | "presence.query" | "sessions.viewers.set"
                     ) || online.is_some())
+                    && (!crate::gateway::local_chat::goals::handles(name)
+                        || (local_chat.is_some()
+                            && principal.as_ref().is_some_and(|p| p.writer || p.admin)))
+                    && (!session_card::handles(&normalize_method(name)) || online.is_some())
                     && (!tasks::handles(&normalize_method(name))
                         || (online.is_some()
                             && (*name != "taskSuggestions.accept" || local_chat.is_some())))
@@ -1661,6 +1706,7 @@ async fn handle_connection(
         if profile_notices.is_some() {
             events.push("users.prefs.changed".to_owned());
             events.push("task.suggestion".to_owned());
+            events.push("progressCard.changed".to_owned());
         }
         if questions.is_some() {
             events.extend([
@@ -1719,7 +1765,17 @@ async fn handle_connection(
         .and_then(|p| p.watch());
     'connection: loop {
         let inbound = tokio::select! {
-            next=read.next()=>match next{Some(frame)=>frame,None=>break},
+            _ = out_tx.closed() => break,
+            next = async {
+                if let Some(reader) = direct.as_mut() {
+                    reader.next().await
+                } else {
+                    input_rx.recv().await
+                }
+            } => match next {
+                Some(frame) => frame,
+                None => break,
+            },
             notice=crate::gateway::presence::next_notice(&mut profile_notices)=>{
                 let Some(frame)=notice else{break};
                 if live_settings.lock().await.auth!=settings.auth{break;}
@@ -1796,6 +1852,41 @@ async fn handle_connection(
                             continue;
                         }
 
+                        let goal_request = crate::gateway::local_chat::goals::handles(&method)
+                            || (method == "chat.send" && req.params.get("intent").is_some());
+                        if goal_request {
+                            if let Some(chat) =
+                                local_chat.filter(|_| wire == Wire::V4 && role == "operator")
+                            {
+                                if !chat
+                                    .dispatch_goal(
+                                        &req,
+                                        &conn_id,
+                                        subscriptions.principal.as_ref(),
+                                        &out_tx,
+                                        || {
+                                            live_settings
+                                                .try_lock()
+                                                .ok()
+                                                .filter(|guard| guard.auth == settings.auth)
+                                        },
+                                    )
+                                    .await
+                                {
+                                    break;
+                                }
+                            } else {
+                                let response = wire.error(
+                                    &req.id,
+                                    400,
+                                    "Goals require signed v4 local chat",
+                                    None,
+                                );
+                                let _ = out_tx.send(Message::Text(response.to_string())).await;
+                            }
+                            continue;
+                        }
+
                         if wire == Wire::V4
                             && matches!(
                                 method.as_str(),
@@ -1840,6 +1931,9 @@ async fn handle_connection(
                                     live_updates.then_some(&mut subscriptions),
                                 )
                                 .await
+                        } else if method == "system.info" && wire == Wire::V4 && role == "operator"
+                        {
+                            system_info::collect(&req.params, state.started)
                         } else if method == "system-presence" && wire == Wire::V4 {
                             state.rpc.viewer_presence(online.as_ref()).await
                         } else if matches!(
@@ -1852,6 +1946,16 @@ async fn handle_connection(
                                     &req,
                                     online.as_ref().zip(state.profiles.as_ref()),
                                 )
+                                .await
+                        } else if session_card::handles(&method) {
+                            let caller = online.as_ref().zip(subscriptions.principal.as_ref());
+                            state
+                                .rpc
+                                .progress_card(&req, caller, || {
+                                    live_settings.try_lock().ok().filter(|guard| {
+                                        guard.auth == settings.auth && !out_tx.is_closed()
+                                    })
+                                })
                                 .await
                         } else if tasks::handles(&method) {
                             let caller = online.as_ref().zip(subscriptions.principal.as_ref()).map(
@@ -1918,6 +2022,14 @@ async fn handle_connection(
                             state.rpc.runs_v4(&req).await
                         } else if wire == Wire::V4 && method == "sessions.usage.logs" {
                             state.rpc.usage_logs_v4(&req).await
+                        } else if wire == Wire::V4
+                            && method == "sessions.describe"
+                            && local_chat.is_some()
+                        {
+                            state
+                                .rpc
+                                .handle_sessions_describe(&req, subscriptions.principal.as_ref())
+                                .await
                         } else if wire == Wire::V4 && method == "sessions.list" {
                             state.rpc.list_v4(&req).await
                         } else {
@@ -1925,9 +2037,16 @@ async fn handle_connection(
                         };
                         if (crate::gateway::local_profiles::handles(&method)
                             || tasks::handles(&method)
+                            || session_card::handles(&method)
                             || questions::handles(&method)
                             || companion::handles(&method)
-                            || matches!(method.as_str(), "chat.predict" | "sessions.title.prepare"))
+                            || matches!(
+                                method.as_str(),
+                                "chat.predict"
+                                    | "sessions.title.prepare"
+                                    | "sessions.describe"
+                                    | "system.info"
+                            ))
                             && live_settings.lock().await.auth != settings.auth
                         {
                             break;
@@ -1975,6 +2094,7 @@ async fn handle_connection(
         chat.disconnected(&conn_id).await;
     }
     state.broadcaster.unregister(&conn_id).await;
+    let _ = stop_writer.send(());
     drop(out_tx);
     let _ = writer.await;
     Ok(())
@@ -2226,6 +2346,9 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    if method == "system.info" && (wire != Wire::V4 || !system_info::SUPPORTED) {
+        return Some("system.info requires a supported authenticated v4 gateway".to_owned());
+    }
     // Config writes can select a local store or change provider settings.
     // Legacy clients must not bypass the v4 administrator boundary.
     if matches!(
@@ -2801,7 +2924,11 @@ mod tests {
             "skills.library.upload",
             "users.personalFile.get",
             "users.personalFile.set",
+            "progresscard.get",
+            "progressCard.put",
             "tasksuggestions.list",
+            "sessions.goal.update",
+            "sessions.goal.clear",
             "tasksuggestions.create",
             "tasksuggestions.dismiss",
             "tasksuggestions.accept",
@@ -3247,6 +3374,8 @@ mod tests {
                 "What's next?",
                 "A separate view",
                 "Accepted task outcome",
+                "Initial goal answer",
+                "Resumed once",
             ] {
                 inputs.push(
                     crate::gateway::local_chat::tests::fixture(
@@ -3294,9 +3423,17 @@ mod tests {
         assert_eq!(input[1]["messages"][1]["content"], "Name the session");
         assert_eq!(input[2]["messages"][2]["content"], "SDK loopback response");
         assert_eq!(input[3]["messages"][2]["content"], "Summarize");
-        assert_eq!(input.len(), 5);
+        assert_eq!(input.len(), 7);
         assert_eq!(input[4]["messages"][2]["content"], "Follow up once");
         assert!(input[4].get("tools").is_none());
+        assert_eq!(
+            input[5]["messages"][4]["content"],
+            "Check a specific condition"
+        );
+        assert_eq!(input[6]["messages"][6]["content"],"Continue pursuing the current goal.\nObjective: Inspect one case\nOperator note: Only this case");
+        assert!(input[5..]
+            .iter()
+            .all(|payload| payload.get("tools").is_none()));
         assert!(input[3]["messages"][1]["content"]
             .as_str()
             .unwrap()
@@ -3517,6 +3654,20 @@ mod tests {
         assert!(status.pointer("/result/runtime/version").is_some());
 
         let methods = http_get_json(&http_bind, "/rpc/methods").await?;
+        let names = methods["methods"].as_array().unwrap();
+        assert_eq!(methods["count"], names.len());
+        for method in [
+            "sessions.goal.update",
+            "sessions.goal.clear",
+            "system.info",
+            "themes.set",
+            "question.get",
+            "taskSuggestions.accept",
+            "progressCard.get",
+            "progressCard.put",
+        ] {
+            assert!(!names.contains(&json!(method)));
+        }
         assert_eq!(methods.pointer("/ok").and_then(Value::as_bool), Some(true));
         assert!(methods
             .pointer("/count")

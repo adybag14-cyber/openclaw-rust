@@ -8,7 +8,14 @@ const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
+  "system-info-fixture:": ["SystemInfo"],
+  "card-results:": [
+    "ProgressCardPut", "ProgressCardChangedEventSchema", "ProgressCardGet",
+    "ProgressCardPut", "ProgressCardChangedEventSchema", "ProgressCardPut",
+    "ProgressCardPut", "ProgressCardChangedEventSchema", "ProgressCardPut", "ProgressCardPut",
+  ],
   "theme-prefs-fixture:": ["UsersPrefsChangedEventSchema","UsersPrefsGet"],
+  "goal-outputs:": Array(8).fill("SessionsGoalMutation"),
   "task-queue-fixture:": ["TaskSuggestionsCreate","TaskSuggestionEventSchema","TaskSuggestionsCreate",
     "TaskSuggestionsList","TaskSuggestionsList","TaskSuggestionsDismiss","TaskSuggestionsDismiss","TaskSuggestionEventSchema",
     "TaskSuggestionsDismiss","TaskSuggestionsList","TaskSuggestionEventSchema"],
@@ -67,6 +74,21 @@ for (const input of inputs) {
     assert.equal(found.length,1,marker);
     return JSON.parse(found[0].split(marker)[1]);
   };
+  const cards = one("card-requests:");
+  assert.equal(cards.length, 5);
+  for (const [index, request] of cards.entries()) {
+    const schema = index === 1 ? contracts.ProgressCardGetParamsSchema : contracts.ProgressCardPutParamsSchema;
+    assert(schema && contracts.Value.Check(schema, request), "progress card request " + index);
+  }
+  console.log("Validated", cards.length, "progress card requests");
+  const goalRequests=one("goal-requests:");
+  assert.equal(goalRequests.length,7);
+  for(const [index,request] of goalRequests.entries()){
+    const schema=index===0 ? contracts.ChatSendParamsSchema :
+      index===6 ? contracts.SessionsGoalClearParamsSchema : contracts.SessionsGoalUpdateParamsSchema;
+    assert(schema && contracts.Value.Check(schema,request),"goal request "+index);
+  }
+  console.log("Validated",goalRequests.length,"goal request shapes");
   const {requests: actions,results}=one("themes-fixture:");
   assert.equal(actions.length,5);
   for (const [i,name] of ["List","Set","Import","Get","Set"].entries()){

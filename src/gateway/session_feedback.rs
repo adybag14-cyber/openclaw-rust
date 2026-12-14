@@ -38,7 +38,7 @@ pub(crate) struct Principal {
 }
 
 impl Principal {
-    fn actor(&self, session_id: &str) -> String {
+    pub(super) fn actor(&self, session_id: &str) -> String {
         let mut hash = Sha256::new();
         hash.update(b"local-session-device:v1");
         hash.update(self.verified_key_id.as_bytes());

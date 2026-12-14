@@ -3,8 +3,12 @@ set -euo pipefail
 
 tests=(
   "gateway_server::tests::v4_local_chat_round_trip"
+  "gateway_server::heartbeat::tests::"
+  "gateway_server::system_info::tests::"
   "gateway::local_chat::tests::"
   "gateway::local_chat::tasks::tests::"
+  "gateway::local_chat::goals::tests::"
+  "gateway::session_card::tests::"
   "gateway::local_chat::companion::tests::"
   "gateway::local_profiles::themes::tests::"
   "gateway::local_profiles::tests::"

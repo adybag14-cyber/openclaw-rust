@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40
-- Rust method count: 226
+- Rust method count: 231
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 226
-- Shared methods: 182
-- Coverage vs upstream: 32.5%
+- Rust method count: 231
+- Shared methods: 187
+- Coverage vs upstream: 33.39%
 
 ### Missing In Rust
 
@@ -205,8 +205,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `portal.session.close`
 - `portal.session.list`
 - `portal.session.open`
-- `progressCard.get`
-- `progressCard.put`
 - `progressCard.refresh`
 - `projects.add`
 - `projects.checkoutOptions`
@@ -248,8 +246,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.publish`
 - `sessions.github.readiness`
 - `sessions.github.status`
-- `sessions.goal.clear`
-- `sessions.goal.update`
 - `sessions.move`
 - `sessions.observer.visibility`
 - `sessions.pluginPatch`
@@ -294,7 +290,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.upload.commit`
 - `storage.locations.list`
 - `storage.locations.probe`
-- `system.info`
 - `talk.catalog`
 - `talk.client.close`
 - `talk.client.create`
@@ -450,9 +445,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 226
-- Shared methods: 193
-- Coverage vs upstream: 32.88%
+- Rust method count: 231
+- Shared methods: 198
+- Coverage vs upstream: 33.73%
 
 ### Missing In Rust
 
@@ -648,8 +643,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `portal.session.close`
 - `portal.session.list`
 - `portal.session.open`
-- `progressCard.get`
-- `progressCard.put`
 - `progressCard.refresh`
 - `projects.add`
 - `projects.checkoutOptions`
@@ -695,8 +688,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.publish`
 - `sessions.github.readiness`
 - `sessions.github.status`
-- `sessions.goal.clear`
-- `sessions.goal.update`
 - `sessions.move`
 - `sessions.observer.visibility`
 - `sessions.pluginPatch`
@@ -742,7 +733,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.upload.commit`
 - `storage.locations.list`
 - `storage.locations.probe`
-- `system.info`
 - `talk.catalog`
 - `talk.client.close`
 - `talk.client.create`

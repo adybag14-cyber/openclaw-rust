@@ -1,5 +1,7 @@
 # OpenClaw Rust Rewrite Feature Audit
 
+> December 14, 2026: add explicit device-bound session goals, progress card read/replace/conditional clear, v4 Ping/Pong handling and redacted Windows/Linux system counters. No autonomous goal pursuit, fresh token budgets, full host inventory or hosted sharing.
+>
 > December 14, 2026: add scoped local theme management, preference notices and task suggestions. Only explicit session acceptance is supported; no worktrees, cloud workers or external actions.
 >
 > December 14, 2026: five ordinary question RPCs now have a verified-device inbox and concurrent waits. Secret and delegated requests remain unsupported.

@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Highlights
+- Schedule queued voice playback by elapsed time, not wall time. A clock adjustment cannot skip a clip or prolong the queue, and a late arrival no longer inherits an expired deadline.
+- Add explicit signed local goal changes and guarded text-only resume. Keep structured goals device-bound while retaining prompts as ordinary transcript entries.
+- Save and replace signed-device progress cards, refuse stale clears and emit revision-only notifications.
+- Handle WebSocket liveness separately from application ticks, and expose a redacted system snapshot to authenticated Windows/Linux v4 readers.
 - Choose and import local profile palettes; validate appearance values and send private preference change notices after an atomic save.
 - Create, dismiss and inspect private task suggestions. Explicit administrator acceptance can admit one ordinary turn to the same local session; no worktree or cloud execution.
 - Ask, wait for, list and resolve ordinary private questions over signed protocol-4 connections. Reuse the same socket during a wait; keep secret input and resource-binding requests unsupported.

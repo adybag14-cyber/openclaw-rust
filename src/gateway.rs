@@ -16,6 +16,7 @@ pub(crate) mod questions;
 mod runtime_reports;
 mod session_batch;
 mod session_branches;
+pub(crate) mod session_card;
 mod session_catalog;
 pub(crate) mod session_feedback;
 mod session_files;
@@ -149,6 +150,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "set-heartbeats",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "system.info",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -725,6 +732,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "users.personalfile.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.goal.update",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.goal.clear",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "progressCard.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "progressCard.put",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1748,6 +1779,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "usage.cost",
     "last-heartbeat",
     "set-heartbeats",
+    "system.info",
     "system-presence",
     "system-event",
     "wake",
@@ -1892,6 +1924,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "question.resolve",
     "question.get",
     "question.list",
+    "sessions.goal.update",
+    "sessions.goal.clear",
+    "progressCard.get",
+    "progressCard.put",
     "taskSuggestions.list",
     "taskSuggestions.create",
     "taskSuggestions.dismiss",
@@ -2321,6 +2357,9 @@ impl RpcDispatcher {
             "usage.cost" => self.handle_usage_cost(req).await,
             "last-heartbeat" | "heartbeat" => self.handle_last_heartbeat().await,
             "set-heartbeats" => self.handle_set_heartbeats(req).await,
+            "system.info" => {
+                RpcDispatchOutcome::bad_request("requires an authenticated v4 operator")
+            }
             "system-presence" | "presence" => self.handle_system_presence().await,
             "system-event" => self.handle_system_event(req).await,
             "wake" => self.handle_wake(req).await,
@@ -2467,6 +2506,18 @@ impl RpcDispatcher {
             "question.resolve" => questions::unavailable(),
             "question.get" => questions::unavailable(),
             "question.list" => questions::unavailable(),
+            "sessions.goal.update" => {
+                RpcDispatchOutcome::bad_request("requires a signed v4 operator and local chat")
+            }
+            "sessions.goal.clear" => {
+                RpcDispatchOutcome::bad_request("requires a signed v4 operator and local chat")
+            }
+            "progresscard.get" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "progresscard.put" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
             "tasksuggestions.list" => RpcDispatchOutcome::bad_request(
                 "requires a signed v4 operator with an active profile",
             ),
@@ -2498,7 +2549,7 @@ impl RpcDispatcher {
             "sessions.files.stat" => self.session_files(req).await,
             "sessions.files.set" => self.session_files(req).await,
             "sessions.get" => self.handle_sessions_get(req).await,
-            "sessions.describe" => self.handle_sessions_describe(req).await,
+            "sessions.describe" => self.handle_sessions_describe(req, None).await,
             "sessions.catalog.route" => self.handle_local_catalog(req, true).await,
             "sessions.catalog.list" => self.handle_local_catalog(req, true).await,
             "sessions.catalog.read" => self.handle_local_catalog(req, true).await,
@@ -11610,7 +11661,8 @@ struct VoiceIoState {
     playback_last_completed_at_ms: Option<u64>,
     playback_last_duration_ms: Option<u64>,
     playback_session_id: Option<String>,
-    playback_active_until_ms: Option<u64>,
+    playback_deadline: Option<std::time::Instant>,
+    playback_worker_running: bool,
     playback_queue: VecDeque<VoicePlaybackQueuedEntry>,
     updated_at_ms: u64,
 }
@@ -11643,7 +11695,8 @@ impl VoiceIoRegistry {
                 playback_last_completed_at_ms: None,
                 playback_last_duration_ms: None,
                 playback_session_id: None,
-                playback_active_until_ms: None,
+                playback_deadline: None,
+                playback_worker_running: false,
                 playback_queue: VecDeque::new(),
                 updated_at_ms: now_ms(),
             })),
@@ -11728,14 +11781,18 @@ impl VoiceIoRegistry {
             .and_then(|value| normalize_optional_text(Some(value.to_owned()), 128))
             .unwrap_or_else(|| guard.output_device.clone());
         let sequence = VOICE_PLAYBACK_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
-        guard.playback_queue.push_back(VoicePlaybackQueuedEntry {
-            session_id: format!("playback-{now}-{sequence}"),
-            audio_path: audio_path.to_owned(),
-            provider: provider.to_owned(),
-            duration_ms: duration_ms.max(200),
-            output_device: playback_device,
-        });
-        Self::refresh_playback_state(&mut guard, now);
+        Self::enqueue_playback(
+            &mut guard,
+            VoicePlaybackQueuedEntry {
+                session_id: format!("playback-{now}-{sequence}"),
+                audio_path: audio_path.to_owned(),
+                provider: provider.to_owned(),
+                duration_ms: duration_ms.max(200),
+                output_device: playback_device,
+            },
+            now,
+            std::time::Instant::now(),
+        );
         guard.updated_at_ms = now;
         let snapshot = guard.clone();
         drop(guard);
@@ -11743,17 +11800,42 @@ impl VoiceIoRegistry {
         snapshot
     }
 
+    fn enqueue_playback(
+        state: &mut VoiceIoState,
+        next: VoicePlaybackQueuedEntry,
+        now: u64,
+        tick: std::time::Instant,
+    ) {
+        // Settle overdue items before a new arrival. A delayed worker
+        // may consume elapsed time only for items already in the FIFO.
+        Self::refresh_playback_at(state, now, tick);
+        state.playback_queue.push_back(next);
+        Self::refresh_playback_at(state, now, tick);
+    }
+
     fn refresh_playback_state(state: &mut VoiceIoState, now: u64) {
+        Self::refresh_playback_at(state, now, std::time::Instant::now());
+    }
+
+    fn refresh_playback_at(state: &mut VoiceIoState, now: u64, tick: std::time::Instant) {
+        // Epoch milliseconds are display metadata. System clock corrections
+        // must neither extend an active clip nor skip the next one.
         let mut updated = false;
         let mut cursor_ms = now;
+        let mut cursor_tick = tick;
         loop {
             if state.playback_active {
-                let until_ms = state.playback_active_until_ms.unwrap_or(cursor_ms);
-                if now >= until_ms {
+                let deadline = state.playback_deadline.unwrap_or(tick);
+                if tick >= deadline {
+                    let until_ms = state
+                        .playback_last_started_at_ms
+                        .unwrap_or(now)
+                        .saturating_add(state.playback_last_duration_ms.unwrap_or_default());
                     state.playback_active = false;
                     state.playback_last_completed_at_ms = Some(until_ms);
                     state.playback_session_id = None;
-                    state.playback_active_until_ms = None;
+                    state.playback_deadline = None;
+                    cursor_tick = deadline;
                     cursor_ms = until_ms;
                     updated = true;
                     continue;
@@ -11763,14 +11845,18 @@ impl VoiceIoRegistry {
             let Some(next) = state.playback_queue.pop_front() else {
                 break;
             };
-            let start_ms = cursor_ms.min(now);
+            let start_ms = cursor_ms;
             state.playback_active = true;
             state.playback_session_id = Some(next.session_id);
             state.playback_last_audio_path = Some(next.audio_path);
             state.playback_last_provider = Some(next.provider);
             state.playback_last_started_at_ms = Some(start_ms);
             state.playback_last_duration_ms = Some(next.duration_ms);
-            state.playback_active_until_ms = Some(start_ms.saturating_add(next.duration_ms));
+            state.playback_deadline = Some(
+                cursor_tick
+                    .checked_add(Duration::from_millis(next.duration_ms))
+                    .unwrap_or(cursor_tick),
+            );
             state.output_device = next.output_device;
             updated = true;
             continue;
@@ -11821,11 +11907,15 @@ impl VoiceIoRegistry {
 
     async fn ensure_playback_worker(&self) {
         let mut worker_guard = self.playback_worker.lock().await;
-        if worker_guard
-            .as_ref()
-            .is_some_and(|handle| !handle.is_finished())
         {
-            return;
+            let mut state = self.state.lock().await;
+            if (!state.playback_active && state.playback_queue.is_empty())
+                || (state.playback_worker_running
+                    && worker_guard.as_ref().is_some_and(|h| !h.is_finished()))
+            {
+                return;
+            }
+            state.playback_worker_running = true;
         }
         if let Some(handle) = worker_guard.take() {
             handle.abort();
@@ -11835,16 +11925,19 @@ impl VoiceIoRegistry {
             loop {
                 let sleep_duration = {
                     let mut guard = state.lock().await;
-                    let now = now_ms();
-                    VoiceIoRegistry::refresh_playback_state(&mut guard, now);
+                    let tick = std::time::Instant::now();
+                    VoiceIoRegistry::refresh_playback_at(&mut guard, now_ms(), tick);
                     if !guard.playback_active && guard.playback_queue.is_empty() {
+                        // Retire while still holding the state lock. An item
+                        // admitted before this task finishes needs a new worker.
+                        guard.playback_worker_running = false;
                         None
                     } else {
-                        let until = guard
-                            .playback_active_until_ms
-                            .unwrap_or_else(|| now.saturating_add(50));
-                        let remaining = until.saturating_sub(now);
-                        Some(Duration::from_millis(remaining.clamp(20, 200)))
+                        let remaining = guard
+                            .playback_deadline
+                            .unwrap_or(tick)
+                            .saturating_duration_since(tick);
+                        Some(remaining.clamp(Duration::from_millis(20), Duration::from_millis(200)))
                     }
                 };
                 let Some(duration) = sleep_duration else {
@@ -28053,6 +28146,8 @@ impl SessionRegistry {
         entry.history.clear();
         entry.alternate_paths.clear();
         entry.feedback = Default::default();
+        entry.goals = Default::default();
+        entry.card.reset();
         entry.sidebar = Default::default();
         let reset = SessionReset {
             session: entry.to_view(false, false),
@@ -28261,6 +28356,10 @@ struct SessionEntry {
     alternate_paths: Vec<Vec<SessionHistoryEvent>>,
     #[serde(default, skip_serializing_if = "session_feedback::Feedback::is_empty")]
     feedback: session_feedback::Feedback,
+    #[serde(default, skip_serializing_if = "local_chat::goals::State::is_empty")]
+    goals: local_chat::goals::State,
+    #[serde(default, skip_serializing_if = "session_card::State::is_empty")]
+    card: session_card::State,
     #[serde(default, skip_serializing_if = "session_batch::Sidebar::is_empty")]
     sidebar: session_batch::Sidebar,
     history: VecDeque<SessionHistoryEvent>,
@@ -28311,6 +28410,8 @@ impl SessionEntry {
             auth_profile_override_compaction_count: None,
             alternate_paths: Vec::new(),
             feedback: Default::default(),
+            goals: Default::default(),
+            card: Default::default(),
             sidebar: Default::default(),
             history: VecDeque::new(),
         }
@@ -30080,6 +30181,27 @@ struct SessionsSendParams {
 struct SessionStatusParams {
     #[serde(rename = "sessionKey", alias = "session_key")]
     session_key: Option<String>,
+}
+
+// A v4 envelope may be as large as a media attachment. Text-only goal
+// and card operations never require that budget. Bound the compact UTF-8
+// body *before* decoding collections, hashing a receipt, or locking a row;
+// do not allocate a second, attacker-controlled JSON buffer to measure it.
+fn bounded_text_mutation(params: &Value) -> bool {
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(data.len())
+                .ok_or(std::io::ErrorKind::InvalidInput)?;
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(256 * 1024), params).is_ok()
 }
 
 fn decode_params<T>(value: &Value) -> Result<T, serde_json::Error>
@@ -39612,6 +39734,70 @@ mod tests {
             }
             _ => panic!("expected talk.mode disable handled"),
         }
+    }
+
+    #[tokio::test]
+    async fn voice_playback_tracks_elapsed_time_across_wall_changes_and_late_enqueue() {
+        use super::{VoiceIoRegistry, VoicePlaybackQueuedEntry};
+        let clip = |id: &str| VoicePlaybackQueuedEntry {
+            session_id: id.into(),
+            audio_path: id.into(),
+            provider: "test".into(),
+            duration_ms: 400,
+            output_device: "test".into(),
+        };
+        let mut state = VoiceIoRegistry::new().snapshot().await;
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("first"), 20_000, t);
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("second"), 20_050, at(50));
+        VoiceIoRegistry::refresh_playback_at(&mut state, 99_000, at(399));
+        assert_eq!(state.playback_session_id.as_deref(), Some("first"));
+        assert_eq!(state.playback_queue_depth, 2);
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_000, at(400));
+        assert_eq!(state.playback_session_id.as_deref(), Some("second"));
+        assert_eq!(state.playback_queue_depth, 1);
+        assert_eq!(state.playback_last_completed_at_ms, Some(20_400));
+        assert_eq!(state.playback_deadline, Some(at(800)));
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_050, at(799));
+        assert!(state.playback_active);
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_051, at(800));
+        assert!(!state.playback_active);
+        assert_eq!(state.playback_last_completed_at_ms, Some(20_800));
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("old"), 30_000, at(900));
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("fresh"), 31_000, at(1900));
+        assert_eq!(state.playback_session_id.as_deref(), Some("fresh"));
+        assert_eq!(state.playback_last_started_at_ms, Some(31_000));
+        assert_eq!(state.playback_deadline, Some(at(2300)));
+    }
+
+    #[tokio::test]
+    async fn voice_playback_rearms_after_worker_retires_before_task_completion() {
+        let registry = super::VoiceIoRegistry::new();
+        // Model the interval after retirement, before JoinHandle::is_finished.
+        let retiring = tokio::spawn(std::future::pending::<()>());
+        let old = retiring.abort_handle();
+        *registry.playback_worker.lock().await = Some(retiring);
+        registry
+            .record_playback_with_output("fresh", "test", 400, None)
+            .await;
+        assert!(registry.state.lock().await.playback_worker_running);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !old.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let worker = registry.playback_worker.lock().await.take().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = registry.state.lock().await;
+        assert!(!state.playback_worker_running);
+        assert!(!state.playback_active);
+        assert_eq!(state.playback_queue_depth, 0);
     }
 
     #[tokio::test]

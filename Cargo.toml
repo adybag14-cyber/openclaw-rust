@@ -47,3 +47,11 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 unicode-normalization = "0.1.24"
 url = "2.5.4"
 wasmtime = { version = "20.0.2", default-features = false, features = ["cranelift", "runtime", "component-model"] }
+
+[target.'cfg(windows)'.dependencies]
+# One bounded native physical memory query; already present in the lockfile.
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# Test the 25/90-second v4 heartbeat policy with virtual time.
+tokio = { version = "1.44.2", features = ["test-util"] }

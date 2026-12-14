@@ -3,6 +3,7 @@
 //! event always comes from a real response. No ambient credentials, tools,
 //! redirects, proxy discovery, channel delivery or external model selection.
 pub(crate) mod companion;
+pub(crate) mod goals;
 pub(crate) mod tasks;
 use super::*;
 use crate::config::LocalChatConfig;
@@ -72,6 +73,14 @@ impl Status {
             Self::Failed => "error",
         }
     }
+}
+
+struct Turn<'a> {
+    owner: &'a str,
+    run_id: String,
+    timeout: Duration,
+    message: String,
+    fingerprint: [u8; 32],
 }
 
 struct Job {
@@ -417,25 +426,28 @@ impl LocalChat {
             Ok(Ok(()))
         );
         if let Some(job) = job {
-            let service = Arc::clone(self);
-            let sender = out.downgrade();
-            tokio::spawn(async move {
-                let result = if sent {
-                    service.infer(job, sender.clone()).await
-                } else {
-                    service
-                        .finish(&job, Err("start acknowledgement undeliverable"))
-                        .await
-                };
-                if let Some(tx) = sender.upgrade() {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        tx.send(Message::Text(result.to_string())),
-                    )
-                    .await;
-                }
-            });
+            self.launch_admitted(job, out, sent);
         }
+    }
+    fn launch_admitted(self: &Arc<Self>, job: Job, out: &mpsc::Sender<Message>, sent: bool) {
+        let service = Arc::clone(self);
+        let sender = out.downgrade();
+        tokio::spawn(async move {
+            let result = if sent {
+                service.infer(job, sender.clone()).await
+            } else {
+                service
+                    .finish(&job, Err("start acknowledgement undeliverable"))
+                    .await
+            };
+            if let Some(tx) = sender.upgrade() {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    tx.send(Message::Text(result.to_string())),
+                )
+                .await;
+            }
+        });
     }
 
     async fn admit(
@@ -537,16 +549,6 @@ impl LocalChat {
             }
             return Ok((json!({"runId":run_id,"status":prior.status.ack()}), None));
         }
-        if ledger
-            .runs
-            .values()
-            .any(|r| r.key == key && r.status.active())
-        {
-            return Err("session already has an active run");
-        }
-        if ledger.runs.values().filter(|r| r.status.active()).count() >= ACTIVE_LIMIT {
-            return Err("local chat is busy");
-        }
         let registry = &self.rpc.sessions;
         let runtime = registry.runtime.lock().await;
         let mut entries = registry.entries.lock().await;
@@ -566,10 +568,53 @@ impl LocalChat {
         {
             return Err("session changed");
         }
-        let mut row = entries
+        let row = entries
             .get(&key)
             .cloned()
             .unwrap_or_else(|| SessionEntry::new(&key));
+        let turn = Turn {
+            owner,
+            run_id,
+            message,
+            timeout,
+            fingerprint,
+        };
+        let job = self.commit_turn(&runtime, &mut entries, &mut ledger, row, turn)?;
+        Ok((json!({"runId":job.run_id,"status":"started"}), Some(job)))
+    }
+
+    // Called with ledger -> runtime -> entries held in that order. The
+    // provider cannot start until the transcript and optional goal are
+    // committed and the response has been admitted to the client writer.
+    fn commit_turn(
+        &self,
+        runtime: &SessionRuntimeState,
+        entries: &mut HashMap<String, SessionEntry>,
+        ledger: &mut Ledger,
+        mut row: SessionEntry,
+        turn: Turn<'_>,
+    ) -> Result<Job, &'static str> {
+        let Turn {
+            owner,
+            run_id,
+            message,
+            timeout,
+            fingerprint,
+        } = turn;
+        let key = row.key.clone();
+        if ledger.runs.contains_key(&run_id) {
+            return Err("conflicting idempotency key");
+        }
+        if ledger
+            .runs
+            .values()
+            .any(|r| r.key == key && r.status.active())
+        {
+            return Err("session already has an active run");
+        }
+        if ledger.runs.values().filter(|r| r.status.active()).count() >= ACTIVE_LIMIT {
+            return Err("local chat is busy");
+        }
         let reserved_reply = format!("{run_id}:assistant");
         if row
             .history
@@ -595,8 +640,8 @@ impl LocalChat {
         let session_id = row.session_id.clone();
         append(&mut row, &run_id, USER_SOURCE, message);
         let context = local_context(&row);
-        install(&runtime, &mut entries, row)?;
-        registry.events.local_message(&entries[&key]);
+        install(runtime, entries, row)?;
+        self.rpc.sessions.events.local_message(&entries[&key]);
         let (cancel, stopped) = oneshot::channel();
         while ledger.order.len() >= RUN_WINDOW {
             let Some(i) = ledger
@@ -623,18 +668,15 @@ impl LocalChat {
                 cancel: Some(cancel),
             },
         );
-        Ok((
-            json!({"runId":run_id,"status":"started"}),
-            Some(Job {
-                run_id,
-                session_key: key,
-                session_id,
-                store_path: runtime.store_path.clone(),
-                timeout,
-                messages: context,
-                stopped,
-            }),
-        ))
+        Ok(Job {
+            run_id,
+            session_key: key,
+            session_id,
+            store_path: runtime.store_path.clone(),
+            timeout,
+            messages: context,
+            stopped,
+        })
     }
 
     async fn stop(&self, req: &RpcRequestFrame) -> Result<Value, &'static str> {

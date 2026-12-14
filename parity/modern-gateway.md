@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 193 / 584 | 182 / 557 |
-| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 193 / 587 | 182 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 198 / 584 | 187 / 557 |
+| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 198 / 587 | 187 / 560 |
 
-These are exact-name intersections with 226 registered local routes, up from
+These are exact-name intersections with 231 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -18,7 +18,7 @@ unadvertised methods from the public list. Earlier snapshots used a different
 surface. Do not interpret a changed denominator as removed Rust handlers.
 Compared with the previous 27bc906 snapshot, ae9d98c changes no core
 names, scope, introduction or visibility fields in the extracted registry.
-This pass adds thirteen overlapping routes. **394** core names and **378**
+This pass adds eighteen overlapping routes. **389** core names and **373**
 advertised names at the main pin still have no local counterpart.
 The two figures overlap and must not be added together.
 
@@ -143,6 +143,118 @@ checks actual returned metadata against the bundled `BUILTIN_THEMES`,
 normalizes a palette through upstream code, and compares accepted and
 rejected token and ID cases. On these pins the theme results themselves
 are TypeScript-only, not covered by a result TypeBox schema.
+
+### Explicit local goals
+
+With authenticated standalone local chat enabled, a verified device with
+`operator.write` (or administrator) can add this intent to a normal v4
+`chat.send` request. Use a new idempotency key, a current millisecond
+timestamp and the current `sessionId` for an existing conversation:
+
+```js
+const start = {
+  sessionKey, sessionId, idempotencyKey: crypto.randomUUID(),
+  message: "Check the two missing cases",
+  intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+};
+await client.request("chat.send", start);
+const { session } = await client.request("sessions.describe", { key: sessionKey });
+await client.request("sessions.goal.update", {
+  sessionKey, sessionId: session.sessionId, goalId: session.goal.id,
+  operationId: crypto.randomUUID(), issuedAtMs: Date.now(), action: "pause",
+});
+```
+
+- `sessions.goal.update` admits pause, block, edit, replace, resume and
+  complete. Replacement checks the current session, version and latest
+  local user run. `sessions.goal.clear` uses the same identity fields
+  without an action. Reset drops the goal and its retry records.
+- Start and explicit, idle resume each admit at most one ordinary text turn.
+  A busy session can update its status without a new turn. There is no
+  automatic continuation, interruption of an already-running turn,
+  budget policy, usage-limit enforcement, or `get_goal` tool. Resume places
+  the objective and optional operator note in the local prompt instead of
+  instructing a model to invoke an unavailable tool. The token baseline
+  is explicitly not fresh. Do not infer zero usage from this field.
+- The structured goal is shown by `sessions.describe` to the same signed
+  device. **This does not make a shared transcript private.** Text sent
+  to the model, including start and resume prompts, lives in the ordinary
+  conversation. Goals and notes also persist in the session store when
+  configured. Neither is suitable for secrets.
+- Reuse the same operation ID and identical parameters for retries.
+  Retain up to 256 unexpired receipts per session; reject overflow rather
+  than forgetting a live retry. Apply the stable release's 24-hour validity
+  and five-minute clock-skew bound. Reject stale incarnations and attempts
+  to replace a different device's goal. A replay after a restart never
+  fabricates a run status if the live run ledger is missing.
+- This route is limited to the existing local main-agent session types,
+  excludes tools and attachments, and does not implement hosted sharing,
+  provider-managed goals or agent scheduling. Local text-only goal and
+  card operations accept up to 256 KiB of compact JSON parameters.
+  UTF-8 and JSON escapes count toward this limit; the individual text
+  limits below also apply.
+
+### Progress cards
+
+A verified device with a local profile can call `progressCard.get` on a
+supported main-agent session. With write access it can call
+`progressCard.put` to replace that session's card, not merge individual
+fields. The first write binds the card to this device. Other devices
+receive no card, cannot overwrite it, and receive no change notice, even
+with an administrator scope. This is deliberately narrower than hosted
+session sharing. Card text is not model input and is never executed here.
+
+```js
+const { card } = await client.request("progressCard.put", {
+  sessionKey,
+  markdown: "Checking results",
+  plan: [{ step: "Read the receipt", status: "in_progress" }],
+});
+// A concurrent replacement wins over a stale clear.
+const after = await client.request("progressCard.put", {
+  sessionKey, expectedRevision: card.revision,
+});
+```
+
+A card accepts 8,192 UTF-8 bytes of Markdown and up to 50 steps of up to
+512 UTF-8 bytes each. Only one step may be in progress. Limits apply before
+removing invisible format characters. Use an empty update for an
+unconditional clear. Use `expectedRevision` only for a conditional clear;
+a stale revision leaves the current card unchanged. Revisions survive a
+clear or reset so that a delayed clear cannot remove a newer card at that
+key. A deleted and re-created session row is a new revision history;
+fetch the current card anew rather than reusing an old revision.
+Same-profile `progressCard.changed` notices carry only the session key
+and revision (null on clear), not text. Cards use the configured local
+session store. The agent-generated `progressCard.refresh` action, full
+sharing policy and remote progress tools are **not** implemented.
+
+### WebSocket liveness and aggregate counters
+
+The v4 transport sends a Ping every 25 seconds when no reply is pending.
+The normal grace period is 25 seconds after a successful Ping write,
+checked on timer ticks. The main-snapshot browser Control UI has a
+90-second deadline and a four-byte sequence: a matching or empty Pong is
+accepted; an old nonempty sequence is ignored. The browser copilot uses
+the normal path. Writes have a 25-second timeout. A bounded reader can
+process Pongs while an RPC is waiting and preserves request order. It
+backpressures the socket when full. The legacy wire does not receive these
+Pings. JSON tick events are independent.
+
+`system.info` accepts only an empty object on an authenticated v4
+operator connection with read access (including compatible write or
+administrator grants). Windows and Linux report platform, architecture,
+the native gateway PID, server uptime, CPU parallelism available to this
+process and aggregate physical memory. Free memory uses Windows available
+physical bytes or Linux MemAvailable with a MemFree fallback. This is not
+a cgroup limit or a promise of free commit. If counters cannot be read the
+request fails; this route is not advertised on unsupported platforms.
+
+Machine name, host name, OS release and Node version are deliberately
+empty, even to administrators. No paths, disk or network information,
+CPU model, process instance identity, environment, settings, version
+inference or other process details are provided. This is a subset of the
+upstream schema, not full system diagnostics.
 
 ### Local task suggestions
 
@@ -627,11 +739,14 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
 node scripts/parity/check-question-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-heartbeat.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-goal-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-card-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
 node scripts/parity/check-usage-overview.mjs "$OUT/trace.log" "$OUT/$PIN-overview.mjs"
 if [ "$PIN" = ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40 ]; then
   node scripts/parity/check-usage-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
@@ -685,6 +800,40 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
 ./scripts/parity/build-scoreboard.ps1
 ```
+
+### December 14 goals, cards, playback and transport
+
+Using Rust 1.83.0 on Windows GNU, the default suite passed **562**
+tests and the SQLite suite passed **566**. Both excluded two opt-ins;
+the genuine GatewayClient interop test was then run separately with
+each feature set and each trusted checkout. The live-provider opt-in
+was not run. Loopback responses came from local fixtures. The client
+tested one goal start, concurrent identical manual resumes with one
+model request, a stale operation, card replacement and conditional clear.
+
+For each profile, a 139-test trace produced 13 wire frames and 163
+RPC result/event samples per upstream pin. The harness also checked
+seven goal requests, five card requests, and 20 card input cases. The
+development pin supplied 32 reducer outcomes and 15 heartbeat checkpoints.
+The stable pin supplied seven goal-time boundaries and seven heartbeat
+checkpoints. These models differ, so the two samples are not interchangeable.
+
+The initial SQLite run caught two queued-playback failures: a 54.41 s
+test interval spanned just 43.08 s of recorded wall time. The queue now
+uses elapsed time for deadlines and leaves epoch time for display. New
+tests inject both directions of wall-clock correction, a late enqueue
+and a retiring worker. The original playback assertions and timeouts
+are unchanged. These checks concern queue state, not audible output.
+
+Both optimized executables were also exercised through the CLI and
+authenticated loopback WebSocket with two local text turns, a retry,
+history, branch editing, and eight denials of unsigned direct calls.
+A separate real-time SQLite binary run observed Pings at 25, 50 and
+75.015 seconds on the responding CLI connection. A silent copilot
+connection closed at 50 seconds. The Control UI connection that replied
+with the wrong sequence closed at 115 seconds. This was an external
+socket check on Windows with process-handle teardown, not a Ctrl+C
+test, GPU test or measurement on a physical mobile device.
 
 ### December 14 themes and task suggestions
 
