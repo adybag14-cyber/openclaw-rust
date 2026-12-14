@@ -45,6 +45,8 @@ const groups = {
   "proposal-fixture:": ["SessionSuggestionsAdd","SessionSuggestionsList","SessionSuggestionsResolve","SessionSuggestionEventSchema"],
   "workspace-fixture:": ["AgentsWorkspaceList","AgentsWorkspaceList","AgentsWorkspaceGet"],
   "runs-fixture:": Array(4).fill("CronRunLogEntrySchema"),
+  "background-local-fixture:": ["UsersBackground","UsersPrefsSet","UsersBackground","UsersBackground","UsersPrefsSet","UsersBackground"],
+  "local-command-fixture:": Array(3).fill("CommandsList"),
   "document-preview-fixture:": ["SessionsFilesPreview","SessionsFilesPreview"],
   "cron-history-fixture:": Array(3).fill("CronHistory"),
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
@@ -78,6 +80,21 @@ for (const input of inputs) {
     assert.equal(found.length,1,marker);
     return JSON.parse(found[0].split(marker)[1]);
   };
+  const backgroundInputs=one("background-local-inputs:");
+  assert.equal(backgroundInputs.length,2);
+  const backgrounds=one("background-local-fixture:");
+  assert(contracts.Value.Check(contracts.UsersBackgroundGetParamsSchema,{}));
+  for(const [index,request] of backgroundInputs.entries()) {
+    assert(contracts.Value.Check(contracts.BackgroundPreferenceSchema,request));
+    assert.deepEqual(contracts.normalizeBackgroundPreference(request),backgrounds[index+2].preference);
+  }
+  console.log("Validated two asset-free preferences with original background normalizer");
+  const commands=one("local-command-inputs:");
+  assert.equal(commands.length,3);
+  for(const request of commands) {
+    assert(contracts.Value.Check(contracts.CommandsListParamsSchema,request));
+  }
+  console.log("Validated three local command discovery requests");
   const previews=one("document-preview-inputs:");
   assert.equal(previews.length,2);
   for(const request of previews) {

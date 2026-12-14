@@ -120,6 +120,11 @@ const READ_METHODS: &[&str] = &[
     "skills.detail",
     "skills.files.get",
     "skills.skillcard",
+    "skills.curator.status",
+    "skills.proposals.list",
+    "skills.proposals.inspect",
+    "skills.proposals.historystatus",
+    "skills.proposals.events.list",
     "skills.library.list",
     "skills.library.read",
     "diagnostics.capabilities",
@@ -153,6 +158,7 @@ const READ_METHODS: &[&str] = &[
     "last-heartbeat",
     "node.list",
     "node.describe",
+    "commands.list",
     "chat.history",
     "chat.message.get",
     "chat.startup",
@@ -166,6 +172,7 @@ const READ_METHODS: &[&str] = &[
     "tasksuggestions.list",
     "themes.list",
     "themes.get",
+    "users.background.get",
     "users.prefs.get",
     "users.prefs.set",
     "cron.acknowledgefailure",
@@ -830,7 +837,11 @@ fn legacy_methods() -> Vec<&'static str> {
             let name = normalize_method(method);
             !matches!(
                 name.as_str(),
-                "system.info" | "cron.history" | "sessions.files.preview"
+                "system.info"
+                    | "cron.history"
+                    | "sessions.files.preview"
+                    | "commands.list"
+                    | "users.background.get"
             ) && !crate::gateway::local_profiles::is_discovery(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
@@ -844,10 +855,14 @@ fn legacy_methods() -> Vec<&'static str> {
 // A local connection is not a credential. Never expose retained text
 // through an anonymous operator or HTTP control request.
 fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
+    if matches!(auth, ResolvedGatewayAuth::None) && gateway_catalog::retirement(name).is_some() {
+        return true;
+    }
     matches!(auth, ResolvedGatewayAuth::None)
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "commands.list"
                 | "cron.history"
                 | "system.info"
                 | "question.request"
@@ -899,6 +914,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "themes.get"
                 | "themes.set"
                 | "themes.import"
+                | "users.background.get"
                 | "users.prefs.get"
                 | "users.prefs.set"
                 | "cron.acknowledgefailure"
@@ -1692,11 +1708,16 @@ async fn handle_connection(
         };
         let methods: Vec<_> = supported_rpc_methods()
             .iter()
+            .chain(gateway_catalog::RETIRED)
             .copied()
             .filter(|name| {
                 (!matches!(
                     *name,
-                    "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
+                    "chat.send"
+                        | "chat.abort"
+                        | "sessions.send"
+                        | "sessions.abort"
+                        | "commands.list"
                 ) || local_chat.is_some())
                     && (!companion::handles(name)
                         || (role == "operator"
@@ -1879,6 +1900,9 @@ async fn handle_connection(
                                     .then(|| "gateway authorization required".to_owned())
                             })
                             .or_else(|| check_method(wire, &method, &role, &scopes))
+                            // Only a fully admitted v4 request can reach this reply.
+                            // No parsing or dispatch of the retired operation.
+                            .or_else(|| gateway_catalog::retirement(&method).map(str::to_owned))
                         {
                             let response = wire.error(&req.id, 400, &message, None);
                             let _ = out_tx.send(Message::Text(response.to_string())).await;
@@ -2098,6 +2122,15 @@ async fn handle_connection(
                             let admin = has_scope(&scopes, ADMIN_SCOPE)
                                 && !matches!(settings.auth, ResolvedGatewayAuth::None);
                             state.rpc.handle_session_groups(&req, admin).await
+                        } else if wire == Wire::V4 && method == "commands.list" {
+                            match local_chat {
+                                Some(chat) => chat.commands(&req).await,
+                                None => RpcDispatchOutcome::Error {
+                                    code: 503,
+                                    message: "local chat is not configured".into(),
+                                    details: None,
+                                },
+                            }
                         } else if wire == Wire::V4 && method == "sessions.files.preview" {
                             state.rpc.session_files(&req).await
                         } else if wire == Wire::V4 && method == "cron.history" {
@@ -2439,8 +2472,16 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
-    if crate::gateway::local_profiles::is_discovery(method) && wire != Wire::V4 {
+    if wire != Wire::V4 && gateway_catalog::retirement(method).is_some() {
+        return Some("retirement guidance requires an authenticated v4 gateway".into());
+    }
+    if (crate::gateway::local_profiles::is_discovery(method) || method == "users.background.get")
+        && wire != Wire::V4
+    {
         return Some("personal discovery requires a signed v4 operator".to_owned());
+    }
+    if method == "commands.list" && wire != Wire::V4 {
+        return Some("command discovery requires an authenticated v4 operator".to_owned());
     }
     if method == "sessions.files.preview" && wire != Wire::V4 {
         return Some("file preview requires an authenticated v4 gateway".to_owned());
@@ -2938,6 +2979,53 @@ mod tests {
                 )
                 .is_none());
             }
+        }
+    }
+
+    #[test]
+    fn command_catalog_requires_authenticated_v4_operators() {
+        use super::{check_method, legacy_methods, private_data_denied, ResolvedGatewayAuth, Wire};
+        let name = "commands.list";
+        assert!(!legacy_methods().contains(&name));
+        assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
+        for scope in ["operator.read", "operator.write", "operator.admin"] {
+            let grants = [scope.to_owned()];
+            assert!(check_method(Wire::V4, name, "operator", &grants).is_none());
+            assert!(check_method(Wire::V4, name, "node", &grants).is_some());
+            assert!(check_method(Wire::Legacy, name, "operator", &grants).is_some());
+        }
+        assert!(check_method(Wire::V4, name, "operator", &[]).is_some());
+    }
+
+    #[test]
+    fn old_skills_guidance_checks_roles_before_reporting_retirement() {
+        use super::{
+            check_method, gateway_catalog, legacy_methods, normalize_method, private_data_denied,
+            ResolvedGatewayAuth, Wire,
+        };
+        let legacy = legacy_methods();
+        for spelling in gateway_catalog::RETIRED {
+            let name = normalize_method(spelling);
+            let allowed = |wire, role, scope: &str| {
+                check_method(wire, &name, role, &[scope.to_owned()]).is_none()
+            };
+            let read = gateway_catalog::policy(spelling) == Some(("operator.read", true));
+            assert_eq!(
+                allowed(Wire::V4, "operator", "operator.read"),
+                read,
+                "{name}"
+            );
+            assert_eq!(
+                allowed(Wire::V4, "operator", "operator.write"),
+                read,
+                "{name}"
+            );
+            assert!(allowed(Wire::V4, "operator", "operator.admin"));
+            assert!(!allowed(Wire::V4, "node", "operator.admin"));
+            assert!(!allowed(Wire::V4, "operator", "operator.questions"));
+            assert!(!allowed(Wire::Legacy, "operator", "operator.admin"));
+            assert!(private_data_denied(&ResolvedGatewayAuth::None, spelling));
+            assert!(!legacy.contains(spelling));
         }
     }
 

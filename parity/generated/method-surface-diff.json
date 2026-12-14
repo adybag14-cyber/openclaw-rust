@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
   "upstreamRevision": "216226e6e0f95893b2c12eade065994e766de7d2",
-  "rustCount": 238,
+  "rustCount": 240,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 238,
-      "intersectionCount": 194,
-      "coveragePercent": 34.64,
+      "rustCount": 240,
+      "intersectionCount": 196,
+      "coveragePercent": 35.0,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -45,7 +45,6 @@
         "chat.pendingInputs.own",
         "chat.steerNow",
         "chat.videoUpload",
-        "commands.list",
         "computer.invoke",
         "computer.status",
         "controlUi.githubDetail",
@@ -339,7 +338,6 @@
         "users.authConnect.catalog",
         "users.authConnect.start",
         "users.authConnect.status",
-        "users.background.get",
         "users.background.remove",
         "users.background.upload",
         "users.channelIdentity",
@@ -425,9 +423,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 238,
-      "intersectionCount": 205,
-      "coveragePercent": 34.92,
+      "rustCount": 240,
+      "intersectionCount": 207,
+      "coveragePercent": 35.26,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -466,7 +464,6 @@
         "chat.pendingInputs.own",
         "chat.steerNow",
         "chat.videoUpload",
-        "commands.list",
         "computer.invoke",
         "computer.status",
         "config.openFile",
@@ -775,7 +772,6 @@
         "users.authConnect.catalog",
         "users.authConnect.start",
         "users.authConnect.status",
-        "users.background.get",
         "users.background.remove",
         "users.background.upload",
         "users.channelIdentity",

@@ -24,7 +24,7 @@ const frames = readFileSync(trace, "utf8").split(/\r?\n/u)
   .filter(line => line.includes(marker))
   .map(line => JSON.parse(line.slice(line.indexOf(marker) + marker.length)))
   .filter(row => row.pin === pin);
-const routes = ["cron.history", "sessions.files.preview", "skills.categories",
+const routes = ["users.background.get", "commands.list", "cron.history", "sessions.files.preview", "skills.categories",
   "skills.search", "skills.detail", "skills.files.get", "skills.skillCard"];
 assert.equal(frames.length, 4, "need exactly one SDK run per pin");
 for (const [scope, signed] of [
@@ -37,7 +37,8 @@ for (const [scope, signed] of [
   assert(Array.isArray(methods) && methods.length > 0);
   assert.equal(new Set(methods).size, methods.length);
   for (const name of routes) {
-    assert.equal(methods.includes(name), signed || !name.startsWith("skills."), name);
+    const signedOnly = name.startsWith("skills.") || name === "users.background.get";
+    assert.equal(methods.includes(name), signed || !signedOnly, name);
   }
   let fixed = 0, dynamic = 0, local = 0;
   for (const name of methods) {

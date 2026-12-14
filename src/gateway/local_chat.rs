@@ -192,6 +192,91 @@ struct PredictInput {
     session_key: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CommandSurface {
+    Native,
+    Text,
+    Both,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommandQuery {
+    session_key: Option<String>,
+    agent_id: Option<String>,
+    provider: Option<String>,
+    scope: Option<CommandSurface>,
+    #[serde(rename = "includeArgs")]
+    _include_args: Option<bool>,
+}
+
+impl LocalChat {
+    /// Discovery only. Do not let the catalog turn bare text into a command,
+    /// run skills, search a project, or grant write access to a reader.
+    pub(crate) async fn commands(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        let invalid = || RpcDispatchOutcome::bad_request("expected a local command query");
+        let unavailable = || RpcDispatchOutcome::not_found("local command catalog unavailable");
+        let Ok(query) = super::session_ops::parse::<CommandQuery>(req) else {
+            return invalid();
+        };
+        if query
+            .agent_id
+            .as_deref()
+            .is_some_and(|agent| agent != DEFAULT_AGENT_ID)
+            || query.provider.as_deref().is_some_and(|p| p != "webchat")
+        {
+            return invalid();
+        }
+        if self.ledger.lock().await.closed {
+            return unavailable();
+        }
+        let config = self.rpc.config.state.lock().await;
+        if config.config.pointer("/agents/ownership").is_some()
+            || config
+                .config
+                .pointer("/gateway/roles/definitions")
+                .is_some()
+            || !agent_state_from_config(&config.config)
+                .entries
+                .contains_key(DEFAULT_AGENT_ID)
+        {
+            return unavailable();
+        }
+        if let Some(key) = &query.session_key {
+            if key.trim() != key {
+                return invalid();
+            }
+            let Ok(key) = check_agent(key, query.agent_id.as_deref()) else {
+                return unavailable();
+            };
+            let runtime = self.rpc.sessions.runtime.lock().await;
+            let selected = session_runtime_config_from_config(&config.config).store_path;
+            if runtime.store_path != selected.as_deref().unwrap_or(SESSION_STORE_PATH) {
+                return unavailable();
+            }
+            let entries = self.rpc.sessions.entries.lock().await;
+            if !entries
+                .get(&key)
+                .is_some_and(|row| super::session_files::live(row, &key))
+            {
+                return unavailable();
+            }
+        }
+        // This runtime recognizes /stop in chat text only. No native
+        // provider command or plugin should be advertised for that alias.
+        let commands = if matches!(query.scope, Some(CommandSurface::Native)) {
+            vec![]
+        } else {
+            vec![json!({
+                "name":"stop","textAliases":["/stop"],"description":"Stop the current run.",
+                "scope":"text","category":"session","source":"native","acceptsArgs":false,
+            })]
+        };
+        RpcDispatchOutcome::Handled(json!({"commands": commands}))
+    }
+}
+
 impl LocalChat {
     pub(crate) fn offers_suggestions(&self) -> bool {
         self.config.enable_suggestions
@@ -1322,6 +1407,104 @@ pub(crate) mod tests {
     }
     fn service() -> Arc<LocalChat> {
         LocalChat::new(config(), Arc::new(RpcDispatcher::new())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_commands_match_real_dispatch_and_are_not_provider_commands() {
+        let chat = service();
+        let list = |params| composer_request("commands.list", params);
+        let RpcDispatchOutcome::Handled(default) = chat.commands(&list(json!({}))).await else {
+            panic!("unscoped local catalog");
+        };
+        let RpcDispatchOutcome::Handled(native) =
+            chat.commands(&list(json!({"scope":"native"}))).await
+        else {
+            panic!("native surface");
+        };
+        assert_eq!(native, json!({"commands":[]}));
+        assert_eq!(default["commands"].as_array().unwrap().len(), 1);
+        let stop = &default["commands"][0];
+        assert_eq!(stop["scope"], "text");
+        assert_eq!(stop["textAliases"], json!(["/stop"]));
+        assert_eq!(stop["acceptsArgs"], false);
+        assert!(stop.get("nativeName").is_none());
+        let (_, Some(job)) = chat.admit(&input("running"), "client").await.unwrap() else {
+            panic!("local turn");
+        };
+        let query = json!({"sessionKey":"main","agentId":"main","provider":"webchat","scope":"text","includeArgs":true});
+        let RpcDispatchOutcome::Handled(text) = chat.commands(&list(query.clone())).await else {
+            panic!("live chat catalog");
+        };
+        assert_eq!(text, default);
+        let mut request = input("cancel-through-catalog");
+        request.params["message"] = stop["textAliases"][0].clone();
+        let (ack, no_provider) = chat.admit(&request, "client").await.unwrap();
+        assert!(no_provider.is_none());
+        assert_eq!(ack, json!({"ok":true,"aborted":true,"runIds":["running"]}));
+        assert_eq!(
+            chat.finish(&job, Ok("late".into())).await["payload"]["state"],
+            "aborted"
+        );
+        assert!(matches!(
+            chat.rpc.handle_request(&list(json!({}))).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        println!("local-command-fixture:{}", json!([default, native, text]));
+        println!(
+            "local-command-inputs:{}",
+            json!([{},{"scope":"native"},query])
+        );
+    }
+
+    #[tokio::test]
+    async fn command_discovery_rejects_unadmitted_sessions_and_never_opens_files() {
+        let chat = service();
+        let start = chat.rpc.sessions.entries.lock().await.len();
+        for params in [
+            Value::Null,
+            json!({"scope":"plugin"}),
+            json!({"scope":null}),
+            json!({"includeArgs":1}),
+            json!({"agentId":"another"}),
+            json!({"provider":"other"}),
+            json!({"projectId":"unavailable"}),
+            json!({"projectId":"x","sessionKey":"main"}),
+            json!({"sessionKey":"agent:main:session:missing"}),
+            json!({"sessionKey":"agent:another:main"}),
+            json!({"sessionKey":"node-selected"}),
+            json!({"path":"not-a-session"}),
+        ] {
+            assert!(matches!(
+                chat.commands(&composer_request("commands.list", params))
+                    .await,
+                RpcDispatchOutcome::Error { .. }
+            ));
+        }
+        assert_eq!(chat.rpc.sessions.entries.lock().await.len(), start);
+        let (_, Some(job)) = chat.admit(&input("new-local"), "client").await.unwrap() else {
+            panic!("local turn")
+        };
+        let list = composer_request("commands.list", json!({"sessionKey":"main"}));
+        assert!(matches!(
+            chat.commands(&list).await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        {
+            let mut entries = chat.rpc.sessions.entries.lock().await;
+            let row = entries.get_mut("agent:main:main").unwrap();
+            row.spawned_by = Some("other".into());
+        }
+        assert!(matches!(
+            chat.commands(&list).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        let _ = chat.finish(&job, Err("fixture stopped")).await;
+        chat.shutdown().await;
+        assert!(matches!(
+            chat.commands(&composer_request("commands.list", json!({})))
+                .await,
+            RpcDispatchOutcome::Error { .. }
+        ));
     }
 
     #[tokio::test]

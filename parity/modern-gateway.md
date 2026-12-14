@@ -1,13 +1,25 @@
 # OpenClaw v4 gateway interoperability
 
-## Latest local-read snapshot
+## Local discovery and migration compatibility
+
+| Input | Git commit | Core names matched | Advertised names matched |
+| --- | --- | ---: | ---: |
+| v2026.12.11 | [15f856a](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb) | 207 / 584 | 196 / 557 |
+| Development, 2026-12-14 | [216226e](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2) | 207 / 587 | 196 / 560 |
+
+Only two local routes were added; **17** deliberately retired handlers
+remain separate from the 240 registered operations. They can report
+compatibility errors to authorized clients but cannot execute actions.
+See the [gap ledger](gateway-gaps.md) for the workload without them.
+
+## Earlier local-read snapshot
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
 | v2026.12.11 | [15f856a](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb) | 205 / 584 | 194 / 557 |
 | Development, 2026-12-14 | [216226e](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2) | 205 / 587 | 194 / 560 |
 
-The current 238 Rust declarations leave **379** and **382** core names
+At that revision, 238 Rust declarations left **379** and **382** core names
 unmatched respectively. This is an inventory, not a percentage of
 functionality. See the [gap ledger](gateway-gaps.md) for ownership limits,
 visibility and per-family checks. The separate embedded policy snapshot
@@ -933,6 +945,101 @@ The current registry has the same 587 policy rows as the older embedded
 development snapshot. The stable release lacks three later names; it
 is not the same source revision. Keep historical verification below
 separate from these observations.
+
+### Discovery and retired responses
+
+With the CLI `local_chat` fixture enabled, the local catalog advertises
+one text alias, `/stop`, and no native integrations. Omit `projectId` and
+either omit the provider or use `webchat`. Select `main` or an existing
+unarchived local chat. A write-scoped operator may send the existing alias;
+a reader seeing it does not acquire send privileges. Declining to infer
+`/new`, `/reset`, provider-specific aliases or user skill commands prevents
+presenting text that the local dispatcher might otherwise send to a model.
+
+For the background preference, use signed `users.background.get {}` on a
+configured private profile. `asset` is null. To set an asset-free theme,
+an authenticated writer may use `users.prefs.set` with this payload:
+
+```json
+{
+  "expectedEntries": { "ui.background": null },
+  "entries": {
+    "ui.background": {
+      "source": { "kind": "theme" },
+      "showOnNewSession": true,
+      "showInSessions": false,
+      "presentation": "faded",
+      "visibility": 0.5
+    }
+  }
+}
+```
+
+The precondition above means no stored preference yet. To change it,
+send the prior value rather than null. Set the entry to null to clear it.
+The only sources are `none` and `theme`; arbitrary image uploads, serving
+and custom asset identifiers are not enabled here.
+
+The scope checks distinguish advertised compatibility replies from local
+features. Follow the local-read bundle procedure with the exact two pinned
+upstream trees. On each pin, check one SDK run:
+
+```sh
+node scripts/parity/check-retired-skills.mjs "$OUT/$PIN-sdk.log" "$UPSTREAM" "$OUT/$PIN-retired.mjs"
+```
+
+This runs the original TypeScript handler functions with their original
+`ErrorCodes` and `errorShape` exports. The SDK test captures the code
+and message from actual correlated v4 calls. A denied scope is an access
+error rather than the retirement reply. This does not add executable
+operations to the 17 retired names.
+
+### Discovery verification
+
+Native Windows GNU x86-64 (Rust 1.83.0), locked dependencies, no live
+provider or account. The targeted run also uses the original upstream
+`GatewayClient` with loopback fixtures instead of accepting a hand-made
+wire message as evidence. The two pins each verified:
+
+- 13 wire frames plus connect and hello, 188 RPC fixture lines. These are
+  sample counts, not distinct features or a compatibility percentage.
+- `/stop` listed and sent to an idle local chat without provider dispatch;
+  signature-bound themes, expected-value updates and asset refusal.
+- 32 migration replies across 17 retired names and four SDK identities.
+  Fixed-scope matches for unsigned reader, signed reader, writer and admin:
+  68/68, 93/93, 131/132 and 203/210 advertised. The unmatched denominators
+  here are one and seven dynamic policy decisions excluded by the checker,
+  not counted as passes.
+- The original HTML policy analyzer saw both the accepted and unsupported
+  document fixtures. The shared profile and tariff checks exercised eight
+  model profiles, two direct samples and 32 tariff cases.
+
+| Profile | Passed / failed / ignored | Optimized binary SHA-256 |
+| --- | ---: | --- |
+| Default | 591 / 0 / 2 | `aaa1b3d868a6c9bcaec25504adf4205e66cce9aae427e0b1573e2b844fb0bddf` |
+| SQLite | 595 / 0 / 2 | `319e682355e07210122a70e02fe643109b8fd7fd97d52bf4c6ce8cff6da79272` |
+
+The default test executable was warm: the suite ran again after checking
+all 101 inputs from the private source snapshot. SQLite recompiled. Both
+optimized binaries were rebuilt and ran the authenticated loopback CLI
+proof with three simulated responses, retry and branch checks, authored
+preview and a scheduled reminder history. Strict all-target Clippy passed
+on both profiles, as did rustfmt and five registry tests.
+The first optimized SQLite smoke was rejected: its hash and method
+count still matched the previous executable (238). After invalidating
+the package timestamp without changing source bytes, both fresh builds
+reported 240 operations with 207 core and 196 advertised matches.
+The table identifies the accepted builds only.
+
+A 2026-12-14 source recheck at development
+[`f641963c`](https://github.com/openclaw/openclaw/tree/f641963c4beec34722406b4d777669015b5a6e6e) found the same
+Git blobs at 17 specific paths, including both core descriptor files,
+the protocol version and the command, user, and retirement handlers.
+This is not a new test run or a claim about the entire later tree.
+
+The Windows smoke script terminates its owned process after the checks.
+It does not prove graceful POSIX shutdown. The two opt-in tests remain
+ignored in the base suites; v4 SDK interop ran separately above.
 
 ### Verification of the local-read increment
 

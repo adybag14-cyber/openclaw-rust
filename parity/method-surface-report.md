@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 238
+- Rust method count: 240
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 238
-- Shared methods: 194
-- Coverage vs upstream: 34.64%
+- Rust method count: 240
+- Shared methods: 196
+- Coverage vs upstream: 35%
 
 ### Missing In Rust
 
@@ -57,7 +57,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `chat.pendingInputs.own`
 - `chat.steerNow`
 - `chat.videoUpload`
-- `commands.list`
 - `computer.invoke`
 - `computer.status`
 - `controlUi.githubDetail`
@@ -351,7 +350,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.authConnect.catalog`
 - `users.authConnect.start`
 - `users.authConnect.status`
-- `users.background.get`
 - `users.background.remove`
 - `users.background.upload`
 - `users.channelIdentity`
@@ -438,9 +436,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 238
-- Shared methods: 205
-- Coverage vs upstream: 34.92%
+- Rust method count: 240
+- Shared methods: 207
+- Coverage vs upstream: 35.26%
 
 ### Missing In Rust
 
@@ -481,7 +479,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `chat.pendingInputs.own`
 - `chat.steerNow`
 - `chat.videoUpload`
-- `commands.list`
 - `computer.invoke`
 - `computer.status`
 - `config.openFile`
@@ -790,7 +787,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.authConnect.catalog`
 - `users.authConnect.start`
 - `users.authConnect.status`
-- `users.background.get`
 - `users.background.remove`
 - `users.background.upload`
 - `users.channelIdentity`
