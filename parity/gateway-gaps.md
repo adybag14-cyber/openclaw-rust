@@ -8,9 +8,39 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Local avatar and read-only catalogs
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 215 / 584 | 204 / 557 | 369 | 352 / 567 |
+| Development `216226e` | 215 / 587 | 204 / 560 | 372 | 355 / 570 |
+
+Of 248 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+All three new methods have actual signed v4 loopback coverage. The
+catalogs are projections, not active probes. Of 128 release method
+families, 64 have no matching name; on the development pin, 65 of 129.
+No family is considered complete merely because a method now appears.
+
+| Method | Verified locally | Still missing |
+| --- | --- | --- |
+| `users.setAvatar` | A signed operator can replace only their own image. A changed local store blocks the write. | Remote identity backends, additional image formats and arbitrary path or URL loading. |
+| `storage.locations.list` | Returns selected metadata from the single-owner configuration. | Service discovery, mount validation and shared-profile inventories. |
+| `tts.personas` | Returns configured persona labels and default without provider settings. | Live voice service state, user preferences and any synthesis proof. |
+
+See [usage and verification](modern-gateway.md#local-avatar-and-read-only-catalogs).
+At the 18:29 UTC check on 14 December, [development tip `9564f5e`](https://github.com/openclaw/openclaw/tree/9564f5e277094a648660c1964b32cefb6937dec7)
+was 135 commits beyond the pinned development snapshot. The 44 selected
+source paths compared then had unchanged blob IDs. This was not an
+end-to-end retest of that tip. The evidence below retains its original
+revision boundaries.
+
 ## Local activity and offline tool-usage increment
 
-This revision adds two read-only activity projections and three
+The activity revision added two read-only projections and three
 administrator-only accounting methods. They are narrower than a durable
 audit database or an agent-wide SQL tool catalog. Both upstream inputs
 are pinned: [v2026.12.11](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb)

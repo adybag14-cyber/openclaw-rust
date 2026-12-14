@@ -54,6 +54,7 @@ const groups = {
   "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
   "users-fixture:": ["UsersSelf","UsersSetDisplayName","UsersList","UsersPrefsSet","UsersPrefsSet","UsersPrefsGet","UsersPersonalFileGet","UsersPersonalFileSet","UsersPersonalFileGet"],
   "projects-fixture:": ["ProjectsRegister","ProjectsRegister","ProjectsRename","ProjectsList","ProjectsRemove"],
+  "local-avatar-fixture:": ["UsersSetAvatar","UsersSelf","UsersList"],
   "config-fixture:": ["ConfigSchemaResponseSchema","ConfigSchemaLookup","ConfigSchemaLookup"],
 };
 for (const input of inputs) {
@@ -89,6 +90,16 @@ for (const input of inputs) {
     assert.deepEqual(contracts.normalizeBackgroundPreference(request),backgrounds[index+2].preference);
   }
   console.log("Validated two asset-free preferences with original background normalizer");
+  const [avatar,latest]=one("local-avatar-fixture:");
+  assert(contracts.Value.Check(contracts.UsersSetAvatarParamsSchema,{profileId:avatar.profile.id,mime:"image/png",avatarBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}));
+  assert.equal(avatar.avatarRevision,"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460-png");
+  assert.deepEqual(avatar.profile,latest.profile);
+  const storage=one("storage-metadata-example:");
+  assert(contracts.Value.Check(contracts.StorageLocationsListParamsSchema,{}));
+  assert(!contracts.Value.Check(contracts.StorageLocationsListParamsSchema,{probe:true}));
+  assert(contracts.Value.Check(contracts.StorageLocationsListResultSchema,storage.response));
+  assert.equal(storage.response.locations.length,2);
+  console.log("Validated closed parameters and populated storage metadata");
   const commands=one("local-command-inputs:");
   assert.equal(commands.length,3);
   for(const request of commands) {

@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 245
+- Rust method count: 248
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 245
-- Shared methods: 201
-- Coverage vs upstream: 35.89%
+- Rust method count: 248
+- Shared methods: 204
+- Coverage vs upstream: 36.43%
 
 ### Missing In Rust
 
@@ -278,7 +278,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.upload.begin`
 - `skills.upload.chunk`
 - `skills.upload.commit`
-- `storage.locations.list`
 - `storage.locations.probe`
 - `talk.catalog`
 - `talk.client.close`
@@ -329,7 +328,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
-- `tts.personas`
 - `tts.setPersona`
 - `tts.speak`
 - `ui.command`
@@ -362,7 +360,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.mentionable`
 - `users.merge`
 - `users.selectModelAccount`
-- `users.setAvatar`
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`
@@ -431,9 +428,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 245
-- Shared methods: 212
-- Coverage vs upstream: 36.12%
+- Rust method count: 248
+- Shared methods: 215
+- Coverage vs upstream: 36.63%
 
 ### Missing In Rust
 
@@ -707,7 +704,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.upload.begin`
 - `skills.upload.chunk`
 - `skills.upload.commit`
-- `storage.locations.list`
 - `storage.locations.probe`
 - `talk.catalog`
 - `talk.client.close`
@@ -760,7 +756,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
-- `tts.personas`
 - `tts.setPersona`
 - `tts.speak`
 - `ui.command`
@@ -794,7 +789,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `users.mentionable`
 - `users.merge`
 - `users.selectModelAccount`
-- `users.setAvatar`
 - `users.setRole`
 - `users.unlinkAuthProfile`
 - `users.unlinkChannelIdentity`
