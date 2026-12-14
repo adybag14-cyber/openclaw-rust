@@ -23,6 +23,7 @@ mod session_files;
 mod session_groups;
 mod session_list;
 mod session_ops;
+pub(crate) mod session_pins;
 pub(crate) mod session_streams;
 mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -180,6 +180,15 @@ impl RpcDispatcher {
         req: &RpcRequestFrame,
         stream: Option<&mut Streams>,
     ) -> RpcDispatchOutcome {
+        self.subscribe_with_pins(req, stream, &session_pins::View::Legacy)
+            .await
+    }
+    pub(crate) async fn subscribe_with_pins(
+        &self,
+        req: &RpcRequestFrame,
+        stream: Option<&mut Streams>,
+        pins: &session_pins::View,
+    ) -> RpcDispatchOutcome {
         let Some(stream) = stream else {
             return RpcDispatchOutcome::bad_request(
                 "subscriptions require a live authenticated v4 WebSocket",
@@ -193,7 +202,9 @@ impl RpcDispatcher {
             stream.receiver = Some(publisher.events.subscribe());
         }
         let baseline = publisher.next.load(Ordering::SeqCst);
-        let result = self.configure_subscription(req, stream, baseline).await;
+        let result = self
+            .configure_subscription(req, stream, baseline, pins)
+            .await;
         if stream.catalog.is_none() && stream.keys.is_empty() {
             stream.receiver = None;
         }
@@ -205,6 +216,7 @@ impl RpcDispatcher {
         req: &RpcRequestFrame,
         stream: &mut Streams,
         start: u64,
+        pins: &session_pins::View,
     ) -> RpcDispatchOutcome {
         let method = normalize(&req.method);
         if method == "sessions.subscribe" {
@@ -226,7 +238,7 @@ impl RpcDispatcher {
                     method: "sessions.list".into(),
                     params: Value::Object(params),
                 };
-                answer["list"] = match self.list_v4(&list).await {
+                answer["list"] = match self.list_with_pins(&list, pins).await {
                     RpcDispatchOutcome::Handled(value) => value,
                     other => return other,
                 };

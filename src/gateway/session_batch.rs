@@ -135,15 +135,15 @@ fn boolean(value: &Value, key: &str) -> Checked<Option<bool>> {
         .transpose()
 }
 
-struct Target {
-    key: String,
+pub(super) struct Target {
+    pub(super) key: String,
     session_id: Option<String>,
     category: Option<Option<String>>,
     marker: Option<Option<u64>>,
 }
 
 impl Target {
-    fn parse(value: &Value) -> Checked<Self> {
+    pub(super) fn parse(value: &Value) -> Checked<Self> {
         if !value
             .as_object()
             .is_some_and(|m| m.keys().all(|key| MATCH.contains(&key.as_str())))
@@ -161,7 +161,7 @@ impl Target {
         })
     }
 
-    fn matches(&self, row: &SessionEntry) -> bool {
+    pub(super) fn matches(&self, row: &SessionEntry) -> bool {
         self.session_id
             .as_ref()
             .is_none_or(|id| id == &row.session_id)

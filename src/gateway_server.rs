@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::gateway::local_chat::{companion, tasks};
-use crate::gateway::{questions, session_card};
+use crate::gateway::{questions, session_card, session_pins};
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
@@ -1534,6 +1534,17 @@ async fn handle_connection(
         } else {
             None
         };
+        let pins = if wire == Wire::V4 {
+            match connect_req.params.get("caps") {
+                None => false,
+                Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
+                    values.iter().any(|cap| cap == session_pins::CAPABILITY)
+                }
+                _ => return Err("invalid client capabilities"),
+            }
+        } else {
+            false
+        };
         let params: ConnectParamsPayload =
             serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
         let role = normalize_role(params.role.as_deref()).ok_or("invalid role")?;
@@ -1543,9 +1554,10 @@ async fn handle_connection(
             normalize_scopes(params.scopes),
             params.client,
             verified_key_id,
+            pins,
         ))
     });
-    let (role, scopes, client, verified_key_id) = match checked {
+    let (role, scopes, client, verified_key_id, pins) = match checked {
         Ok(value) => value,
         Err(reason) => {
             let details = if reason.starts_with("protocol mismatch") {
@@ -1562,6 +1574,10 @@ async fn handle_connection(
         }
     };
 
+    let personal_pins = pins && role == "operator";
+    let control_read_only = personal_pins
+        && client.as_ref().and_then(|c| c.id.as_deref()) == Some("openclaw-control-ui")
+        && !operator_scope_satisfied(&scopes, WRITE_SCOPE);
     let (out_tx, out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
     let live =
         heartbeat::Heartbeat::new(wire, &role, client.as_ref().and_then(|c| c.id.as_deref()));
@@ -1902,7 +1918,53 @@ async fn handle_connection(
                             }
                             continue;
                         }
-                        let outcome = if wire == Wire::V4
+                        let editing_pins =
+                            personal_pins && session_pins::edits(&method, &req.params);
+                        let viewing_pins = personal_pins
+                            && !editing_pins
+                            && matches!(
+                                method.as_str(),
+                                "sessions.list"
+                                    | "sessions.subscribe"
+                                    | "sessions.describe"
+                                    | "sessions.patch"
+                                    | "sessions.create"
+                            );
+                        let pins = if viewing_pins {
+                            session_pins::View::for_client(
+                                state.profiles.as_ref(),
+                                subscriptions.principal.as_ref(),
+                                control_read_only,
+                                &req.params,
+                            )
+                            .await
+                        } else {
+                            session_pins::View::Legacy
+                        };
+                        let mut outcome = if editing_pins {
+                            if let Some((store, actor)) = state
+                                .profiles
+                                .as_ref()
+                                .zip(subscriptions.principal.as_ref())
+                            {
+                                let guard = live_settings.clone();
+                                let expected = settings.auth.clone();
+                                let socket = out_tx.clone();
+                                store
+                                    .patch_pins(state.rpc.clone(), &req, actor, move || {
+                                        guard.try_lock_owned().ok().filter(|current| {
+                                            current.auth == expected && !socket.is_closed()
+                                        })
+                                    })
+                                    .await
+                            } else {
+                                RpcDispatchOutcome::Error {
+                                    code: 403,
+                                    message: "personal pins require a signed profile".into(),
+                                    details: None,
+                                }
+                            }
+                        } else if wire == Wire::V4
                             && role == "operator"
                             && companion::handles(&method)
                         {
@@ -1926,9 +1988,10 @@ async fn handle_connection(
                         ) {
                             state
                                 .rpc
-                                .handle_subscription(
+                                .subscribe_with_pins(
                                     &req,
                                     live_updates.then_some(&mut subscriptions),
+                                    &pins,
                                 )
                                 .await
                         } else if method == "system.info" && wire == Wire::V4 && role == "operator"
@@ -2031,11 +2094,18 @@ async fn handle_connection(
                                 .handle_sessions_describe(&req, subscriptions.principal.as_ref())
                                 .await
                         } else if wire == Wire::V4 && method == "sessions.list" {
-                            state.rpc.list_v4(&req).await
+                            state.rpc.list_with_pins(&req, &pins).await
                         } else {
                             state.rpc.handle_request(&req).await
                         };
-                        if (crate::gateway::local_profiles::handles(&method)
+                        if viewing_pins {
+                            if let RpcDispatchOutcome::Handled(result) = &mut outcome {
+                                pins.project_result(&state.rpc, &method, result).await;
+                            }
+                        }
+                        if (editing_pins
+                            || viewing_pins
+                            || crate::gateway::local_profiles::handles(&method)
                             || tasks::handles(&method)
                             || session_card::handles(&method)
                             || questions::handles(&method)
@@ -2053,7 +2123,9 @@ async fn handle_connection(
                         }
                         let response = match outcome {
                             RpcDispatchOutcome::Handled(result) => {
-                                state.rpc.invalidate_subscription_rows(&req, &result);
+                                if !editing_pins {
+                                    state.rpc.invalidate_subscription_rows(&req, &result);
+                                }
                                 let result = if wire == Wire::V4 && method == "models.list" {
                                     RpcDispatcher::public_model_catalog(result)
                                 } else {

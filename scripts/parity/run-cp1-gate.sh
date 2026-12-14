@@ -8,6 +8,7 @@ tests=(
   "gateway::local_chat::tests::"
   "gateway::local_chat::tasks::tests::"
   "gateway::local_chat::goals::tests::"
+  "gateway::session_pins::tests::"
   "gateway::session_card::tests::"
   "gateway::local_chat::companion::tests::"
   "gateway::local_profiles::themes::tests::"

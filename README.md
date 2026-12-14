@@ -17,6 +17,7 @@ This is a partial Rust implementation. The previous 100% result described an old
 gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
 counts exact names only; branches, plugins, providers and payload behavior need separate testing.
 
+- With signed profiles enabled, v4 clients that request `personal-session-pins` see their own pin order. Session patch RPCs still require `operator.admin`; private sidebar preferences are separate. [Profile behavior and limits](parity/modern-gateway.md#negotiated-personal-pins).
 - With signed local chat, start, pause, edit, resume and clear session goals. See [what stays in the transcript](parity/modern-gateway.md#explicit-local-goals).
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).

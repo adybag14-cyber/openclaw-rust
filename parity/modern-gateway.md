@@ -455,6 +455,48 @@ This does not open a microphone, invoke an agent or read another runtime's
 machine-state database. `chat.startup` and `chat.metadata` now use the same
 OpenAI model details and v4-safe projection as a detailed `models.list`.
 
+### Negotiated personal pins
+
+A v4 operator can opt into `caps: ["personal-session-pins"]` at connect
+time. In that mode `sessions.patch` and `sessions.patchMany` with a
+boolean `pinned` change the verified device's `ui.railShortcuts`
+preference. The existing Rust admin check for these patch RPCs is still
+required, as are configured profiles and a device signature. Do not mix
+a personal pin edit and a shared row edit. No authenticated profile means
+no pin edit or pin filter, **not** a fallback to a shared write.
+
+```js
+// On a signed connection with the cap, bind an edit to this incarnation.
+await client.request("sessions.patch", {
+  key, expectedSessionId: sessionId, expectedArchived: false, pinned: true,
+});
+const sidebar = await client.request("sessions.list", {
+  rowMode: "sidebar", pinned: true, limit: 20,
+});
+```
+
+- Pinning is limited to active, awake, root conversations in the supported
+  local main-agent namespaces. Batch preconditions are evaluated under
+  one row snapshot; missing or changed rows get individual errors.
+  Explicitly unpin an archived conversation to remove its shortcut.
+- Shortcut order controls the pinned section of updated-time pages. A
+  `session-rail:` entry is a separate shortcut, never an implicit pin.
+  The local 4 KiB preference limit still applies. Invalid stored arrays
+  must be repaired explicitly, not silently replaced.
+- Personal changes emit a profile preference notice only on an actual
+  commit. They do not update shared timestamps or invalidate other
+  operators' rows. List, initial subscription, description, create
+  replays and ordinary patch results omit shared pin timestamps. An
+  archived or snoozed row loses its effective pin until it returns.
+  Direct edits to the private rail via `users.prefs.set` require
+  `operator.write` or higher; they do not write a shared session.
+  A read-only Control UI device using a compact or sidebar list without
+  a pin filter gets a device-local roster without pin fields.
+- Clients without the capability retain the old shared pin behavior.
+  These are local device identities, not user-account aliases, hosted
+  member permissions, project shortcuts, archive undo or an automatic
+  migration of legacy pins.
+
 ### Local operators and discovery
 
 - An authenticated v4 socket can opt in to `sessions.subscribe` for
@@ -476,7 +518,7 @@ OpenAI model details and v4-safe projection as a detailed `models.list`.
   optional previews and conditional sidebar refresh via `ifRowsRevision`.
   Alternative orders are `activity` (latest retained text send or updated time)
   and `lastInteractionAt` (retained local user input, or zero); neither
-  inherits the shared pin order. Per-profile pin maps are not implemented.
+  inherits the sidebar pin order. See [negotiated personal pins](#negotiated-personal-pins).
   A changed page is resent in full. There are no computed owner facets,
   activity pulses or shared row dictionaries. Unsupported filters fail
   instead of leaking unrelated rows. A blank group selects ungrouped rows.
@@ -739,11 +781,12 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::session_pins::tests:: gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
 node scripts/parity/check-question-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-pin-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
 node scripts/parity/check-heartbeat.mjs "$OUT/trace.log" "$UPSTREAM"
 node scripts/parity/check-goal-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
 node scripts/parity/check-card-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
@@ -800,6 +843,48 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
 ./scripts/parity/build-scoreboard.ps1
 ```
+
+### December 14 personal sidebar verification
+
+On Windows GNU Rust 1.83.0, the locked default suite passed **568**
+tests and SQLite passed **572**. Both passed twice, excluding two opt-ins. We ran the
+GatewayClient opt-in separately on both profiles and both pins above.
+The external-provider test stayed off. Both feature sets passed
+`clippy --all-targets -- -D warnings` and optimized CLI checks. The
+authenticated loopback server ran two local text turns, retried a turn,
+read history and edited branches. This used a synthetic local model.
+Process-handle cleanup was tested, not graceful Windows Ctrl+C.
+
+Each feature set produced 145 passing trace tests. On each pinned
+checkout, 13 wire frames, 166 RPC results/events and four pin request
+examples passed the schema checks. The pin checker reads and verifies
+seven Git blobs from that revision. It runs the TypeScript navigation
+and pin-policy functions on 60 shortcut edits, 240 projected ranks and
+21 additional rank checks. The checks include archive state, a snooze
+expiry equality boundary, an off-rail key and child sessions. They
+do not cover hosted identities or arbitrary parent/child topologies.
+
+Five simultaneous v4 connections covered an owner, a second read-only
+tab on the same identity, a different administrator, an older client
+and a token-authenticated operator without a device proof. The test
+checked cross-profile isolation, initial subscriptions, stale targets,
+mixed personal/shared edits, two preference notices, batch failures,
+and a repeated create request after a legacy client pinned the row.
+The additional profile tests cover reopening, failed commits and two
+concurrent additions. The method-name counts did not change.
+
+A follow-up against [39ac427](https://github.com/openclaw/openclaw/tree/39ac427f0a0835424dce32c1cdd18d0d96791512)
+(10:20:48 UTC, December 14) found 1,813 changed paths from ae9d98c,
+but no change to protocol 4 or the 587 core descriptor records.
+We separately bundled the client, schemas and overview reducer at that
+commit. Both feature sets passed the client exercise above, the same
+13 wire and 166 result samples, eight model profiles, two request
+samples, 32 tariff cases and 18 overview selections. These are checks
+on the same local fixtures, not independent traffic samples.
+This does **not** repin the general suite or implement new upstream
+features. For example, the newer usage schema allows an `activity`
+projection; Rust does not infer creator attribution from a device or
+provide that projection. Remote worker steering is not supported.
 
 ### December 14 goals, cards, playback and transport
 

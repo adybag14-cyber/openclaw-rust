@@ -527,14 +527,19 @@ for (const [deviceIdentity, scope] of [
 
 // The same real socket can resolve a question while waitAnswer is pending.
 // A second operator with a different key must not see it, even as an admin.
-async function questionPeer(scopes, device, pubKey) {
+async function questionPeer(scopes, device, pubKey, caps=[]) {
   const ready = Promise.withResolvers();
   const notices = [];
+  const railNotices = [];
   const peer = new GatewayClient({
     url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
-    platform:"linux", scopes, deviceIdentity:device,
+    platform:"linux", scopes, deviceIdentity:device, caps,
     onHelloOk:ready.resolve, onConnectError:ready.reject, requestTimeoutMs:5000,
-    onEvent:e=>{if (e.event.startsWith("question.")) notices.push(e);},
+    onEvent:e=>{
+      if (e.event.startsWith("question.")) notices.push(e);
+      if (e.event==="sessions.changed" ||
+          (e.event==="users.prefs.changed" && e.payload.keys.includes("ui.railShortcuts"))) railNotices.push(e);
+    },
     hostDeps:{
       signDevicePayload:(key,payload)=>sign(null,Buffer.from(payload),key).toString("base64url"),
       publicKeyRawBase64UrlFromPem:()=>pubKey.toString("base64url"),
@@ -543,7 +548,7 @@ async function questionPeer(scopes, device, pubKey) {
   const timer = setTimeout(()=>ready.reject(new Error("question client timeout")),8000);
   try {
     peer.start();
-    return {peer, hello:await ready.promise,notices};
+    return {peer, hello:await ready.promise,notices,railNotices};
   } catch (error) {
     await peer.stopAndWait({timeoutMs:2000});
     throw error;
@@ -595,4 +600,80 @@ try {
   console.log("GatewayClient v4: private questions, concurrent wait/resolve, and isolation OK");
 } finally {
   await Promise.all(peers.map(p=>p.peer.stopAndWait({timeoutMs:2000})));
+}
+
+// Run separate connections to prove this is a negotiated behavior,
+// including what an administrator with another identity can observe.
+const pinPeers=[];
+try {
+  for (const [device,raw,caps,scope] of [
+    [identity,pub,["personal-session-pins"],"operator.admin"],
+    [identity,pub,["personal-session-pins"],"operator.read"],
+    [outsider,secondKey,["personal-session-pins"],"operator.admin"],
+    [identity,pub,[],"operator.admin"],
+    [null,pub,["personal-session-pins"],"operator.admin"],
+  ]) {
+    pinPeers.push(await questionPeer([scope],device,raw,caps));
+  }
+  const [owner,reader,foreign,legacy,anonymous]=pinPeers;
+  const {key,sessionId}=billedSession;
+  const list={rowMode:"sidebar",pinned:true};
+  const byPin=async p=>(await p.peer.request("sessions.list",list)).sessions.map(row=>row.key);
+  const patch={key,expectedSessionId:sessionId,pinned:true};
+  await assert.rejects(anonymous.peer.request("sessions.patch",patch),/signed profile/i);
+  await assert.rejects(anonymous.peer.request("sessions.list",list),/signed profile/i);
+  await assert.rejects(reader.peer.request("sessions.patch",patch),/scope/i);
+  await assert.rejects(reader.peer.request("users.prefs.set",{entries:{"ui.railShortcuts":[]}}),/operator.write/i);
+  await assert.rejects(owner.peer.request("sessions.patch",{...patch,category:"Shared"}),/separate/i);
+  await assert.rejects(owner.peer.request("sessions.patch",{...patch,expectedSessionId:"stale"}));
+  const before=await owner.peer.request("sessions.list",{rowMode:"sidebar"});
+  assert(!before.sessions.some(row=>row.pinned===true));
+  const other=await foreign.peer.request("sessions.list",{rowMode:"sidebar"});
+  await foreign.peer.request("sessions.subscribe",{rowMode:"sidebar"});
+  const pinned=await owner.peer.request("sessions.patch",patch);
+  assert.equal(pinned.entry.pinned,true);
+  assert.equal(pinned.entry.sessionId,sessionId);
+  assert(!Object.hasOwn(pinned.entry,"pinnedAt"));
+  assert.deepEqual(await byPin(reader),[key]);
+  const described=(await reader.peer.request("sessions.describe",{key})).session;
+  assert.equal(described.pinned,true);
+  assert(!Object.hasOwn(described,"pinnedAt"));
+  assert.equal((await reader.peer.request("sessions.subscribe",list)).list.sessions[0].key,key);
+  const fresh=await owner.peer.request("sessions.list",{rowMode:"sidebar",ifRowsRevision:before.rowsRevision});
+  assert.notEqual(fresh.rowsRevision,before.rowsRevision);
+  assert.equal(fresh.sessions[0].key,key);
+  assert.equal((await foreign.peer.request("sessions.list",{rowMode:"sidebar",ifRowsRevision:other.rowsRevision})).rowsUnchanged,true);
+  assert.deepEqual(await byPin(foreign),[]);
+  assert.deepEqual(await byPin(legacy),[]);
+  const prefs=(await owner.peer.request("users.prefs.get",{keys:["ui.railShortcuts"]})).entries;
+  assert.deepEqual(prefs["ui.railShortcuts"],["route:cron","route:plugins","route:usage","session:"+key]);
+  const edits=await owner.peer.request("sessions.patchMany",{
+    targets:[{key,expectedSessionId:sessionId},{key:"agent:main:session:unavailable"}],patch:{pinned:false},
+  });
+  assert.deepEqual(edits.outcomes.map(item=>item.ok),[true,false]);
+  assert.deepEqual(await byPin(reader),[]);
+  assert.deepEqual(foreign.railNotices,[]);
+  for (let i=0; i<100 && owner.railNotices.length<2; i++) {
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.deepEqual(owner.railNotices.map(e=>e.event),["users.prefs.changed","users.prefs.changed"]);
+  // A create retry projects an existing row. A shared pin from a legacy
+  // socket must not override the requesting profile on that route either.
+  await legacy.peer.request("sessions.patch",patch);
+  const draft={ displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
+  const existing=(await legacy.peer.request("sessions.create",draft)).entry;
+  assert.equal(existing.sessionId,sessionId);
+  assert.equal(existing.pinned,true);
+  assert(Number.isSafeInteger(existing.pinnedAt));
+  for (const client of [owner,foreign,anonymous]) {
+    const adopted=(await client.peer.request("sessions.create",draft)).entry;
+    assert.equal(adopted.sessionId,sessionId);
+    assert.equal(adopted.pinned,client===anonymous?undefined:false);
+    assert(!Object.hasOwn(adopted,"pinnedAt"));
+  }
+  assert.deepEqual(await byPin(legacy),[key]);
+  assert.deepEqual(await byPin(owner),[]);
+  console.log("GatewayClient v4: negotiated personal pins, same-device view, stale/edit guards and private notices OK");
+} finally {
+  await Promise.all(pinPeers.map(p=>p.peer.stopAndWait({timeoutMs:2000})));
 }

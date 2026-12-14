@@ -214,6 +214,128 @@ impl Store {
             .and_then(|p| p.display_name.clone())
     }
 
+    fn commit(
+        current: &mut Disk,
+        next: Disk,
+        id: &str,
+        path: &Path,
+        online: &presence::Registry,
+    ) -> Checked<()> {
+        let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
+        if bytes.len() > LIMIT {
+            return Err(unavailable());
+        }
+        match Disk::load(path)? {
+            None if current.profiles.is_empty() => {}
+            Some(saved) if saved == *current => {}
+            _ => return Err(unavailable()),
+        }
+        crate::atomic_snapshot::replace(path, &bytes).map_err(|_| unavailable())?;
+        // Publish only after the atomic write, while still holding the
+        // transaction lock. No false events on conflict or no-op.
+        let before = current.profiles.get(id).map(|p| &p.prefs);
+        let after = &next.profiles[id].prefs;
+        let mut changed = after
+            .iter()
+            .filter(|(k, v)| before.and_then(|prefs| prefs.get(*k)) != Some(*v))
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>();
+        if let Some(old) = before {
+            changed.extend(
+                old.keys()
+                    .filter(|k| !after.contains_key(*k))
+                    .map(String::as_str),
+            );
+        }
+        changed.sort_unstable();
+        online.preferences_changed(id, changed);
+        *current = next;
+        Ok(())
+    }
+
+    pub(super) async fn pin_view(&self, principal: &Principal) -> session_pins::View {
+        let disk = self.state.lock().await;
+        let id = disk.identity(principal);
+        let raw = disk
+            .profiles
+            .get(&id)
+            .and_then(|p| p.prefs.get(session_pins::PREFERENCE));
+        match raw {
+            Some(Value::Array(v)) => session_pins::View::personal(v),
+            None => session_pins::View::personal(&[]),
+            Some(_) => session_pins::View::Hidden,
+        }
+    }
+
+    // This is intentionally separate from a shared session patch. Hold
+    // the profile transaction and the current rows through the atomic
+    // profile replacement. No session write or roster broadcast occurs.
+    pub(crate) async fn patch_pins<G: Send + 'static>(
+        &self,
+        rpc: Arc<RpcDispatcher>,
+        req: &RpcRequestFrame,
+        principal: &Principal,
+        authority: impl FnOnce() -> Option<G> + Send + 'static,
+    ) -> RpcDispatchOutcome {
+        // Preserve this gateway's stricter sessions.patch/patchMany guard.
+        if !principal.admin {
+            return RpcDispatchOutcome::bad_request("personal pin edits require operator.admin");
+        }
+        let mutation = match session_pins::Mutation::parse(req) {
+            Ok(m) => m,
+            Err(e) => return e,
+        };
+        if rpc.sync_session_runtime_from_config().await.is_err() {
+            return unavailable();
+        }
+        let mut current = self.state.clone().lock_owned().await;
+        let id = current.identity(principal);
+        let path = self.path.clone();
+        let online = self.online.clone();
+        let result = tokio::task::spawn_blocking(move || -> Checked<Value> {
+            // Never wait for a row or for a live policy lock while holding
+            // the profile guard. A concurrent switch must retry, not commit
+            // against a different session incarnation.
+            let _runtime = rpc.sessions.runtime.try_lock().map_err(|_| unavailable())?;
+            let rows = rpc.sessions.entries.try_lock().map_err(|_| unavailable())?;
+            let _current = authority().ok_or_else(unavailable)?;
+            let (keys, response) = mutation.select(&rows)?;
+            if keys.is_empty() {
+                return Ok(response);
+            }
+            let raw = current
+                .profiles
+                .get(&id)
+                .and_then(|p| p.prefs.get(session_pins::PREFERENCE));
+            let entries = raw
+                .map(|v| v.as_array().map(Vec::as_slice).ok_or_else(invalid))
+                .transpose()?;
+            if entries.is_none() && !mutation.pinned {
+                return Ok(response);
+            }
+            let updated = session_pins::edit(entries, &keys, mutation.pinned);
+            if entries.is_some_and(|v| v == updated.as_slice()) {
+                return Ok(response);
+            }
+            let mut next = current.clone();
+            let profile = next.profiles.entry(id.clone()).or_insert_with(Profile::new);
+            profile
+                .prefs
+                .insert(session_pins::PREFERENCE.into(), Value::Array(updated));
+            if !next.valid() {
+                return Err(invalid());
+            }
+            Self::commit(&mut current, next, &id, &path, &online)?;
+            Ok(response)
+        })
+        .await;
+        match result {
+            Ok(Ok(v)) => RpcDispatchOutcome::Handled(v),
+            Ok(Err(e)) => e,
+            Err(_) => unavailable(),
+        }
+    }
+
     async fn execute(&self, principal: &Principal, action: Action) -> Checked<Value> {
         let mut current = self.state.clone().lock_owned().await;
         let id = current.identity(principal);
@@ -230,36 +352,7 @@ impl Store {
             let online = self.online.clone();
             let path = self.path.clone();
             tokio::task::spawn_blocking(move || {
-                let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
-                if bytes.len() > LIMIT {
-                    return Err(unavailable());
-                }
-                match Disk::load(&path)? {
-                    None if current.profiles.is_empty() => {}
-                    Some(saved) if saved == *current => {}
-                    _ => return Err(unavailable()),
-                }
-                crate::atomic_snapshot::replace(&path, &bytes).map_err(|_| unavailable())?;
-                // Publish only after the atomic write, while still holding the
-                // transaction lock. No false events on conflict or no-op.
-                let before = current.profiles.get(&id).map(|p| &p.prefs);
-                let after = &next.profiles[&id].prefs;
-                let mut changed = after
-                    .iter()
-                    .filter(|(k, v)| before.and_then(|prefs| prefs.get(*k)) != Some(*v))
-                    .map(|(k, _)| k.as_str())
-                    .collect::<Vec<_>>();
-                if let Some(old) = before {
-                    changed.extend(
-                        old.keys()
-                            .filter(|k| !after.contains_key(*k))
-                            .map(String::as_str),
-                    );
-                }
-                changed.sort_unstable();
-                online.preferences_changed(&id, changed);
-                *current = next;
-                Ok(())
+                Self::commit(&mut current, next, &id, &path, &online)
             })
             .await
             .map_err(|_| unavailable())??;
@@ -459,6 +552,11 @@ impl Action {
                 json!({"status":"ok","entries":entries})
             }
             Self::Set(values, expected) => {
+                if !actor.writer && !admin && values.contains_key(session_pins::PREFERENCE) {
+                    return Err(RpcDispatchOutcome::bad_request(
+                        "rail changes require operator.write",
+                    ));
+                }
                 if !actor.writer && !admin && values.keys().any(|key| themes::is_appearance(key)) {
                     return Err(RpcDispatchOutcome::bad_request(
                         "appearance changes require operator.write",

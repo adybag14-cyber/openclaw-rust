@@ -9,6 +9,7 @@ assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
   "system-info-fixture:": ["SystemInfo"],
+  "pin-results:": ["SessionsPatchMany","SessionRowSchema","SessionRowSchema"],
   "card-results:": [
     "ProgressCardPut", "ProgressCardChangedEventSchema", "ProgressCardGet",
     "ProgressCardPut", "ProgressCardChangedEventSchema", "ProgressCardPut",
@@ -74,6 +75,14 @@ for (const input of inputs) {
     assert.equal(found.length,1,marker);
     return JSON.parse(found[0].split(marker)[1]);
   };
+  const pins = one("pin-requests:");
+  assert.equal(pins.length,4);
+  for (const [index,request] of pins.entries()) {
+    const schema = index === 1 ? contracts.SessionsPatchManyParamsSchema :
+      index === 3 ? contracts.SessionsListParamsSchema : contracts.SessionsPatchParamsSchema;
+    assert(schema && contracts.Value.Check(schema, request), "pin request " + index);
+  }
+  console.log("Validated", pins.length, "personal pin requests");
   const cards = one("card-requests:");
   assert.equal(cards.length, 5);
   for (const [index, request] of cards.entries()) {

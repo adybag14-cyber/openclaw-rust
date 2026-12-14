@@ -15,6 +15,7 @@ struct Filter {
     #[serde(default)]
     snoozed_only: bool,
     sort_by: Option<String>,
+    pinned: Option<bool>,
     label: Option<String>,
     group: Option<String>,
     agent_id: Option<String>,
@@ -156,7 +157,12 @@ pub(super) fn times(entry: &SessionEntry) -> (Option<u64>, Option<u64>) {
     }
     (activity, interaction)
 }
-fn rank(entry: &SessionEntry, order: Option<&str>) -> (u64, u64) {
+fn rank(
+    entry: &SessionEntry,
+    order: Option<&str>,
+    pins: &session_pins::View,
+    now: u64,
+) -> (u64, u64) {
     match order {
         Some("activity") => (0, times(entry).0.unwrap_or(entry.updated_at_ms)),
         Some("lastInteractionAt") => (0, times(entry).1.unwrap_or_default()),
@@ -167,11 +173,7 @@ fn rank(entry: &SessionEntry, order: Option<&str>) -> (u64, u64) {
                 .is_none_or(|s| s.trim().is_empty())
                 && !is_subagent_session_key(&entry.key);
             (
-                if pinnable {
-                    entry.sidebar.shared_pin()
-                } else {
-                    0
-                },
+                if pinnable { pins.rank(entry, now) } else { 0 },
                 entry.updated_at_ms,
             )
         }
@@ -179,11 +181,24 @@ fn rank(entry: &SessionEntry, order: Option<&str>) -> (u64, u64) {
 }
 impl RpcDispatcher {
     pub(crate) async fn list_v4(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        self.list_with_pins(req, &session_pins::View::Legacy).await
+    }
+
+    pub(crate) async fn list_with_pins(
+        &self,
+        req: &RpcRequestFrame,
+        pins: &session_pins::View,
+    ) -> RpcDispatchOutcome {
         let filter = match self.session_params::<Filter>(req).await {
             Ok(input) if input.validate() => input,
             Ok(_) => return invalid(),
             Err(error) => return error,
         };
+        if filter.pinned.is_some() && !pins.may_filter() {
+            return RpcDispatchOutcome::bad_request(
+                "personal pin filters require a signed profile",
+            );
+        }
         let limit = filter.limit.unwrap_or(200).min(1000);
         let offset = filter.offset.unwrap_or_default();
         let now = now_ms();
@@ -197,12 +212,17 @@ impl RpcDispatcher {
         let mut rows = guard
             .values()
             .filter(|e| filter.includes(e, now, &q))
+            .filter(|e| {
+                filter
+                    .pinned
+                    .is_none_or(|pin| pin == (pins.rank(e, now) > 0))
+            })
             .collect::<Vec<_>>();
         // Compute the bounded history projection once per candidate, never
-        // once per comparator call. Only updated-time pages use shared pins.
+        // once per comparator call. Pin order applies to updated-time pages.
         rows.sort_by_cached_key(|e| {
             (
-                std::cmp::Reverse(rank(e, filter.sort_by.as_deref())),
+                std::cmp::Reverse(rank(e, filter.sort_by.as_deref(), pins, now)),
                 e.key.as_str(),
             )
         });
@@ -217,6 +237,7 @@ impl RpcDispatcher {
                     filter.include_derived_titles,
                     filter.include_last_message,
                 );
+                pins.present(pins.rank(e, now), &mut item);
                 if let Some(mode) = &filter.row_mode {
                     item["rowMode"] = json!(mode);
                 }

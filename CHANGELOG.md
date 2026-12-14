@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Highlights
+- Respect negotiated personal session pins in protocol 4. Signed profiles can pin the same chat independently without changing shared pins for older clients.
 - Schedule queued voice playback by elapsed time, not wall time. A clock adjustment cannot skip a clip or prolong the queue, and a late arrival no longer inherits an expired deadline.
 - Add explicit signed local goal changes and guarded text-only resume. Keep structured goals device-bound while retaining prompts as ordinary transcript entries.
 - Save and replace signed-device progress cards, refuse stale clears and emit revision-only notifications.
