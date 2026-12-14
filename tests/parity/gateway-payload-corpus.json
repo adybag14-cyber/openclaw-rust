@@ -527,7 +527,7 @@
       }
     },
     {
-      "name": "update.run returns restart sentinel delivery hints",
+      "name": "update.run explicitly skips unmanaged installations without scheduling a restart",
       "request": {
         "id": "req-update-run-parity",
         "method": "update.run",
@@ -543,28 +543,27 @@
         "checks": [
           {
             "path": "/ok",
-            "equals": true
+            "equals": false
           },
           {
             "path": "/result/status",
-            "equals": "ok"
+            "equals": "skipped"
           },
           {
-            "path": "/restart/delayMs",
-            "equals": 2500
+            "path": "/result/reason",
+            "equals": "unmanaged-package-install"
           },
           {
-            "path": "/sentinel/path",
-            "kind": "string",
-            "startsWith": "memory://restart-sentinel/update-"
+            "path": "/code",
+            "equals": "unmanaged-package-install"
           },
           {
-            "path": "/sentinel/payload/threadId",
-            "equals": "42"
+            "path": "/message",
+            "equals": "Update this installation with its original installation method."
           },
           {
-            "path": "/sentinel/payload/deliveryContext/channel",
-            "equals": "discord"
+            "path": "/runId",
+            "kind": "null"
           }
         ]
       }

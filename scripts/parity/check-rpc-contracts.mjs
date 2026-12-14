@@ -53,6 +53,7 @@ const groups = {
   "cron-history-fixture:": Array(3).fill("CronHistory"),
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
   "file-browser-fixture:": Array(8).fill("SessionsFilesList"),
+  "local-update-status-fixture:": Array(5).fill("UpdateStatus"),
   "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],
   "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
   "users-fixture:": ["UsersSelf","UsersSetDisplayName","UsersList","UsersPrefsSet","UsersPrefsSet","UsersPrefsGet","UsersPersonalFileGet","UsersPersonalFileSet","UsersPersonalFileGet"],

@@ -92,7 +92,7 @@ pub(crate) fn handles(name: &str) -> bool {
     normalize(name) == "sessions.storage.status"
 }
 
-fn local_only(cfg: &Value) -> bool {
+pub(super) fn local_only(cfg: &Value) -> bool {
     let allowlist = cfg.pointer("/agents/list");
     if cfg.get("agents").is_some_and(|v| !v.is_object())
         || cfg.get("session").is_some_and(|v| !v.is_object())

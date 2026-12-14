@@ -32,7 +32,7 @@ fn valid_label(s: &str) -> bool {
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
 }
 
-fn project(method: &str, cfg: &Value) -> Option<Value> {
+pub(super) fn project(method: &str, cfg: &Value) -> Option<Value> {
     if cfg.pointer("/agents/ownership").is_some()
         || cfg.pointer("/gateway/roles/definitions").is_some()
     {
@@ -106,9 +106,12 @@ impl RpcDispatcher {
             return unavailable();
         }
         let config = self.config.state.lock().await;
-        let Some(result) = project(&req.method, &config.config) else {
+        let Some(mut result) = project(&req.method, &config.config) else {
             return unavailable();
         };
+        if normalize(&req.method) == "tts.personas" {
+            self.tts.state.lock().await.persona.project(&mut result);
+        }
         let Some(_authority) = authority() else {
             return unavailable();
         };

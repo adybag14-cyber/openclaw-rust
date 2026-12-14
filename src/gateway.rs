@@ -23,13 +23,16 @@ mod session_catalog;
 pub(crate) mod session_feedback;
 mod session_files;
 mod session_groups;
+pub(crate) mod session_hover;
 mod session_list;
 mod session_ops;
 pub(crate) mod session_pins;
 pub(crate) mod session_storage;
 pub(crate) mod session_streams;
+pub(crate) mod speech_choice;
 mod speech_personas;
 pub(crate) mod tool_usage;
+pub(crate) mod update_state;
 mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -431,6 +434,18 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "tts.setpersona",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "controlui.sessionpreview",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "tts.personas",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -633,6 +648,12 @@ impl MethodRegistry {
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
+                },
+                MethodSpec {
+                    name: "update.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
                 },
                 MethodSpec {
                     name: "update.run",
@@ -1941,6 +1962,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "tools.effective",
     "tools.catalog",
     "storage.locations.list",
+    "tts.setPersona",
+    "controlUi.sessionPreview",
     "tts.personas",
     "audit.list",
     "audit.activity.list",
@@ -1989,6 +2012,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "cron.history",
     "channels.status",
     "channels.logout",
+    "update.status",
     "update.run",
     "web.login.start",
     "web.login.wait",
@@ -2501,7 +2525,10 @@ impl RpcDispatcher {
             // Reject locally rather than delegating to the fallback dispatcher.
             "storage.locations.list"
             | "tts.personas"
+            | "tts.setpersona"
+            | "controlui.sessionpreview"
             | "sessions.storage.status"
+            | "update.status"
             | "toolusage.status"
             | "toolusage.import"
             | "toolusage.reset"
@@ -2593,7 +2620,7 @@ impl RpcDispatcher {
             }
             "channels.status" => self.handle_channels_status(req).await,
             "channels.logout" => self.handle_channels_logout(req).await,
-            "update.run" => self.handle_update_run(req).await,
+            "update.run" => update_state::run(req),
             "web.login.start" => self.handle_web_login_start(req).await,
             "web.login.wait" => self.handle_web_login_wait(req).await,
             "auth.oauth.providers" => self.handle_auth_oauth_providers(req).await,
@@ -6672,87 +6699,6 @@ impl RpcDispatcher {
             "loggedOut": logged_out,
             "envToken": false,
             "supported": true
-        }))
-    }
-
-    async fn handle_update_run(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        let params = match decode_params::<UpdateRunParams>(&req.params) {
-            Ok(v) => v,
-            Err(err) => {
-                return RpcDispatchOutcome::bad_request(format!(
-                    "invalid update.run params: {err}"
-                ));
-            }
-        };
-
-        let session_key = normalize_optional_text(params.session_key, 256);
-        let note = normalize_optional_text(params.note, 512);
-        let restart_delay_ms = params.restart_delay_ms.unwrap_or(0);
-        let timeout_ms = params
-            .timeout_ms
-            .map(|value| value.max(1_000))
-            .unwrap_or(30_000);
-        let (delivery_context, thread_id) = extract_update_delivery_info(session_key.as_deref());
-
-        let step = json!({
-            "name": "noop",
-            "command": "rust-agent restart sentinel",
-            "cwd": ".",
-            "durationMs": 0,
-            "log": {
-                "stdoutTail": Value::Null,
-                "stderrTail": Value::Null,
-                "exitCode": 0
-            }
-        });
-        let result = json!({
-            "status": "ok",
-            "mode": "rust-parity",
-            "root": "memory://openclaw-rust-agent",
-            "before": Value::Null,
-            "after": Value::Null,
-            "steps": [step.clone()],
-            "durationMs": 0
-        });
-        let sentinel_payload = json!({
-            "kind": "update",
-            "status": "ok",
-            "ts": now_ms(),
-            "sessionKey": session_key,
-            "deliveryContext": delivery_context,
-            "threadId": thread_id,
-            "message": note,
-            "doctorHint": "Run `openclaw doctor --non-interactive` after restart.",
-            "stats": {
-                "mode": "rust-parity",
-                "root": "memory://openclaw-rust-agent",
-                "before": Value::Null,
-                "after": Value::Null,
-                "steps": [step],
-                "reason": Value::Null,
-                "durationMs": 0,
-                "timeoutMs": timeout_ms
-            }
-        });
-        let sentinel_path = format!("memory://restart-sentinel/update-{}", now_ms());
-        self.system
-            .log_line(format!(
-                "update.run status=ok restartDelayMs={restart_delay_ms}"
-            ))
-            .await;
-        RpcDispatchOutcome::Handled(json!({
-            "ok": true,
-            "result": result,
-            "restart": {
-                "scheduled": true,
-                "delayMs": restart_delay_ms,
-                "reason": "update.run",
-                "signal": "SIGUSR1"
-            },
-            "sentinel": {
-                "path": sentinel_path,
-                "payload": sentinel_payload
-            }
         }))
     }
 
@@ -11735,6 +11681,7 @@ struct TtsRegistry {
 
 #[derive(Debug, Clone)]
 struct TtsState {
+    persona: speech_choice::Preference,
     enabled: bool,
     auto_mode: String,
     provider: String,
@@ -11745,6 +11692,7 @@ impl TtsRegistry {
     fn new() -> Self {
         Self {
             state: Mutex::new(TtsState {
+                persona: speech_choice::Preference::Inherit,
                 enabled: false,
                 auto_mode: "off".to_owned(),
                 provider: "edge".to_owned(),
@@ -25048,24 +24996,6 @@ fn oauth_token_preview(token: Option<&String>) -> Option<String> {
     let prefix = &token[..4];
     let suffix = &token[token.len().saturating_sub(4)..];
     Some(format!("{prefix}...{suffix}"))
-}
-
-fn extract_update_delivery_info(session_key: Option<&str>) -> (Option<Value>, Option<String>) {
-    let Some(session_key) = session_key else {
-        return (None, None);
-    };
-    let parsed = parse_session_key(session_key);
-    let mut delivery = serde_json::Map::new();
-    if let Some(channel) = parsed.channel {
-        delivery.insert("channel".to_owned(), Value::String(channel));
-    }
-    if let Some(to) = parsed.scope_id {
-        delivery.insert("to".to_owned(), Value::String(to));
-    }
-    (
-        (!delivery.is_empty()).then_some(Value::Object(delivery)),
-        parsed.topic_id,
-    )
 }
 
 fn json_value_as_bool(value: &Value) -> Option<bool> {
@@ -45081,42 +45011,16 @@ mod tests {
         };
         match dispatcher.handle_request(&update).await {
             RpcDispatchOutcome::Handled(payload) => {
-                assert_eq!(
-                    payload.pointer("/ok").and_then(serde_json::Value::as_bool),
-                    Some(true)
-                );
-                assert_eq!(
-                    payload
-                        .pointer("/result/status")
-                        .and_then(serde_json::Value::as_str),
-                    Some("ok")
-                );
-                assert_eq!(
-                    payload
-                        .pointer("/restart/delayMs")
-                        .and_then(serde_json::Value::as_u64),
-                    Some(2500)
-                );
-                assert_eq!(
-                    payload
-                        .pointer("/sentinel/payload/threadId")
-                        .and_then(serde_json::Value::as_str),
-                    Some("42")
-                );
-                assert_eq!(
-                    payload
-                        .pointer("/sentinel/payload/deliveryContext/channel")
-                        .and_then(serde_json::Value::as_str),
-                    Some("discord")
-                );
-                assert_eq!(
-                    payload
-                        .pointer("/sentinel/payload/doctorHint")
-                        .and_then(serde_json::Value::as_str),
-                    Some("Run `openclaw doctor --non-interactive` after restart.")
-                );
+                assert_eq!(payload["ok"], false);
+                assert_eq!(payload["result"]["status"], "skipped");
+                assert_eq!(payload["code"], "unmanaged-package-install");
+                assert_eq!(payload.get("runId"), Some(&serde_json::Value::Null));
+                for key in ["restart", "sentinel", "handoff", "deliveryContext"] {
+                    assert!(payload.get(key).is_none());
+                }
+                assert!(!payload.to_string().contains("rollout"));
             }
-            _ => panic!("expected update.run handled"),
+            _ => panic!("expected an explicit unmanaged refusal"),
         }
 
         let invalid_web_start = RpcRequestFrame {

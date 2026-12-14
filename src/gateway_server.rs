@@ -69,6 +69,7 @@ const PAIRING_METHODS: &[&str] = &[
 ];
 const READ_METHODS: &[&str] = &[
     "storage.locations.list",
+    "controlui.sessionpreview",
     "tts.personas",
     "audit.list",
     "audit.activity.list",
@@ -219,6 +220,7 @@ const WRITE_METHODS: &[&str] = &[
     "tts.disable",
     "tts.convert",
     "tts.setprovider",
+    "tts.setpersona",
     "edge.finetune.run",
     "voicewake.set",
     "node.invoke",
@@ -851,7 +853,10 @@ fn legacy_methods() -> Vec<&'static str> {
             ) && !crate::gateway::local_profiles::is_discovery(&name)
                 && name != "users.setavatar"
                 && !crate::gateway::local_chat::audit::handles(&name)
+                && !crate::gateway::session_hover::handles(&name)
+                && !crate::gateway::speech_choice::handles(&name)
                 && !crate::gateway::catalog_reads::handles(&name)
+                && !crate::gateway::update_state::handles(&name)
                 && !crate::gateway::session_storage::handles(&name)
                 && !crate::gateway::tool_usage::handles(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
@@ -872,7 +877,10 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
     }
     if matches!(auth, ResolvedGatewayAuth::None)
         && (gateway_catalog::retirement(name).is_some()
+            || crate::gateway::session_hover::handles(name)
+            || crate::gateway::speech_choice::handles(name)
             || crate::gateway::catalog_reads::handles(name)
+            || crate::gateway::update_state::handles(name)
             || crate::gateway::session_storage::handles(name)
             || crate::gateway::tool_usage::handles(name))
     {
@@ -1771,12 +1779,16 @@ async fn handle_connection(
                     && (!questions::handles(&normalize_method(name)) || questions.is_some())
                     && (!crate::gateway::local_chat::audit::handles(name)
                         || (principal.is_some() && local_chat.is_some()))
-                    && (!(crate::gateway::session_storage::handles(name)
+                    && (!(crate::gateway::update_state::handles(name)
+                        || crate::gateway::session_storage::handles(name)
                         || crate::gateway::tool_usage::handles(name))
                         || principal.as_ref().is_some_and(|p| p.admin))
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
+                    && (!crate::gateway::session_hover::handles(name) || principal.is_some())
+                    && (!crate::gateway::speech_choice::handles(name)
+                        || principal.as_ref().is_some_and(|p| p.writer || p.admin))
                     && (!crate::gateway::catalog_reads::handles(name) || principal.is_some())
                     && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
@@ -2148,6 +2160,36 @@ async fn handle_connection(
                                         .filter(|guard| guard.auth == settings.auth)
                                 })
                                 .await
+                        } else if crate::gateway::speech_choice::handles(&method) {
+                            state
+                                .rpc
+                                .speech_choice(&req, subscriptions.principal.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|guard| guard.auth == settings.auth)
+                                })
+                                .await
+                        } else if crate::gateway::session_hover::handles(&method) {
+                            state
+                                .rpc
+                                .session_hover(&req, subscriptions.principal.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|guard| guard.auth == settings.auth)
+                                })
+                                .await
+                        } else if crate::gateway::update_state::handles(&method) {
+                            state
+                                .rpc
+                                .update_status(&req, subscriptions.principal.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|guard| guard.auth == settings.auth)
+                                })
+                                .await
                         } else if crate::gateway::session_storage::handles(&method) {
                             state
                                 .rpc
@@ -2290,7 +2332,10 @@ async fn handle_connection(
                             || viewing_pins
                             || crate::gateway::local_profiles::handles(&method)
                             || crate::gateway::local_chat::audit::handles(&method)
+                            || crate::gateway::session_hover::handles(&method)
+                            || crate::gateway::speech_choice::handles(&method)
                             || crate::gateway::catalog_reads::handles(&method)
+                            || crate::gateway::update_state::handles(&method)
                             || crate::gateway::session_storage::handles(&method)
                             || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
@@ -2607,12 +2652,15 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
     if (crate::gateway::local_chat::audit::handles(method)
+        || crate::gateway::session_hover::handles(method)
+        || crate::gateway::speech_choice::handles(method)
         || crate::gateway::catalog_reads::handles(method))
         && (wire != Wire::V4 || role != "operator")
     {
         return Some("requires signed local operator".into());
     }
-    if (crate::gateway::session_storage::handles(method)
+    if (crate::gateway::update_state::handles(method)
+        || crate::gateway::session_storage::handles(method)
         || crate::gateway::tool_usage::handles(method))
         && (wire != Wire::V4 || role != "operator" || !has_scope(scopes, ADMIN_SCOPE))
     {
@@ -3138,11 +3186,13 @@ mod tests {
         let legacy = legacy_methods();
         for (spelling, required) in [
             ("storage.locations.list", "operator.read"),
+            ("controlUi.sessionPreview", "operator.read"),
             ("tts.personas", "operator.read"),
             ("users.setAvatar", "operator.read"),
             ("audit.list", "operator.read"),
             ("audit.activity.list", "operator.read"),
             ("audit.run.inspect", "operator.read"),
+            ("update.status", "operator.admin"),
             ("sessions.storage.status", "operator.admin"),
             ("toolUsage.status", "operator.admin"),
             ("toolUsage.import", "operator.admin"),
@@ -3173,6 +3223,39 @@ mod tests {
             assert!(!allowed(Wire::V4, "node", "operator.admin"));
             assert!(!allowed(Wire::Legacy, "operator", "operator.admin"));
             assert!(check_method(Wire::V4, &name, "operator", &[]).is_some());
+        }
+    }
+
+    #[test]
+    fn local_speech_choice_requires_a_signed_v4_writer() {
+        use super::{
+            check_method, gateway_catalog, legacy_methods, normalize_method, private_data_denied,
+            ResolvedGatewayAuth, Wire,
+        };
+        let spelling = "tts.setPersona";
+        let method = normalize_method(spelling);
+        assert_eq!(
+            gateway_catalog::policy(spelling),
+            Some(("operator.write", true))
+        );
+        assert!(!legacy_methods().contains(&spelling));
+        assert!(private_data_denied(
+            &ResolvedGatewayAuth::None,
+            " TTS.SETPERSONA "
+        ));
+        for scope in [
+            "operator.read",
+            "operator.admin",
+            "operator.write",
+            "operator.questions",
+        ] {
+            let scopes = [scope.to_owned()];
+            assert_eq!(
+                check_method(Wire::V4, &method, "operator", &scopes).is_none(),
+                matches!(scope, "operator.admin" | "operator.write")
+            );
+            assert!(check_method(Wire::V4, &method, "node", &scopes).is_some());
+            assert!(check_method(Wire::Legacy, &method, "operator", &scopes).is_some());
         }
     }
 

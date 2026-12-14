@@ -1,5 +1,125 @@
 # OpenClaw v4 gateway interoperability
 
+## Local settings and session cards
+
+### When the updater should say no
+
+The Rust service is not a managed JavaScript checkout. It used to report
+an update and restart as successful when it had performed neither.
+A valid `update.run` request to this unmanaged service now gets a
+**handled refusal**, not a job. Check the application result even when
+the outer request succeeded:
+
+```json
+{
+  "runId": null,
+  "ok": false,
+  "code": "unmanaged-package-install",
+  "message": "Update this installation with its original installation method.",
+  "result": { "status": "skipped", "reason": "unmanaged-package-install" }
+}
+```
+
+There is no restart token, handoff or sentinel. The service does not
+look for Git, run a package manager or echo session delivery details.
+It accepts the existing optional session key, note, delay and positive
+timeout parameters. A missing parameter and an explicit null are not
+interchangeable. Checkout or installation objects are not supported.
+
+On a signed v4 administrator connection, `update.status` accepts `{}`
+or `{"refreshCheckout": false}`. It reports `sentinel: null` and
+`updateAvailable: null`. The second null means **no cached offer**, not
+that an online check found the installation current. An explicitly
+configured `update.channel` can add `effectiveChannel`. Requests for a
+fresh checkout check are unavailable.
+
+### Preview one conversation
+
+A signed v4 local reader can send
+`{"sessionKey":"agent:main:webchat:dm:example"}` to
+`controlUi.sessionPreview`. Use the actual key returned by the local
+session list. A successful card includes the resolved key and agent
+ID. Text fields are optional. The title, derived title and latest
+message preview each fit at most 200 UTF-16 code units without
+splitting a Unicode scalar. This upper bound does not restore text
+trimmed earlier by the session list.
+
+A valid but unavailable key produces `{"status":"unavailable"}`.
+This includes other agents' keys, cron sessions, subagents, archived
+or snoozed rows and mismatched local routing metadata. Only the
+ordinary local catalog is searched, not a provider or a shared
+project. The card does not contain conversation history, routing
+destinations, agent credentials or the underlying session ID.
+
+### Choose a voice preference without starting audio
+
+`tts.personas` still lists the single-owner configuration. On signed v4
+connections, operators with write or admin scope can now call
+`tts.setPersona` with `{"persona":"guest-2"}` if that ID is configured.
+The reply and subsequent list use the canonical ID. Unknown IDs and
+display labels are not guessed; the previous choice survives a bad
+request.
+
+To select no persona, pass `{"persona":null}`. A blank string, `off`,
+`none` and `default` also mean no selection. This overrides a configured
+default rather than restoring it. An omitted field or additional field
+is rejected. A preference survives the client disconnect but not a
+restart of the local Rust service. A configured preferences file
+remains unsupported.
+
+This only changes the gateway's in-memory preference and the active
+ID returned by the signed persona list. It does not change legacy
+`tts.status`, provider credentials, synthesis or audio output.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 641 / 0 / 2 | `b03af734bf3819f8b205546fa9564e645222ec417466824ae2185699e1987eef` |
+| SQLite feature | 645 / 0 / 2 | `456550f4216cf434c1282a6553a036785e799f0ee22e04615f327e9746018d89` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 63 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 213 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+The selectors matched 220 distinct passing test names per profile.
+
+### Repeat these comparisons
+
+Use the per-profile test log and the checked-out upstream source as in
+the local session examples below. Only pass reviewed source from a
+matching pin. These scripts replay selected upstream code and compare
+the resulting objects with Rust, not an installed gateway.
+
+```sh
+builder="$OUT/node_modules/esbuild"
+node scripts/parity/check-update-state.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/update-run.ts" \
+  "$UPSTREAM/src/infra/update-runner-install-surface.ts" \
+  "$UPSTREAM/src/infra/update-channels.ts" \
+  "$UPSTREAM/src/gateway/server-methods/update-status.ts"
+node scripts/parity/check-session-hover.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/control-ui.ts" \
+  "$UPSTREAM/src/shared/text-truncate.ts" \
+  "$UPSTREAM/packages/normalization-core/src/record-coerce.ts" \
+  "$UPSTREAM/packages/normalization-core/src/utf16-slice.ts" "$builder"
+node scripts/parity/check-speech-choice.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/tts.ts" \
+  "$UPSTREAM/src/tts/tts-settings.ts" \
+  "$UPSTREAM/packages/normalization-core/src/string-coerce.ts" "$builder"
+```
+
+The updater comparison uses the unmanaged, non-container refusal
+and a status with no active run, cached offer, schedule or sentinel.
+The hover comparison covers parsing and projection, not host
+discovery. The persona comparison uses an inert preference writer;
+it verifies selection, clearing, rejection and later reads. Signed
+client tests of the Rust service run separately on loopback.
+
 ## Local session activity and inspection
 
 Two existing reads now keep their separate views in sync, and two new
