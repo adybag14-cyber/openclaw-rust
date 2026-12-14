@@ -1,6 +1,7 @@
 //! Personal, revisioned text bundles. Storage and reads stay within the
 //! verified device profile. No path is opened, unpacked or executed.
 use super::*;
+pub(super) mod discovery;
 mod upload;
 pub(super) use upload::{upload, Uploads};
 

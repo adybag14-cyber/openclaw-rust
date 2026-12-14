@@ -14,14 +14,16 @@ provider runtime, persistence, performance strategy, and release layout), see:
 ## Upstream compatibility (December 14, 2026)
 
 This is a partial Rust implementation. The previous 100% result described an older
-gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
-counts exact names only; branches, plugins, providers and payload behavior need separate testing.
+gateway registry, not the current OpenClaw product. The [gap ledger](parity/gateway-gaps.md)
+compares two pinned revisions and distinguishes missing names from behavior.
+The generated [RPC report](parity/method-surface-report.md) only counts names.
 
 - With signed profiles enabled, v4 clients that request `personal-session-pins` see their own pin order. Session patch RPCs still require `operator.admin`; private sidebar preferences are separate. [Profile behavior and limits](parity/modern-gateway.md#negotiated-personal-pins).
 - With signed local chat, start, pause, edit, resume and clear session goals. See [what stays in the transcript](parity/modern-gateway.md#explicit-local-goals).
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
-- The December comparison matches 198 of 587 core names and 187 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
+- Read the current main conversation from an explicitly bound local reminder, preview a small authored document, or search your own signed skill library. These are bounded reads, not public marketplace access or task execution.
+- Rust matches 205 of 584 core names (194 of 557 advertised) at v2026.12.11 and 205 of 587 (194 of 560 advertised) at development snapshot `216226e`. The older embedded snapshot has the same method-policy rows as that development pin. See [usage and accounting limits](parity/openai-direct.md).
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)

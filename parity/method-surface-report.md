@@ -8,16 +8,16 @@ This is an exact method-name comparison, not behavioral parity. For current
 registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
-- Upstream revision: ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40
-- Rust method count: 231
+- Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
+- Rust method count: 238
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 231
-- Shared methods: 187
-- Coverage vs upstream: 33.39%
+- Rust method count: 238
+- Shared methods: 194
+- Coverage vs upstream: 34.64%
 
 ### Missing In Rust
 
@@ -71,7 +71,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `conversations.turn`
 - `conversations.turn.cancel`
 - `cron.bind`
-- `cron.history`
 - `debugProxy.capture`
 - `desktop.launch`
 - `desktop.observe`
@@ -237,7 +236,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.dispatch`
 - `sessions.files.assets`
 - `sessions.files.download`
-- `sessions.files.preview`
 - `sessions.files.preview.release`
 - `sessions.files.reveal`
 - `sessions.github.action`
@@ -260,13 +258,10 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
-- `skills.categories`
 - `skills.curator.pin`
 - `skills.curator.restore`
 - `skills.curator.status`
 - `skills.curator.unpin`
-- `skills.detail`
-- `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
 - `skills.proposals.apply`
@@ -282,9 +277,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.proposals.requestRevision`
 - `skills.proposals.revise`
 - `skills.proposals.update`
-- `skills.search`
 - `skills.securityVerdicts`
-- `skills.skillCard`
 - `skills.upload.begin`
 - `skills.upload.chunk`
 - `skills.upload.commit`
@@ -445,9 +438,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 231
-- Shared methods: 198
-- Coverage vs upstream: 33.73%
+- Rust method count: 238
+- Shared methods: 205
+- Coverage vs upstream: 34.92%
 
 ### Missing In Rust
 
@@ -503,7 +496,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `conversations.turn`
 - `conversations.turn.cancel`
 - `cron.bind`
-- `cron.history`
 - `debugProxy.capture`
 - `desktop.launch`
 - `desktop.observe`
@@ -679,7 +671,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.dispatch`
 - `sessions.files.assets`
 - `sessions.files.download`
-- `sessions.files.preview`
 - `sessions.files.preview.release`
 - `sessions.files.reveal`
 - `sessions.github.action`
@@ -703,13 +694,10 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
-- `skills.categories`
 - `skills.curator.pin`
 - `skills.curator.restore`
 - `skills.curator.status`
 - `skills.curator.unpin`
-- `skills.detail`
-- `skills.files.get`
 - `skills.library.activate`
 - `skills.library.import`
 - `skills.proposals.apply`
@@ -725,9 +713,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `skills.proposals.requestRevision`
 - `skills.proposals.revise`
 - `skills.proposals.update`
-- `skills.search`
 - `skills.securityVerdicts`
-- `skills.skillCard`
 - `skills.upload.begin`
 - `skills.upload.chunk`
 - `skills.upload.commit`

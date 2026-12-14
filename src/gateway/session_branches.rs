@@ -54,7 +54,7 @@ impl Input {
     }
 }
 
-fn ordinary_message(event: &SessionHistoryEvent) -> bool {
+pub(super) fn ordinary_message(event: &SessionHistoryEvent) -> bool {
     event.kind == SessionHistoryKind::Send
         && matches!(
             event.source.as_deref(),
