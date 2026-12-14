@@ -65,6 +65,22 @@ impl SessionScheduler {
         }
     }
 
+    /// Return aggregate pressure only, never session IDs, commands or queue payloads.
+    pub(crate) async fn diagnostic_snapshot(&self) -> (Value, Value) {
+        let guard = self.inner.lock().await;
+        let active = guard.active_sessions.len();
+        let waiting = guard.queues.values().filter(|q| !q.is_empty()).count();
+        let lane = serde_json::json!({"lane":"main","activeCount":active,"queuedCount":guard.total_pending,
+            "maxConcurrent":self.config.max_pending,"draining":false,"generation":0});
+        let dynamic = if active > 0 || waiting > 0 {
+            serde_json::json!({"laneCount":active,"activeCount":active,
+                "queuedCount":guard.total_pending,"queuedLaneCount":waiting})
+        } else {
+            Value::Null
+        };
+        (lane, dynamic)
+    }
+
     pub fn session_key(request: &ActionRequest) -> String {
         request
             .session_id
@@ -369,6 +385,27 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn diagnostic_lane_reports_pending_work_without_identity() {
+        let q = scheduler(32, SessionQueueMode::Followup, GroupActivationMode::Always);
+        let a = req("r1", Some("private-key"), Some("private-command"));
+        q.submit(a.clone()).await;
+        q.submit(req("r2", Some("private-key"), Some("private-followup")))
+            .await;
+        q.submit(req("r3", Some("s2"), Some("private-command")))
+            .await;
+        let (lane, summary) = q.diagnostic_snapshot().await;
+        assert_eq!(lane["activeCount"], 2);
+        assert_eq!(lane["queuedCount"], 1);
+        assert_eq!(summary["queuedLaneCount"], 1);
+        assert!(!format!("{lane}{summary}").contains("private"));
+        assert!(q.complete(&a).await.is_some());
+        let (lane, summary) = q.diagnostic_snapshot().await;
+        assert_eq!(lane["queuedCount"], 0);
+        assert_eq!(summary["queuedLaneCount"], 0);
+        assert!(q.complete(&a).await.is_none());
+        assert_eq!(q.diagnostic_snapshot().await.0["activeCount"], 1);
+    }
     #[tokio::test]
     async fn drains_session_queue_in_order_on_complete() {
         let scheduler = scheduler(32, SessionQueueMode::Followup, GroupActivationMode::Always);

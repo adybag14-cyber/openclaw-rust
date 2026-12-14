@@ -1,5 +1,15 @@
 # OpenClaw Rust Rewrite Feature Audit
 
+> December 14, 2026: isolate session pins for protocol-4 clients that request personal pins. Keys are scoped to a signed device, not a hosted user. Older clients retain shared pins. This extends existing methods; it does not raise the count of supported names.
+>
+> December 14, 2026: add explicit device-bound session goals, progress card read/replace/conditional clear, v4 Ping/Pong handling and redacted Windows/Linux system counters. No autonomous goal pursuit, fresh token budgets, full host inventory or hosted sharing.
+>
+> December 14, 2026: add scoped local theme management, preference notices and task suggestions. Only explicit session acceptance is supported; no worktrees, cloud workers or external actions.
+>
+> December 14, 2026: five ordinary question RPCs now have a verified-device inbox and concurrent waits. Secret and delegated requests remain unsupported.
+>
+> Historical checklist. See [modern gateway validation](parity/modern-gateway.md) for the current upstream comparison.
+
 Date: 2026-02-22  
 Audit basis: `openclaw/openclaw` `main` docs and README in this workspace
 

@@ -3,7 +3,48 @@
 ## Unreleased
 
 ### Highlights
-- No unreleased changes.
+- Respect negotiated personal session pins in protocol 4. Signed profiles can pin the same chat independently without changing shared pins for older clients.
+- Schedule queued voice playback by elapsed time, not wall time. A clock adjustment cannot skip a clip or prolong the queue, and a late arrival no longer inherits an expired deadline.
+- Add explicit signed local goal changes and guarded text-only resume. Keep structured goals device-bound while retaining prompts as ordinary transcript entries.
+- Save and replace signed-device progress cards, refuse stale clears and emit revision-only notifications.
+- Handle WebSocket liveness separately from application ticks, and expose a redacted system snapshot to authenticated Windows/Linux v4 readers.
+- Choose and import local profile palettes; validate appearance values and send private preference change notices after an atomic save.
+- Create, dismiss and inspect private task suggestions. Explicit administrator acceptance can admit one ordinary turn to the same local session; no worktree or cloud execution.
+- Ask, wait for, list and resolve ordinary private questions over signed protocol-4 connections. Reuse the same socket during a wait; keep secret input and resource-binding requests unsupported.
+- Archive and resume idle, generation-bound local conversations. Keep archive visibility distinct from access. Report viewer declarations only to the same signed device.
+- Author private text skills through bounded, resumable ZIP upload and integrity-checked commit. Never extract paths, activate or install a bundle.
+- Add measured session overview filters, calendar and model attribution, cumulative series and v4 admin-only local turn previews. Keep missing billing data distinct from a zero charge.
+- Compare against v2026.12.10 and main `ae9d98c` using actual upstream clients and usage reducers. The static registry comparison is partial, not product parity.
+- Resolve upstream paths before invoking native Node and Git from PowerShell. Move parity images to Debian 12 while retaining Rust 1.83.
+- Support ephemeral text side chats with bounded context, cancellation and generation checks. Never append side answers to the main transcript.
+- Add separately enabled local composer titles and next-message predictions for v4 operators. Limit suggestions to ephemeral text with no automatic sends.
+- Order v4 session pages by eligible pins and recency, retained activity or user interaction.
+- Discover and page local chat catalogues, read retained turns and resolve or resume an existing, generation-bound session.
+- Project same-device online connections, expose process-local public gateway identity and match the disabled upstream tool-title contract.
+- Save, read, compare and roll back private text-only skill bundles per signed device. Redact credentials in skills.update replies.
+- Add optional loopback-only, signed device profiles with bounded private preferences, guarded personal notes and individual local cron dismissals.
+- Support guarded sidebar batch edits, snoozed-session views and hash-checked in-memory text edits from existing main-agent chats.
+- Add a local project registry, admin-only config writes, read projections, redacted round trips and atomic save-before-publish revisions. Use a dedicated Rust store, not a generic JSON file.
+- Add private, bounded stability and lane reports, native runtime capabilities and wake-word routes. Share a v4-safe model projection across startup and discovery.
+- Join direct token and cost receipts to retained session instances. Keep moderation actions separate from actual messages and use full filtered totals across pages.
+- Meter direct OpenAI text turns from real response counters with UTC windows, agent filters and pinned Fast/long-context rate estimates. Stop reporting security actions as tokens.
+- Support opt-in inline Astra transcription with complete-response checks. Require a gateway credential for agent runs and admin authority for voice transcription.
+- Add direct stateless OpenAI Responses turns for eight GPT-6 profiles, including opt-in GPT-6.3 Astra Persistent tool continuation. Local v4 chat remains loopback-only.
+- Support signed local reactions and private suggestions with scoped live updates, without external mirroring or automatic sends.
+- Add bounded v4 browsing and UTF-8 preview for in-memory agent workspace documents. Disk roots are not exposed.
+- Support provider v2 search, scoped references, bounded line reads and status for retained agent text; block anonymous memory reads.
+- Add bounded cron run metadata, filterable v4 pages and atomic scheduler snapshot commits.
+- Stream v4 roster updates and explicitly subscribed local transcripts with bounded queues and reconnect semantics.
+- Add a persisted sidebar group catalog, session category edits and scoped, revision-aware v4 list pages.
+- Support authenticated v4 sessions.send turns using the same local model and private event stream as chat.send.
+- Add atomic local text session forks, rewinds and branch list/switch with retained-tip limits and active-run checks.
+- Connect opt-in authenticated v4 chat to a loopback text model; record real replies, reject conflicting retries, guard stale history and support session/run cancellation. No external actions or credentials in this path.
+- Add local session creation, retry protection, safe descriptions, transcript windows and scoped search. Replace session and memory store files without pre-deleting the old file.
+- Add agent-isolated local memory search, model catalog filters and four upstream thinking profiles, and preview the local tool definitions actually offered after policy filtering.
+- Add a shared-secret OpenClaw gateway v4 operator subset alongside the unversioned local protocol. Reject invalid proofs, unsupported profile binding and empty configured secrets.
+- Require the gateway credential on protected standalone control HTTP endpoints and webhooks. Anonymous access is loopback-only.
+- Add job lookup, revisioned scratch, filtered scheduler pages, schema lookup, session-local chat startup, metadata, message lookup and cursor reads.
+- Audit the current core and appended gateway method descriptors, report missing methods explicitly, and add a live upstream client interoperability harness.
 
 ## v1.7.14 - 2026-02-28
 

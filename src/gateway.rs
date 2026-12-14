@@ -1,3 +1,31 @@
+mod chat_reads;
+mod config_commit;
+mod config_lookup;
+mod cron_runs;
+mod cron_v4;
+mod discovery;
+pub(crate) mod local_chat;
+pub(crate) mod local_profiles;
+mod memory_provider;
+mod openai_audio;
+mod openai_direct;
+mod openai_meter;
+pub(crate) mod presence;
+mod projects;
+pub(crate) mod questions;
+mod runtime_reports;
+mod session_batch;
+mod session_branches;
+pub(crate) mod session_card;
+mod session_catalog;
+pub(crate) mod session_feedback;
+mod session_files;
+mod session_groups;
+mod session_list;
+mod session_ops;
+pub(crate) mod session_pins;
+pub(crate) mod session_streams;
+mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -80,6 +108,24 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "memory.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "memory.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "memory.search",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "doctor.memory.status",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -105,6 +151,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "set-heartbeats",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "system.info",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -296,6 +348,30 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "diagnostics.capabilities",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "voicewake.routing.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "diagnostics.lanes",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "diagnostics.stability",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "voicewake.get",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -309,6 +385,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "models.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "tools.effective",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -339,6 +421,18 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "agents.delete",
+                    family: MethodFamily::Agent,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "agents.workspace.list",
+                    family: MethodFamily::Agent,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "agents.workspace.get",
                     family: MethodFamily::Agent,
                     requires_auth: true,
                     min_role: "client",
@@ -381,6 +475,36 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "skills.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.read",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.save",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.mutate",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "skills.library.upload",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -536,6 +660,204 @@ impl MethodRegistry {
                     min_role: "owner",
                 },
                 MethodSpec {
+                    name: "projects.list",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.register",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.rename",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "projects.remove",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "gateway.identity.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "presence.activity",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.viewers.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "presence.query",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.self",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.setdisplayname",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.personalfile.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.personalfile.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.goal.update",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.goal.clear",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "progressCard.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "progressCard.put",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "taskSuggestions.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "taskSuggestions.create",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "taskSuggestions.dismiss",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "taskSuggestions.accept",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.request",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.waitAnswer",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.resolve",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "themes.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "themes.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "themes.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "themes.import",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.prefs.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.prefs.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "cron.acknowledgefailure",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "config.get",
                     family: MethodFamily::Config,
                     requires_auth: true,
@@ -560,6 +882,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "config.schema.lookup",
+                    family: MethodFamily::Config,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "config.schema",
                     family: MethodFamily::Config,
                     requires_auth: true,
@@ -578,6 +906,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.patchmany",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "sessions.patch",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
@@ -585,6 +919,216 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.resolve",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.get",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.stat",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.files.set",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.get",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.describe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.route",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.read",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.continue",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.archive",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.catalog.resolve",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.create",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.search",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.abort",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.branches.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.branches.switch",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.rewind",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.fork",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.reactions.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.reactions.set",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.add",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.suggestions.resolve",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "session.typing",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.list",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.create",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.put",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.defaults",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.groups.update",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "sessions.groups.rename",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.groups.delete",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.subscribe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.messages.subscribe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.messages.unsubscribe",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -639,6 +1183,30 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.history",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.companion.ask",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.companion.state",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.companion.reset",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.title.prepare",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -734,6 +1302,24 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "cron.get",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "cron.scratch.get",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "cron.scratch.set",
+                    family: MethodFamily::Cron,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
                     name: "cron.list",
                     family: MethodFamily::Cron,
                     requires_auth: true,
@@ -770,6 +1356,30 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "chat.message.get",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.startup",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.metadata",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.tooltitles",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "chat.history",
                     family: MethodFamily::Message,
                     requires_auth: true,
@@ -783,6 +1393,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "poll",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "chat.predict",
                     family: MethodFamily::Message,
                     requires_auth: true,
                     min_role: "client",
@@ -898,6 +1514,8 @@ pub struct RpcDispatcher {
     auth_profiles: AuthProfileRegistry,
     agents: AgentRegistry,
     agent_runs: AgentRunRegistry,
+    openai_meter: openai_meter::Meter,
+    diagnostics: runtime_reports::Diagnostics,
     nodes: NodePairRegistry,
     node_runtime: NodeRuntimeRegistry,
     apns: ApnsRegistrationRegistry,
@@ -1154,11 +1772,15 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "connect",
     "health",
     "status",
+    "memory.get",
+    "memory.status",
+    "memory.search",
     "doctor.memory.status",
     "usage.status",
     "usage.cost",
     "last-heartbeat",
     "set-heartbeats",
+    "system.info",
     "system-presence",
     "system-event",
     "wake",
@@ -1190,14 +1812,21 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "edge.alignment.evaluate",
     "edge.quantum.status",
     "edge.collaboration.plan",
+    "diagnostics.capabilities",
+    "voicewake.routing.get",
+    "diagnostics.lanes",
+    "diagnostics.stability",
     "voicewake.get",
     "voicewake.set",
     "models.list",
+    "tools.effective",
     "tools.catalog",
     "agents.list",
     "agents.create",
     "agents.update",
     "agents.delete",
+    "agents.workspace.list",
+    "agents.workspace.get",
     "agents.files.list",
     "agents.files.get",
     "agents.files.set",
@@ -1205,10 +1834,18 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "agent.identity.get",
     "agent.wait",
     "skills.status",
+    "skills.library.list",
+    "skills.library.read",
+    "skills.library.save",
+    "skills.library.mutate",
+    "skills.library.upload",
     "skills.bins",
     "skills.install",
     "skills.update",
     "secrets.reload",
+    "cron.get",
+    "cron.scratch.get",
+    "cron.scratch.set",
     "cron.list",
     "cron.status",
     "cron.add",
@@ -1259,20 +1896,95 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "exec.approval.request",
     "exec.approval.waitDecision",
     "exec.approval.resolve",
+    "chat.message.get",
+    "chat.startup",
+    "chat.metadata",
+    "chat.toolTitles",
     "chat.history",
     "send",
     "poll",
+    "chat.predict",
     "chat.send",
     "chat.abort",
     "chat.inject",
+    "projects.list",
+    "projects.register",
+    "projects.rename",
+    "projects.remove",
+    "users.list",
+    "gateway.identity.get",
+    "presence.activity",
+    "sessions.viewers.set",
+    "presence.query",
+    "users.self",
+    "users.setDisplayName",
+    "users.personalFile.get",
+    "users.personalFile.set",
+    "question.request",
+    "question.waitAnswer",
+    "question.resolve",
+    "question.get",
+    "question.list",
+    "sessions.goal.update",
+    "sessions.goal.clear",
+    "progressCard.get",
+    "progressCard.put",
+    "taskSuggestions.list",
+    "taskSuggestions.create",
+    "taskSuggestions.dismiss",
+    "taskSuggestions.accept",
+    "themes.list",
+    "themes.get",
+    "themes.set",
+    "themes.import",
+    "users.prefs.get",
+    "users.prefs.set",
+    "cron.acknowledgeFailure",
     "config.get",
     "config.set",
     "config.patch",
     "config.apply",
+    "config.schema.lookup",
     "config.schema",
     "logs.tail",
+    "sessions.files.list",
+    "sessions.files.get",
+    "sessions.files.stat",
+    "sessions.files.set",
+    "sessions.get",
+    "sessions.describe",
+    "sessions.catalog.route",
+    "sessions.catalog.list",
+    "sessions.catalog.read",
+    "sessions.catalog.continue",
+    "sessions.catalog.archive",
+    "sessions.catalog.resolve",
+    "sessions.create",
+    "sessions.search",
+    "sessions.abort",
+    "sessions.branches.list",
+    "sessions.branches.switch",
+    "sessions.rewind",
+    "sessions.fork",
+    "session.reactions.list",
+    "session.reactions.set",
+    "session.suggestions.list",
+    "session.suggestions.add",
+    "session.suggestions.resolve",
+    "session.typing",
+    "sessions.groups.list",
+    "sessions.groups.create",
+    "sessions.groups.put",
+    "sessions.groups.defaults",
+    "sessions.groups.update",
+    "sessions.groups.rename",
+    "sessions.groups.delete",
+    "sessions.subscribe",
+    "sessions.messages.subscribe",
+    "sessions.messages.unsubscribe",
     "sessions.list",
     "sessions.preview",
+    "sessions.patchMany",
     "sessions.patch",
     "sessions.resolve",
     "sessions.reset",
@@ -1282,6 +1994,10 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.usage.timeseries",
     "sessions.usage.logs",
     "sessions.history",
+    "sessions.companion.ask",
+    "sessions.companion.state",
+    "sessions.companion.reset",
+    "sessions.title.prepare",
     "sessions.send",
     "session.status",
 ];
@@ -1435,6 +2151,8 @@ impl RpcDispatcher {
             auth_profiles: AuthProfileRegistry::new(),
             agents: AgentRegistry::new(),
             agent_runs: AgentRunRegistry::new(),
+            openai_meter: openai_meter::Meter::default(),
+            diagnostics: runtime_reports::Diagnostics::default(),
             nodes: NodePairRegistry::new(),
             node_runtime: NodeRuntimeRegistry::new(),
             apns: ApnsRegistrationRegistry::new(),
@@ -1544,11 +2262,6 @@ impl RpcDispatcher {
         self.nodes.apply_runtime_config(runtime).await
     }
 
-    async fn sync_config_runtime_from_config(&self) -> Result<(), String> {
-        let runtime = self.config.config_runtime_config().await;
-        self.config.apply_runtime_config(runtime).await
-    }
-
     async fn sync_memory_runtime_from_config(&self) -> Result<(), String> {
         let runtime = self.config.memory_runtime_config().await;
         self.memory.apply_runtime_config(runtime).await
@@ -1563,9 +2276,6 @@ impl RpcDispatcher {
     where
         F: FnMut(&mut Value) -> Result<(), String>,
     {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            return Err(format!("config runtime unavailable: {err}"));
-        }
         for _ in 0..3 {
             let snapshot = self.config.get_snapshot().await;
             let mut config = snapshot.config.clone();
@@ -1634,15 +2344,23 @@ impl RpcDispatcher {
     }
 
     pub async fn handle_request(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        match normalize(&req.method).as_str() {
+        let method = normalize(&req.method);
+        let start = std::time::Instant::now();
+        let outcome = match method.as_str() {
             "connect" => self.handle_connect().await,
             "health" => self.handle_health().await,
             "status" => self.handle_status().await,
+            "memory.get" => self.get_v2(req).await,
+            "memory.status" => self.health_v2(req).await,
+            "memory.search" => self.handle_memory_search(req).await,
             "doctor.memory.status" => self.handle_doctor_memory_status(req).await,
             "usage.status" => self.handle_usage_status().await,
             "usage.cost" => self.handle_usage_cost(req).await,
             "last-heartbeat" | "heartbeat" => self.handle_last_heartbeat().await,
             "set-heartbeats" => self.handle_set_heartbeats(req).await,
+            "system.info" => {
+                RpcDispatchOutcome::bad_request("requires an authenticated v4 operator")
+            }
             "system-presence" | "presence" => self.handle_system_presence().await,
             "system-event" => self.handle_system_event(req).await,
             "wake" => self.handle_wake(req).await,
@@ -1676,14 +2394,21 @@ impl RpcDispatcher {
             "edge.alignment.evaluate" => self.handle_edge_alignment_evaluate(req).await,
             "edge.quantum.status" => self.handle_edge_quantum_status(req).await,
             "edge.collaboration.plan" => self.handle_edge_collaboration_plan(req).await,
+            "diagnostics.capabilities" => self.diagnostic_capabilities(req).await,
+            "voicewake.routing.get" => self.wake_routing(req).await,
+            "diagnostics.lanes" => self.report_lanes(req).await,
+            "diagnostics.stability" => self.report_stability(req).await,
             "voicewake.get" => self.handle_voicewake_get(req).await,
             "voicewake.set" => self.handle_voicewake_set(req).await,
             "models.list" => self.handle_models_list(req).await,
+            "tools.effective" => self.handle_tools_effective(req).await,
             "tools.catalog" => self.handle_tools_catalog(req).await,
             "agents.list" => self.handle_agents_list(req).await,
             "agents.create" => self.handle_agents_create(req).await,
             "agents.update" => self.handle_agents_update(req).await,
             "agents.delete" => self.handle_agents_delete(req).await,
+            "agents.workspace.list" => self.browse_workspace(req, false).await,
+            "agents.workspace.get" => self.browse_workspace(req, true).await,
             "agents.files.list" => self.handle_agents_files_list(req).await,
             "agents.files.get" => self.handle_agents_files_get(req).await,
             "agents.files.set" => self.handle_agents_files_set(req).await,
@@ -1691,10 +2416,18 @@ impl RpcDispatcher {
             "agent.identity.get" => self.handle_agent_identity_get(req).await,
             "agent.wait" => self.handle_agent_wait(req).await,
             "skills.status" => self.handle_skills_status(req).await,
+            "skills.library.list" => self.local_profile(req, None, None).await,
+            "skills.library.read" => self.local_profile(req, None, None).await,
+            "skills.library.save" => self.local_profile(req, None, None).await,
+            "skills.library.mutate" => self.local_profile(req, None, None).await,
+            "skills.library.upload" => self.local_profile(req, None, None).await,
             "skills.bins" => self.handle_skills_bins(req).await,
             "skills.install" => self.handle_skills_install(req).await,
             "skills.update" => self.handle_skills_update(req).await,
             "secrets.reload" => self.handle_secrets_reload(req).await,
+            "cron.get" => self.handle_cron_read(req, false).await,
+            "cron.scratch.get" => self.handle_cron_read(req, true).await,
+            "cron.scratch.set" => self.handle_cron_write_scratch(req).await,
             "cron.list" => self.handle_cron_list(req).await,
             "cron.status" => self.handle_cron_status(req).await,
             "cron.add" => self.handle_cron_add(req).await,
@@ -1745,20 +2478,111 @@ impl RpcDispatcher {
             "exec.approval.request" => self.handle_exec_approval_request(req).await,
             "exec.approval.waitdecision" => self.handle_exec_approval_wait_decision(req).await,
             "exec.approval.resolve" => self.handle_exec_approval_resolve(req).await,
+            "chat.message.get" => self.handle_chat_message_get(req).await,
+            "chat.startup" => self.handle_chat_history(req).await,
+            "chat.metadata" => self.handle_chat_metadata(req).await,
+            "chat.tooltitles" => self.handle_client_info(req, None).await,
             "chat.history" => self.handle_chat_history(req).await,
             "send" => self.handle_send(req).await,
             "poll" => self.handle_poll(req).await,
+            "chat.predict" => self.handle_composer(req, None, "").await,
             "chat.send" => self.handle_chat_send(req).await,
             "chat.abort" => self.handle_chat_abort(req).await,
             "chat.inject" => self.handle_chat_inject(req).await,
-            "config.get" => self.handle_config_get(req).await,
+            "projects.list" => self.local_projects(req).await,
+            "projects.register" => self.local_projects(req).await,
+            "projects.rename" => self.local_projects(req).await,
+            "projects.remove" => self.local_projects(req).await,
+            "users.list" => self.local_profile(req, None, None).await,
+            "gateway.identity.get" => self.handle_client_info(req, None).await,
+            "presence.activity" => self.handle_client_info(req, None).await,
+            "sessions.viewers.set" => self.handle_client_info(req, None).await,
+            "presence.query" => self.handle_client_info(req, None).await,
+            "users.self" => self.local_profile(req, None, None).await,
+            "users.setdisplayname" => self.local_profile(req, None, None).await,
+            "users.personalfile.get" => self.local_profile(req, None, None).await,
+            "users.personalfile.set" => self.local_profile(req, None, None).await,
+            "question.request" => questions::unavailable(),
+            "question.waitanswer" => questions::unavailable(),
+            "question.resolve" => questions::unavailable(),
+            "question.get" => questions::unavailable(),
+            "question.list" => questions::unavailable(),
+            "sessions.goal.update" => {
+                RpcDispatchOutcome::bad_request("requires a signed v4 operator and local chat")
+            }
+            "sessions.goal.clear" => {
+                RpcDispatchOutcome::bad_request("requires a signed v4 operator and local chat")
+            }
+            "progresscard.get" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "progresscard.put" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "tasksuggestions.list" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "tasksuggestions.create" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "tasksuggestions.dismiss" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "tasksuggestions.accept" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
+            "themes.list" => self.local_profile(req, None, None).await,
+            "themes.get" => self.local_profile(req, None, None).await,
+            "themes.set" => self.local_profile(req, None, None).await,
+            "themes.import" => self.local_profile(req, None, None).await,
+            "users.prefs.get" => self.local_profile(req, None, None).await,
+            "users.prefs.set" => self.local_profile(req, None, None).await,
+            "cron.acknowledgefailure" => self.local_profile(req, None, None).await,
+            "config.get" => self.config_view(req, true).await,
             "config.set" => self.handle_config_set(req).await,
             "config.patch" => self.handle_config_patch(req).await,
             "config.apply" => self.handle_config_apply(req).await,
+            "config.schema.lookup" => self.handle_config_schema_lookup(req).await,
             "config.schema" => self.handle_config_schema(req).await,
             "logs.tail" => self.handle_logs_tail(req).await,
+            "sessions.files.list" => self.session_files(req).await,
+            "sessions.files.get" => self.session_files(req).await,
+            "sessions.files.stat" => self.session_files(req).await,
+            "sessions.files.set" => self.session_files(req).await,
+            "sessions.get" => self.handle_sessions_get(req).await,
+            "sessions.describe" => self.handle_sessions_describe(req, None).await,
+            "sessions.catalog.route" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.list" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.read" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.continue" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.archive" => self.handle_local_catalog(req, true).await,
+            "sessions.catalog.resolve" => self.handle_local_catalog(req, true).await,
+            "sessions.create" => self.handle_sessions_create(req).await,
+            "sessions.search" => self.handle_sessions_search(req).await,
+            "sessions.abort" => self.handle_sessions_abort(req).await,
+            "sessions.branches.list" => self.handle_session_branch(req).await,
+            "sessions.branches.switch" => self.handle_session_branch(req).await,
+            "sessions.rewind" => self.handle_session_branch(req).await,
+            "sessions.fork" => self.handle_session_branch(req).await,
+            "session.reactions.list" => self.handle_feedback(req, None).await,
+            "session.reactions.set" => self.handle_feedback(req, None).await,
+            "session.suggestions.list" => self.handle_feedback(req, None).await,
+            "session.suggestions.add" => self.handle_feedback(req, None).await,
+            "session.suggestions.resolve" => self.handle_feedback(req, None).await,
+            "session.typing" => self.handle_feedback(req, None).await,
+            "sessions.groups.list" => self.handle_session_groups(req, true).await,
+            "sessions.groups.create" => self.handle_session_groups(req, true).await,
+            "sessions.groups.put" => self.handle_session_groups(req, true).await,
+            "sessions.groups.defaults" => self.handle_session_groups(req, true).await,
+            "sessions.groups.update" => self.handle_session_groups(req, true).await,
+            "sessions.groups.rename" => self.handle_session_groups(req, true).await,
+            "sessions.groups.delete" => self.handle_session_groups(req, true).await,
+            "sessions.subscribe" => self.handle_subscription(req, None).await,
+            "sessions.messages.subscribe" => self.handle_subscription(req, None).await,
+            "sessions.messages.unsubscribe" => self.handle_subscription(req, None).await,
             "sessions.list" => self.handle_sessions_list(req).await,
             "sessions.preview" => self.handle_sessions_preview(req).await,
+            "sessions.patchmany" => self.patch_many(req).await,
             "sessions.patch" => self.handle_sessions_patch(req).await,
             "sessions.resolve" => self.handle_sessions_resolve(req).await,
             "sessions.reset" => self.handle_sessions_reset(req).await,
@@ -1768,10 +2592,18 @@ impl RpcDispatcher {
             "sessions.usage.timeseries" => self.handle_sessions_usage_timeseries(req).await,
             "sessions.usage.logs" => self.handle_sessions_usage_logs(req).await,
             "sessions.history" => self.handle_sessions_history(req).await,
+            "sessions.companion.ask" => self.require_sidecar().await,
+            "sessions.companion.state" => self.require_sidecar().await,
+            "sessions.companion.reset" => self.require_sidecar().await,
+            "sessions.title.prepare" => self.handle_composer(req, None, "").await,
             "sessions.send" => self.handle_sessions_send(req).await,
             "session.status" | "sessions.status" => self.handle_session_status(req).await,
             _ => RpcDispatchOutcome::NotHandled,
+        };
+        if !method.starts_with("diagnostics.") {
+            self.diagnostics.rpc(start, &outcome);
         }
+        outcome
     }
 
     async fn apply_cron_execution_side_effects(
@@ -1858,6 +2690,7 @@ impl RpcDispatcher {
                 .log_line(format!("session.runtime sync failed: {err}"))
                 .await;
         }
+        self.diagnostics.decision(decision.action);
         self.sessions.record_decision(request, decision).await;
     }
 
@@ -2071,36 +2904,7 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        let params = match decode_params::<UsageCostParams>(&req.params) {
-            Ok(v) => v,
-            Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
-        };
-        let totals = self.sessions.usage_totals().await;
-        let range = normalize_usage_range(params.start_date, params.end_date, params.days);
-        RpcDispatchOutcome::Handled(json!({
-            "updatedAtMs": now_ms(),
-            "range": range,
-            "summary": {
-                "totalCost": 0.0,
-                "inputCost": 0.0,
-                "outputCost": 0.0,
-                "cacheReadCost": 0.0,
-                "cacheWriteCost": 0.0,
-                "missingCostEntries": 0
-            },
-            "tokens": {
-                "total": totals.total_requests,
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0
-            },
-            "actions": {
-                "allow": totals.allowed_count,
-                "review": totals.review_count,
-                "block": totals.blocked_count
-            }
-        }))
+        self.cost_summary(req).await
     }
 
     async fn handle_last_heartbeat(&self) -> RpcDispatchOutcome {
@@ -2560,6 +3364,9 @@ impl RpcDispatcher {
                 ));
             }
         };
+        if params.model.is_some() || params.audio_base64.is_some() || params.mime_type.is_some() {
+            return self.transcribe_astra(params).await;
+        }
         let audio_path = normalize_optional_text(params.audio_path, 2_048);
         let hint_text = normalize_optional_text(params.hint_text, 16_000);
         let language = normalize_optional_text(params.language, 32).map(|value| normalize(&value));
@@ -4309,16 +5116,6 @@ impl RpcDispatcher {
         }))
     }
 
-    async fn handle_models_list(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = decode_params::<ModelsListParams>(&req.params) {
-            return RpcDispatchOutcome::bad_request(format!("invalid models.list params: {err}"));
-        }
-        let snapshot = self.config.get_snapshot().await;
-        RpcDispatchOutcome::Handled(json!({
-            "models": self.models.resolve_catalog_for_listing(Some(&snapshot.config))
-        }))
-    }
-
     async fn handle_tools_catalog(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
         let params = match decode_params::<ToolsCatalogParams>(&req.params) {
             Ok(value) => value,
@@ -4632,7 +5429,6 @@ impl RpcDispatcher {
         let _ = (
             params.agent_id.as_deref(),
             params.session_id.as_deref(),
-            params.thinking.as_deref(),
             params.deliver,
             params.thread_id.as_deref(),
             params.group_id.as_deref(),
@@ -4662,6 +5458,9 @@ impl RpcDispatcher {
                     "runId": run_id,
                     "status": "ok"
                 }));
+            }
+            AgentRunStartOutcome::Failed => {
+                return RpcDispatchOutcome::Handled(json!({"runId":run_id,"status":"error"}));
             }
             AgentRunStartOutcome::Started => {}
         }
@@ -4744,9 +5543,16 @@ impl RpcDispatcher {
                     .await;
             }
         }
-        let resolved = self
+        let mut resolved = self
             .resolve_session_model_failover(&resolved_session_key)
             .await;
+        if let Some(override_level) = params.thinking.as_deref() {
+            resolved.thinking = Some(
+                normalize_thinking_level(override_level)
+                    .unwrap_or(override_level)
+                    .to_owned(),
+            );
+        }
         let mut runtime_payload = AgentRuntimeExecutionView {
             executed: false,
             provider: resolved.model_provider.clone(),
@@ -4764,14 +5570,24 @@ impl RpcDispatcher {
         let config_snapshot = self.config.get_snapshot().await;
         let mut provider_runtime =
             resolve_provider_runtime_config(&config_snapshot.config, &resolved.model_provider);
-        if let Some(runtime) = provider_runtime.as_mut() {
+        let pinned = resolved.thinking.as_deref() == Some("persistent")
+            || provider_runtime
+                .as_ref()
+                .is_some_and(|rt| openai_direct::direct_route(rt, &resolved.model));
+        if pinned {
+            resolved.fallback_providers.clear();
+        } else if let Some(runtime) = provider_runtime.as_mut() {
             self.apply_oauth_provider_runtime(runtime, resolved.auth_profile.as_deref())
                 .await;
         }
         if let Some(provider_runtime) = provider_runtime {
             runtime_payload.api_mode = Some(provider_runtime.api_mode.clone());
             runtime_payload.reason = None;
-            if provider_runtime.api_key.is_none() && !provider_runtime.allow_missing_api_key {
+            if pinned && has_attachments {
+                runtime_payload.reason = Some("direct OpenAI agent turns require text only".into());
+            } else if provider_runtime.api_key.is_none()
+                && (pinned || !provider_runtime.allow_missing_api_key)
+            {
                 runtime_payload.reason = Some("provider credentials not configured".to_owned());
             } else if !provider_api_mode_supported(&provider_runtime.api_mode) {
                 runtime_payload.reason = Some(format!(
@@ -4857,7 +5673,10 @@ impl RpcDispatcher {
                         let mut attempted_providers: Vec<String> = Vec::new();
                         let mut tried_count = 0usize;
 
-                        if self_healing_runtime.enabled && self_healing_runtime.max_attempts > 0 {
+                        if !pinned
+                            && self_healing_runtime.enabled
+                            && self_healing_runtime.max_attempts > 0
+                        {
                             for fallback_provider_raw in &resolved.fallback_providers {
                                 if tried_count >= self_healing_runtime.max_attempts {
                                     break;
@@ -4934,6 +5753,7 @@ impl RpcDispatcher {
                                 }
 
                                 let fallback_resolved = ModelFailoverResolutionView {
+                                    thinking: None,
                                     model_provider: fallback_provider.clone(),
                                     model: fallback_model.clone(),
                                     auth_profile: resolved.auth_profile.clone(),
@@ -5043,7 +5863,7 @@ impl RpcDispatcher {
                         if !recovered {
                             runtime_payload.reason = Some(final_error.clone());
                             runtime_payload.self_healing = Some(AgentRuntimeSelfHealingView {
-                                enabled: self_healing_runtime.enabled,
+                                enabled: !pinned && self_healing_runtime.enabled,
                                 recovered: false,
                                 profile: Some(self_heal_profile),
                                 max_attempts: Some(self_healing_runtime.max_attempts),
@@ -5062,7 +5882,13 @@ impl RpcDispatcher {
             runtime_payload.reason = Some("provider is not configured".to_owned());
         }
 
-        if !run_completed {
+        if !run_completed && pinned {
+            let reason = runtime_payload
+                .reason
+                .clone()
+                .unwrap_or_else(|| "direct provider unavailable".into());
+            self.agent_runs.complete_error(run_id.clone(), reason).await;
+        } else if !run_completed {
             let agent_runs = self.agent_runs.clone();
             let complete_run_id = run_id.clone();
             tokio::spawn(async move {
@@ -5254,19 +6080,20 @@ impl RpcDispatcher {
         if let Err(err) = self.sync_cron_runtime_from_config().await {
             return RpcDispatchOutcome::bad_request(err);
         }
-        let params = match decode_params::<CronListParams>(&req.params) {
+        let params = match decode_params::<cron_v4::List>(&req.params) {
             Ok(v) => v,
             Err(err) => {
                 return RpcDispatchOutcome::bad_request(format!("invalid cron.list params: {err}"));
             }
         };
-        let jobs = self
-            .cron
-            .list(params.include_disabled.unwrap_or(false))
-            .await;
-        RpcDispatchOutcome::Handled(json!({
-            "jobs": jobs
-        }))
+        if self.sync_agents_runtime_from_config().await.is_err() {
+            return RpcDispatchOutcome::internal_error("agents runtime unavailable");
+        }
+        let default_agent = self.agents.list().await.default_id;
+        match params.page(self.cron.list(true).await, &default_agent) {
+            Ok(page) => RpcDispatchOutcome::Handled(page),
+            Err(e) => RpcDispatchOutcome::bad_request(e),
+        }
     }
 
     async fn handle_cron_status(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
@@ -5399,6 +6226,16 @@ impl RpcDispatcher {
     }
 
     async fn handle_cron_runs(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        // Preserve the unversioned local {id,limit} reply/order. v4 requests
+        // always take the bounded, newest-first route including on single jobs.
+        if req.params.as_object().is_some_and(|object| {
+            !object.contains_key("id") && !object.contains_key("jobId")
+                || object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "id" | "jobId" | "limit"))
+        }) {
+            return self.runs_v4(req).await;
+        }
         if let Err(err) = self.sync_cron_runtime_from_config().await {
             return RpcDispatchOutcome::bad_request(err);
         }
@@ -8348,74 +9185,6 @@ impl RpcDispatcher {
         }))
     }
 
-    async fn handle_chat_history(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_session_runtime_from_config().await {
-            self.system
-                .log_line(format!("session.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("session runtime unavailable");
-        }
-        let params = match decode_params::<ChatHistoryParams>(&req.params) {
-            Ok(value) => value,
-            Err(err) => {
-                return RpcDispatchOutcome::bad_request(format!(
-                    "invalid chat.history params: {err}"
-                ));
-            }
-        };
-        let session_key = canonicalize_session_key(&params.session_key);
-        if session_key.is_empty() {
-            return RpcDispatchOutcome::bad_request("sessionKey is required");
-        }
-        let limit = params.limit.unwrap_or(200).clamp(1, 1_000);
-        let mut send_records = self
-            .sessions
-            .history(Some(&session_key), Some(limit))
-            .await
-            .into_iter()
-            .filter_map(|record| match record.kind {
-                SessionHistoryKind::Send => Some(record),
-                SessionHistoryKind::Decision => None,
-            })
-            .collect::<Vec<_>>();
-        send_records.reverse();
-        let mut messages = Vec::with_capacity(send_records.len());
-        let mut previous_id: Option<String> = None;
-        for (index, record) in send_records.into_iter().enumerate() {
-            let Some(text) = normalize_optional_text(record.text.or(record.command), 12_000) else {
-                continue;
-            };
-            let role = if record
-                .source
-                .as_deref()
-                .map(|value| value.eq_ignore_ascii_case("chat.inject"))
-                .unwrap_or(false)
-            {
-                "assistant"
-            } else {
-                "user"
-            };
-            let message_id = normalize_optional_text(record.request_id, 256)
-                .unwrap_or_else(|| format!("msg-{}-{index}", record.at_ms));
-            messages.push(json!({
-                "id": message_id,
-                "parentId": previous_id.clone(),
-                "role": role,
-                "timestamp": record.at_ms,
-                "content": text
-            }));
-            previous_id = Some(message_id);
-        }
-        let meta = self.sessions.chat_meta(&session_key).await;
-        RpcDispatchOutcome::Handled(json!({
-            "sessionKey": session_key,
-            "sessionId": meta.as_ref().map(|value| value.session_id.clone()),
-            "messages": messages,
-            "thinkingLevel": meta.as_ref().and_then(|value| value.thinking_level.clone()),
-            "verboseLevel": meta.as_ref().and_then(|value| value.verbose_level.clone())
-        }))
-    }
-
     async fn handle_send(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
         if let Err(err) = self.sync_session_runtime_from_config().await {
             self.system
@@ -8818,6 +9587,9 @@ impl RpcDispatcher {
                     "status": "aborted"
                 }));
             }
+            ChatRunStartOutcome::Conflict => {
+                return RpcDispatchOutcome::bad_request("runId belongs to another session");
+            }
             ChatRunStartOutcome::Started => {}
         }
 
@@ -8974,42 +9746,11 @@ impl RpcDispatcher {
         }))
     }
 
-    async fn handle_config_get(&self, _req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
-        let snapshot = self.config.get_snapshot().await;
-        RpcDispatchOutcome::Handled(json!({
-            "exists": true,
-            "valid": true,
-            "path": snapshot.path,
-            "raw": snapshot.raw,
-            "config": snapshot.config,
-            "hash": snapshot.hash,
-            "updatedAtMs": snapshot.updated_at_ms
-        }))
-    }
-
     async fn handle_config_schema(&self, _req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         RpcDispatchOutcome::Handled(self.config.schema())
     }
 
     async fn handle_config_set(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9023,12 +9764,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9044,12 +9779,6 @@ impl RpcDispatcher {
     }
 
     async fn handle_config_patch(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9063,12 +9792,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9086,12 +9809,6 @@ impl RpcDispatcher {
     }
 
     async fn handle_config_apply(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         let params = match decode_params::<ConfigWriteParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9105,12 +9822,6 @@ impl RpcDispatcher {
             Ok(value) => value,
             Err(err) => return RpcDispatchOutcome::bad_request(err),
         };
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            self.system
-                .log_line(format!("config.runtime sync failed: {err}"))
-                .await;
-            return RpcDispatchOutcome::internal_error("config runtime unavailable");
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             self.system
                 .log_line(format!("agents.runtime sync failed: {err}"))
@@ -9146,12 +9857,6 @@ impl RpcDispatcher {
             }
         };
 
-        if let Err(err) = self.sync_config_runtime_from_config().await {
-            warning_count = warning_count.saturating_add(1);
-            self.system
-                .log_line(format!("secrets.reload warning config: {err}"))
-                .await;
-        }
         if let Err(err) = self.sync_agents_runtime_from_config().await {
             warning_count = warning_count.saturating_add(1);
             self.system
@@ -9257,6 +9962,19 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
+        if [
+            "source",
+            "group",
+            "rowMode",
+            "ifRowsRevision",
+            "offset",
+            "sortBy",
+        ]
+        .iter()
+        .any(|key| req.params.get(*key).is_some())
+        {
+            return self.list_v4(req).await;
+        }
         let params = match decode_params::<SessionsListParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
@@ -9350,6 +10068,9 @@ impl RpcDispatcher {
                 .log_line(format!("session.runtime sync failed: {err}"))
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
+        }
+        if session_batch::sidebar_edit(&req.params) {
+            return self.patch_one(req).await;
         }
         let params = match decode_params::<SessionsPatchParams>(&req.params) {
             Ok(v) => v,
@@ -9470,6 +10191,7 @@ impl RpcDispatcher {
         let patched = match self
             .sessions
             .patch(SessionPatch {
+                selection: self.openai_session_defaults().await,
                 session_key: session_key.clone(),
                 send_policy,
                 group_activation,
@@ -9711,134 +10433,7 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
-        let params = match decode_params::<SessionsUsageParams>(&req.params) {
-            Ok(v) => v,
-            Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
-        };
-        let session_key = normalize_session_key_input(params.session_key.or(params.key));
-        let window = resolve_usage_window(params.start_date, params.end_date, None);
-        let usage = self
-            .sessions
-            .usage(
-                session_key.as_deref(),
-                params.limit,
-                Some((window.start_day, window.end_day)),
-                params.include_context_weight.unwrap_or(false),
-            )
-            .await;
-        let total_tokens = usage.iter().map(|item| item.total_requests).sum::<u64>();
-        let total_allow = usage.iter().map(|item| item.allowed_count).sum::<u64>();
-        let total_review = usage.iter().map(|item| item.review_count).sum::<u64>();
-        let total_block = usage.iter().map(|item| item.blocked_count).sum::<u64>();
-
-        let mut by_agent_totals = HashMap::<String, u64>::new();
-        let mut by_channel_totals = HashMap::<String, u64>::new();
-        for item in &usage {
-            if let Some(agent_id) = &item.agent_id {
-                let next = by_agent_totals.entry(agent_id.clone()).or_insert(0);
-                *next += item.total_requests;
-            }
-            if let Some(channel) = &item.channel {
-                let next = by_channel_totals.entry(channel.clone()).or_insert(0);
-                *next += item.total_requests;
-            }
-        }
-        let by_agent = by_agent_totals
-            .into_iter()
-            .map(|(agent_id, total_tokens)| {
-                json!({
-                    "agentId": agent_id,
-                    "totals": {
-                        "input": 0,
-                        "output": 0,
-                        "cacheRead": 0,
-                        "cacheWrite": 0,
-                        "totalTokens": total_tokens,
-                        "totalCost": 0.0,
-                        "inputCost": 0.0,
-                        "outputCost": 0.0,
-                        "cacheReadCost": 0.0,
-                        "cacheWriteCost": 0.0,
-                        "missingCostEntries": 0
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        let by_channel = by_channel_totals
-            .into_iter()
-            .map(|(channel, total_tokens)| {
-                json!({
-                    "channel": channel,
-                    "totals": {
-                        "input": 0,
-                        "output": 0,
-                        "cacheRead": 0,
-                        "cacheWrite": 0,
-                        "totalTokens": total_tokens,
-                        "totalCost": 0.0,
-                        "inputCost": 0.0,
-                        "outputCost": 0.0,
-                        "cacheReadCost": 0.0,
-                        "cacheWriteCost": 0.0,
-                        "missingCostEntries": 0
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-
-        let updated_at = now_ms();
-        RpcDispatchOutcome::Handled(json!({
-            "updatedAt": updated_at,
-            "generatedAtMs": updated_at,
-            "sessionKey": session_key,
-            "startDate": window.start_date,
-            "endDate": window.end_date,
-            "range": {
-                "startDate": window.start_date,
-                "endDate": window.end_date,
-                "days": window.days
-            },
-            "totals": {
-                "input": 0,
-                "output": 0,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "totalTokens": total_tokens,
-                "totalCost": 0.0,
-                "inputCost": 0.0,
-                "outputCost": 0.0,
-                "cacheReadCost": 0.0,
-                "cacheWriteCost": 0.0,
-                "missingCostEntries": 0
-            },
-            "aggregates": {
-                "messages": {
-                    "total": total_tokens,
-                    "user": 0,
-                    "assistant": 0,
-                    "toolCalls": 0,
-                    "toolResults": 0,
-                    "errors": 0
-                },
-                "tools": {
-                    "totalCalls": 0,
-                    "uniqueTools": 0,
-                    "tools": []
-                },
-                "byModel": [],
-                "byProvider": [],
-                "byAgent": by_agent,
-                "byChannel": by_channel,
-                "daily": []
-            },
-            "actions": {
-                "allow": total_allow,
-                "review": total_review,
-                "block": total_block
-            },
-            "sessions": usage,
-            "count": usage.len()
-        }))
+        self.session_cost_summary(req).await
     }
 
     async fn handle_sessions_usage_timeseries(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
@@ -9848,11 +10443,14 @@ impl RpcDispatcher {
                 .await;
             return RpcDispatchOutcome::internal_error("session runtime unavailable");
         }
+        if req.params.get("key").is_some() {
+            return self.session_cost_series(req).await;
+        }
         let params = match decode_params::<SessionsUsageTimeseriesParams>(&req.params) {
             Ok(v) => v,
             Err(err) => return RpcDispatchOutcome::bad_request(format!("invalid params: {err}")),
         };
-        let session_key = normalize_session_key_input(params.session_key.or(params.key));
+        let session_key = normalize_session_key_input(params.session_key);
         let Some(session_key) = session_key else {
             return RpcDispatchOutcome::bad_request("sessionKey|key is required");
         };
@@ -10231,7 +10829,18 @@ impl RpcDispatcher {
             primary_model = base.id.clone();
         }
 
-        let fallback_providers = model_provider_failover_chain(&primary_provider);
+        let thinking = state.as_ref().and_then(|s| s.thinking.clone());
+        // Explicit direct Responses is not an alternate route for another
+        // provider and cannot fall over to the website or a second provider.
+        let mut fallback_providers = model_provider_failover_chain(&primary_provider);
+        if openai_direct::pin_selection(&config_snapshot.config, &primary_provider, &primary_model)
+            || thinking.as_deref() == Some("persistent")
+        {
+            fallback_providers.clear();
+        } else {
+            fallback_providers
+                .retain(|p| !openai_direct::responses_configured(&config_snapshot.config, p));
+        }
         let mut provider_chain = Vec::with_capacity(1 + fallback_providers.len());
         provider_chain.push(primary_provider.clone());
         for provider in &fallback_providers {
@@ -10353,6 +10962,7 @@ impl RpcDispatcher {
         }
 
         ModelFailoverResolutionView {
+            thinking,
             model_provider: selected_provider,
             model: selected_model,
             auth_profile: selected_profile,
@@ -10366,7 +10976,7 @@ impl RpcDispatcher {
         provider_runtime: &mut ProviderRuntimeConfig,
         auth_profile: Option<&str>,
     ) {
-        if provider_runtime.api_key.is_some() {
+        if provider_runtime.api_key.is_some() || openai_direct::is_responses(provider_runtime) {
             return;
         }
         let provider_id = normalize_provider_id(&provider_runtime.provider);
@@ -10456,23 +11066,37 @@ impl RpcDispatcher {
         }
 
         let tool_policy = resolve_tool_runtime_policy_config(&config);
+        let tools =
+            discovery::allowed_definitions(&tool_policy, &resolved.model_provider, &resolved.model);
+        let direct = openai_direct::Turn::begin(
+            &provider_runtime,
+            &resolved.model,
+            &tools,
+            resolved.thinking.as_deref(),
+        )?;
+        let mut direct = if let Some(turn) = direct {
+            Some((
+                turn,
+                openai_meter::Scope::capture(&self.sessions, &session_key).await?,
+            ))
+        } else {
+            None
+        };
         let sandbox_root = workspace_root.join(".sandbox");
         let tool_runtime = ToolRuntimeHost::new(workspace_root, sandbox_root, tool_policy)
             .await
             .map_err(|err| err.message)?;
 
-        let tools = openai_agent_tool_definitions();
         let mut tool_calls_total = 0usize;
 
         for step in 0..AGENT_LLM_TOOL_LOOP_MAX_STEPS {
             let step_count = step.saturating_add(1);
-            let completion = invoke_openai_chat_completion(
-                &provider_runtime,
-                &resolved.model,
-                &messages,
-                &tools,
-            )
-            .await?;
+            let completion = if let Some((turn, scope)) = direct.as_mut() {
+                turn.complete(&messages, &self.openai_meter, scope).await?
+            } else {
+                invoke_openai_chat_completion(&provider_runtime, &resolved.model, &messages, &tools)
+                    .await?
+            };
             let choice = completion
                 .choices
                 .into_iter()
@@ -11038,7 +11662,8 @@ struct VoiceIoState {
     playback_last_completed_at_ms: Option<u64>,
     playback_last_duration_ms: Option<u64>,
     playback_session_id: Option<String>,
-    playback_active_until_ms: Option<u64>,
+    playback_deadline: Option<std::time::Instant>,
+    playback_worker_running: bool,
     playback_queue: VecDeque<VoicePlaybackQueuedEntry>,
     updated_at_ms: u64,
 }
@@ -11071,7 +11696,8 @@ impl VoiceIoRegistry {
                 playback_last_completed_at_ms: None,
                 playback_last_duration_ms: None,
                 playback_session_id: None,
-                playback_active_until_ms: None,
+                playback_deadline: None,
+                playback_worker_running: false,
                 playback_queue: VecDeque::new(),
                 updated_at_ms: now_ms(),
             })),
@@ -11156,14 +11782,18 @@ impl VoiceIoRegistry {
             .and_then(|value| normalize_optional_text(Some(value.to_owned()), 128))
             .unwrap_or_else(|| guard.output_device.clone());
         let sequence = VOICE_PLAYBACK_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
-        guard.playback_queue.push_back(VoicePlaybackQueuedEntry {
-            session_id: format!("playback-{now}-{sequence}"),
-            audio_path: audio_path.to_owned(),
-            provider: provider.to_owned(),
-            duration_ms: duration_ms.max(200),
-            output_device: playback_device,
-        });
-        Self::refresh_playback_state(&mut guard, now);
+        Self::enqueue_playback(
+            &mut guard,
+            VoicePlaybackQueuedEntry {
+                session_id: format!("playback-{now}-{sequence}"),
+                audio_path: audio_path.to_owned(),
+                provider: provider.to_owned(),
+                duration_ms: duration_ms.max(200),
+                output_device: playback_device,
+            },
+            now,
+            std::time::Instant::now(),
+        );
         guard.updated_at_ms = now;
         let snapshot = guard.clone();
         drop(guard);
@@ -11171,17 +11801,42 @@ impl VoiceIoRegistry {
         snapshot
     }
 
+    fn enqueue_playback(
+        state: &mut VoiceIoState,
+        next: VoicePlaybackQueuedEntry,
+        now: u64,
+        tick: std::time::Instant,
+    ) {
+        // Settle overdue items before a new arrival. A delayed worker
+        // may consume elapsed time only for items already in the FIFO.
+        Self::refresh_playback_at(state, now, tick);
+        state.playback_queue.push_back(next);
+        Self::refresh_playback_at(state, now, tick);
+    }
+
     fn refresh_playback_state(state: &mut VoiceIoState, now: u64) {
+        Self::refresh_playback_at(state, now, std::time::Instant::now());
+    }
+
+    fn refresh_playback_at(state: &mut VoiceIoState, now: u64, tick: std::time::Instant) {
+        // Epoch milliseconds are display metadata. System clock corrections
+        // must neither extend an active clip nor skip the next one.
         let mut updated = false;
         let mut cursor_ms = now;
+        let mut cursor_tick = tick;
         loop {
             if state.playback_active {
-                let until_ms = state.playback_active_until_ms.unwrap_or(cursor_ms);
-                if now >= until_ms {
+                let deadline = state.playback_deadline.unwrap_or(tick);
+                if tick >= deadline {
+                    let until_ms = state
+                        .playback_last_started_at_ms
+                        .unwrap_or(now)
+                        .saturating_add(state.playback_last_duration_ms.unwrap_or_default());
                     state.playback_active = false;
                     state.playback_last_completed_at_ms = Some(until_ms);
                     state.playback_session_id = None;
-                    state.playback_active_until_ms = None;
+                    state.playback_deadline = None;
+                    cursor_tick = deadline;
                     cursor_ms = until_ms;
                     updated = true;
                     continue;
@@ -11191,14 +11846,18 @@ impl VoiceIoRegistry {
             let Some(next) = state.playback_queue.pop_front() else {
                 break;
             };
-            let start_ms = cursor_ms.min(now);
+            let start_ms = cursor_ms;
             state.playback_active = true;
             state.playback_session_id = Some(next.session_id);
             state.playback_last_audio_path = Some(next.audio_path);
             state.playback_last_provider = Some(next.provider);
             state.playback_last_started_at_ms = Some(start_ms);
             state.playback_last_duration_ms = Some(next.duration_ms);
-            state.playback_active_until_ms = Some(start_ms.saturating_add(next.duration_ms));
+            state.playback_deadline = Some(
+                cursor_tick
+                    .checked_add(Duration::from_millis(next.duration_ms))
+                    .unwrap_or(cursor_tick),
+            );
             state.output_device = next.output_device;
             updated = true;
             continue;
@@ -11249,11 +11908,15 @@ impl VoiceIoRegistry {
 
     async fn ensure_playback_worker(&self) {
         let mut worker_guard = self.playback_worker.lock().await;
-        if worker_guard
-            .as_ref()
-            .is_some_and(|handle| !handle.is_finished())
         {
-            return;
+            let mut state = self.state.lock().await;
+            if (!state.playback_active && state.playback_queue.is_empty())
+                || (state.playback_worker_running
+                    && worker_guard.as_ref().is_some_and(|h| !h.is_finished()))
+            {
+                return;
+            }
+            state.playback_worker_running = true;
         }
         if let Some(handle) = worker_guard.take() {
             handle.abort();
@@ -11263,16 +11926,19 @@ impl VoiceIoRegistry {
             loop {
                 let sleep_duration = {
                     let mut guard = state.lock().await;
-                    let now = now_ms();
-                    VoiceIoRegistry::refresh_playback_state(&mut guard, now);
+                    let tick = std::time::Instant::now();
+                    VoiceIoRegistry::refresh_playback_at(&mut guard, now_ms(), tick);
                     if !guard.playback_active && guard.playback_queue.is_empty() {
+                        // Retire while still holding the state lock. An item
+                        // admitted before this task finishes needs a new worker.
+                        guard.playback_worker_running = false;
                         None
                     } else {
-                        let until = guard
-                            .playback_active_until_ms
-                            .unwrap_or_else(|| now.saturating_add(50));
-                        let remaining = until.saturating_sub(now);
-                        Some(Duration::from_millis(remaining.clamp(20, 200)))
+                        let remaining = guard
+                            .playback_deadline
+                            .unwrap_or(tick)
+                            .saturating_duration_since(tick);
+                        Some(remaining.clamp(Duration::from_millis(20), Duration::from_millis(200)))
                     }
                 };
                 let Some(duration) = sleep_duration else {
@@ -11533,6 +12199,16 @@ impl ModelRegistry {
                 fallback_providers: model_provider_failover_chain("openrouter"),
             },
         ];
+        // Discovery entries from both pinned upstream catalog contracts.
+        // No public model row constitutes an entitlement or authentication.
+        models.extend(openai_direct::PROFILES.iter().map(|(id, _)| ModelChoice {
+            id: (*id).to_owned(),
+            name: (*id).to_owned(),
+            provider: "openai".into(),
+            context_window: Some(1_050_000),
+            reasoning: Some(true),
+            fallback_providers: model_provider_failover_chain("openai"),
+        }));
         Self::sort_models(&mut models);
         Self { models }
     }
@@ -11931,6 +12607,8 @@ struct ModelFailoverAttemptView {
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct ModelFailoverResolutionView {
+    #[serde(skip)]
+    thinking: Option<String>,
     #[serde(rename = "modelProvider")]
     model_provider: String,
     model: String,
@@ -12148,6 +12826,7 @@ struct AgentIdentityState {
 
 #[derive(Debug, Clone)]
 struct AgentFileState {
+    last_writer: Option<String>,
     content: String,
     updated_at_ms: u64,
 }
@@ -12246,7 +12925,9 @@ impl AgentRegistry {
         let mut guard = self.state.lock().await;
         for (agent_id, entry) in &guard.entries {
             if let Some(next_entry) = next.entries.get_mut(agent_id) {
-                if agent_workspace_is_memory(&next_entry.workspace) {
+                if agent_workspace_is_memory(&next_entry.workspace)
+                    && entry.workspace == next_entry.workspace
+                {
                     next_entry.files = entry.files.clone();
                 }
             }
@@ -12556,6 +13237,7 @@ impl AgentRegistry {
         entry.files.insert(
             name.clone(),
             AgentFileState {
+                last_writer: None,
                 content,
                 updated_at_ms: now,
             },
@@ -12911,11 +13593,20 @@ fn agent_state_from_config(config: &Value) -> AgentState {
             })
         })
         .unwrap_or_else(|| DEFAULT_AGENT_ID.to_owned());
-    if !entries.contains_key(&default_id) {
-        entries.insert(default_id.clone(), default_agent_entry(&default_id));
-    }
-    if !entries.contains_key(&main_key) {
-        entries.insert(main_key.clone(), default_agent_entry(&main_key));
+    // An implicit main agent inherits the configured defaults too.
+    // Otherwise changing the workspace without an agents.list could
+    // incorrectly retain the previous in-memory workspace's documents.
+    for id in [&default_id, &main_key] {
+        entries.entry(id.clone()).or_insert_with(|| {
+            let mut entry = default_agent_entry(id);
+            if entry.id == DEFAULT_AGENT_ID {
+                if let Some(workspace) = &default_workspace {
+                    entry.workspace.clone_from(workspace);
+                }
+                entry.model.clone_from(&default_model);
+            }
+            entry
+        });
     }
 
     AgentState {
@@ -13340,6 +14031,7 @@ enum AgentRunStartOutcome {
     Started,
     InFlight,
     Completed,
+    Failed,
 }
 
 impl AgentRunRegistry {
@@ -13358,10 +14050,11 @@ impl AgentRunRegistry {
         }
         let mut guard = self.state.lock().await;
         if let Some(snapshot) = guard.entries.get(run_key) {
-            if normalize(&snapshot.status) == "ok" {
-                return AgentRunStartOutcome::Completed;
-            }
-            return AgentRunStartOutcome::InFlight;
+            return match normalize(&snapshot.status).as_str() {
+                "ok" => AgentRunStartOutcome::Completed,
+                "error" => AgentRunStartOutcome::Failed,
+                _ => AgentRunStartOutcome::InFlight,
+            };
         }
         let now = now_ms();
         guard.entries.insert(
@@ -13449,6 +14142,7 @@ struct CronState {
     enabled: bool,
     store_path: String,
     jobs: HashMap<String, CronJob>,
+    scratch: HashMap<String, cron_v4::Scratch>,
     run_logs: HashMap<String, VecDeque<CronRunLogEntry>>,
 }
 
@@ -13531,11 +14225,6 @@ struct DevicePairRuntimeConfig {
 
 #[derive(Debug, Clone, Default)]
 struct NodePairRuntimeConfig {
-    store_path: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct ConfigRuntimeConfig {
     store_path: Option<String>,
 }
 
@@ -13683,6 +14372,10 @@ enum CronRunStatus {
 #[derive(Debug, Clone, serde::Serialize)]
 struct CronRunLogEntry {
     ts: u64,
+    #[serde(rename = "runId")]
+    run_id: String,
+    #[serde(rename = "deliveryStatus")]
+    delivery_status: String,
     #[serde(rename = "jobId")]
     job_id: String,
     action: String,
@@ -13756,8 +14449,12 @@ struct CronStatusSnapshot {
 #[serde(default)]
 struct CronStoreDiskState {
     version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty", rename = "runReceipts")]
+    receipts: Vec<cron_runs::Receipt>,
     enabled: bool,
     jobs: Vec<CronJob>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    scratch: std::collections::BTreeMap<String, cron_v4::Scratch>,
 }
 
 impl Default for CronStoreDiskState {
@@ -13766,6 +14463,8 @@ impl Default for CronStoreDiskState {
             version: 1,
             enabled: true,
             jobs: Vec::new(),
+            receipts: Vec::new(),
+            scratch: Default::default(),
         }
     }
 }
@@ -13777,6 +14476,7 @@ impl CronRegistry {
                 enabled: true,
                 store_path: CRON_STORE_PATH.to_owned(),
                 jobs: HashMap::new(),
+                scratch: HashMap::new(),
                 run_logs: HashMap::new(),
             }),
         }
@@ -13786,20 +14486,44 @@ impl CronRegistry {
         &self,
         runtime: CronRuntimeConfig,
     ) -> Result<(), CronRegistryError> {
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        if runtime
+            .store_path
+            .as_deref()
+            .is_none_or(|path| path == current.store_path)
+            && runtime.enabled.is_none_or(|value| value == current.enabled)
+        {
+            return Ok(());
+        }
+        let mut guard = current.clone();
         if let Some(path) = runtime.store_path {
             if guard.store_path != path {
                 let loaded = load_cron_store_disk_state(&path)?;
+                let job_count = loaded.jobs.len();
+                if loaded.version != 1 {
+                    return Err(CronRegistryError::Invalid(
+                        "unsupported cron store version".to_owned(),
+                    ));
+                }
                 guard.store_path = path.clone();
                 guard.jobs = loaded
                     .jobs
                     .into_iter()
                     .map(|job| (job.id.clone(), job))
                     .collect::<HashMap<_, _>>();
+                if guard.jobs.len() != job_count {
+                    return Err(CronRegistryError::Invalid(
+                        "duplicate job ID in cron store".to_owned(),
+                    ));
+                }
                 let active_job_ids = guard.jobs.keys().cloned().collect::<HashSet<_>>();
-                guard
-                    .run_logs
-                    .retain(|job_id, _| active_job_ids.contains(job_id));
+                guard.scratch = loaded
+                    .scratch
+                    .into_iter()
+                    .filter(|(id, _)| active_job_ids.contains(id))
+                    .collect();
+                // IDs can collide across stores. Never retain another store's run log.
+                cron_runs::restore(&mut guard, loaded.receipts)?;
                 if runtime.enabled.is_none() {
                     guard.enabled = loaded.enabled;
                 }
@@ -13809,6 +14533,7 @@ impl CronRegistry {
             guard.enabled = enabled;
         }
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(())
     }
 
@@ -13881,9 +14606,11 @@ impl CronRegistry {
                 ..CronJobState::default()
             },
         };
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         guard.jobs.insert(id, job.clone());
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(job)
     }
 
@@ -13893,7 +14620,8 @@ impl CronRegistry {
         patch: CronUpdatePatchInput,
     ) -> Result<CronJob, CronRegistryError> {
         let now = now_ms();
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         let updated_job = {
             let Some(job) = guard.jobs.get_mut(job_id) else {
                 return Err(CronRegistryError::NotFound(format!(
@@ -13954,17 +14682,21 @@ impl CronRegistry {
             job.clone()
         };
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(updated_job)
     }
 
     async fn remove(&self, job_id: &str) -> Result<CronRemoveResult, CronRegistryError> {
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         if guard.jobs.remove(job_id).is_none() {
             return Err(CronRegistryError::NotFound(format!(
                 "cron job not found: {job_id}"
             )));
         }
+        guard.scratch.remove(job_id);
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
         Ok(CronRemoveResult {
             ok: true,
             id: job_id.to_owned(),
@@ -13978,7 +14710,8 @@ impl CronRegistry {
         mode: CronRunMode,
     ) -> Result<CronRunExecution, CronRegistryError> {
         let now = now_ms();
-        let mut guard = self.state.lock().await;
+        let mut current = self.state.lock().await;
+        let mut guard = current.clone();
         let (entry, system_event_text, job_snapshot, should_disable, should_delete) = {
             let Some(job) = guard.jobs.get_mut(job_id) else {
                 return Err(CronRegistryError::NotFound(format!(
@@ -14041,7 +14774,20 @@ impl CronRegistry {
                 }
             }
             job.updated_at_ms = now;
+            let mut nonce = [0u8; 16];
+            getrandom::getrandom(&mut nonce)
+                .map_err(|_| CronRegistryError::Invalid("cannot allocate run ID".to_owned()))?;
             let entry = CronRunLogEntry {
+                run_id: BASE64_URL_SAFE_NO_PAD.encode(nonce),
+                delivery_status: if status == CronRunStatus::Ok
+                    && (job.notify == Some(true)
+                        || job.delivery.as_ref().is_some_and(|d| d.mode != "none"))
+                {
+                    "unknown"
+                } else {
+                    "not-requested"
+                }
+                .to_owned(),
                 ts: now,
                 job_id: job_id.to_owned(),
                 action: "finished".to_owned(),
@@ -14064,17 +14810,11 @@ impl CronRegistry {
             )
         };
 
-        let logs = guard
-            .run_logs
-            .entry(job_id.to_owned())
-            .or_insert_with(VecDeque::new);
-        if logs.len() >= MAX_CRON_RUN_LOGS_PER_JOB {
-            let _ = logs.pop_front();
-        }
-        logs.push_back(entry.clone());
+        cron_runs::append(&mut guard, entry.clone());
 
         if should_delete {
             let _ = guard.jobs.remove(job_id);
+            guard.scratch.remove(job_id);
         } else if should_disable {
             if let Some(job) = guard.jobs.get_mut(job_id) {
                 job.enabled = false;
@@ -14083,6 +14823,7 @@ impl CronRegistry {
         }
 
         persist_cron_store_disk_state(&guard)?;
+        *current = guard;
 
         Ok(CronRunExecution {
             entry,
@@ -14396,7 +15137,7 @@ impl SkillsRegistry {
                 let normalized = normalize_secret_input(&api_key);
                 if normalized.is_empty() {
                     entry.api_key = None;
-                } else {
+                } else if normalized != "__OPENCLAW_REDACTED__" {
                     entry.api_key = Some(normalized);
                 }
             }
@@ -14409,15 +15150,24 @@ impl SkillsRegistry {
                     let value = raw_value.trim();
                     if value.is_empty() {
                         entry.env.remove(key);
-                    } else {
+                    } else if value != "__OPENCLAW_REDACTED__" {
                         entry.env.insert(key.to_owned(), value.to_owned());
                     }
                 }
             }
+            // As upstream, update receipts must never echo credential values.
+            // Treat all environment values as sensitive, even unknown plugin keys.
             SkillConfigView {
                 enabled: entry.enabled,
-                api_key: entry.api_key.clone(),
-                env: entry.env.clone(),
+                api_key: entry
+                    .api_key
+                    .as_ref()
+                    .map(|_| "__OPENCLAW_REDACTED__".to_string()),
+                env: entry
+                    .env
+                    .keys()
+                    .map(|key| (key.clone(), "__OPENCLAW_REDACTED__".to_string()))
+                    .collect(),
             }
         };
         guard
@@ -19257,6 +20007,7 @@ struct ChatRunEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChatRunStartOutcome {
+    Conflict,
     Started,
     InFlight,
     Completed,
@@ -19285,6 +20036,9 @@ impl ChatRegistry {
     ) -> ChatRunStartOutcome {
         let mut guard = self.state.lock().await;
         if let Some(existing) = guard.runs_by_id.get(run_id) {
+            if existing.session_key != session_key {
+                return ChatRunStartOutcome::Conflict;
+            }
             return match existing.status {
                 ChatRunStatus::InFlight => ChatRunStartOutcome::InFlight,
                 ChatRunStatus::Completed => ChatRunStartOutcome::Completed,
@@ -24466,8 +25220,7 @@ fn sort_and_dedup_strings(values: &mut Vec<String>) {
 }
 
 struct ConfigRegistry {
-    state: Mutex<ConfigState>,
-    runtime: Mutex<ConfigRuntimeState>,
+    state: Arc<Mutex<ConfigState>>,
 }
 
 #[derive(Debug, Clone)]
@@ -24481,7 +25234,6 @@ struct ConfigState {
 #[derive(Debug, Clone)]
 struct ConfigSnapshot {
     path: String,
-    raw: String,
     config: Value,
     hash: String,
     updated_at_ms: u64,
@@ -24494,208 +25246,32 @@ struct ConfigUpdateResult {
     hash: String,
 }
 
-#[derive(Debug, Clone)]
-struct ConfigRuntimeState {
-    store_path: String,
-}
-
 impl ConfigRegistry {
     fn new() -> Self {
         let config = default_gateway_config_document();
         let hash = hash_json_value(&config);
         Self {
-            state: Mutex::new(ConfigState {
+            state: Arc::new(Mutex::new(ConfigState {
                 path: CONFIG_STORE_PATH.to_owned(),
                 config,
                 hash,
                 updated_at_ms: now_ms(),
-            }),
-            runtime: Mutex::new(ConfigRuntimeState {
-                store_path: CONFIG_STORE_PATH.to_owned(),
-            }),
+            })),
         }
-    }
-
-    async fn apply_runtime_config(&self, runtime: ConfigRuntimeConfig) -> Result<(), String> {
-        let target_store_path = runtime
-            .store_path
-            .and_then(|value| normalize_optional_text(Some(value), 2048))
-            .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-
-        let current_store_path = { self.runtime.lock().await.store_path.clone() };
-        if current_store_path == target_store_path {
-            return Ok(());
-        }
-
-        let loaded = load_config_store_disk_state(&target_store_path)?;
-        let state = ConfigState {
-            path: target_store_path.clone(),
-            hash: loaded.hash.clone(),
-            updated_at_ms: loaded.updated_at_ms,
-            config: loaded.config,
-        };
-
-        {
-            let mut guard = self.state.lock().await;
-            *guard = state.clone();
-        }
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = target_store_path.clone();
-        }
-        persist_config_store_disk_state(&target_store_path, &state)?;
-        Ok(())
-    }
-
-    async fn persist_state_snapshot(&self, state: ConfigState) -> Result<(), String> {
-        let store_path = { self.runtime.lock().await.store_path.clone() };
-        persist_config_store_disk_state(&store_path, &state)
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "schema": {
-                "type": "object"
-            },
-            "uiHints": {},
-            "version": "rust-parity-1",
-            "generatedAt": now_ms().to_string()
-        })
+        config_lookup::full()
     }
 
     async fn get_snapshot(&self) -> ConfigSnapshot {
         let guard = self.state.lock().await;
         ConfigSnapshot {
             path: guard.path.clone(),
-            raw: serde_json::to_string_pretty(&guard.config).unwrap_or_else(|_| "{}".to_owned()),
             config: guard.config.clone(),
             hash: guard.hash.clone(),
             updated_at_ms: guard.updated_at_ms,
         }
-    }
-
-    async fn set(
-        &self,
-        raw: String,
-        base_hash: Option<String>,
-    ) -> Result<ConfigUpdateResult, String> {
-        let parsed = parse_config_raw(raw, "config.set")?;
-        let (result, snapshot, store_path) = {
-            let mut guard = self.state.lock().await;
-            require_base_hash(base_hash, &guard)?;
-            guard.config = parsed;
-            guard.hash = hash_json_value(&guard.config);
-            guard.updated_at_ms = now_ms();
-            let store_path = config_runtime_config_from_config(&guard.config)
-                .store_path
-                .and_then(|value| normalize_optional_text(Some(value), 2048))
-                .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-            guard.path = store_path.clone();
-            (
-                ConfigUpdateResult {
-                    path: guard.path.clone(),
-                    config: guard.config.clone(),
-                    hash: guard.hash.clone(),
-                },
-                guard.clone(),
-                store_path,
-            )
-        };
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = store_path;
-        }
-        let _ = self.persist_state_snapshot(snapshot).await;
-        Ok(result)
-    }
-
-    async fn patch(
-        &self,
-        raw: String,
-        base_hash: Option<String>,
-    ) -> Result<ConfigUpdateResult, String> {
-        let patch = parse_config_patch_raw(raw)?;
-        let (result, snapshot, store_path) = {
-            let mut guard = self.state.lock().await;
-            require_base_hash(base_hash, &guard)?;
-            let candidate = apply_merge_patch(guard.config.clone(), patch.clone());
-            let store_path = config_runtime_config_from_config(&candidate)
-                .store_path
-                .and_then(|value| normalize_optional_text(Some(value), 2048))
-                .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-            let next_config = if !guard.path.eq_ignore_ascii_case(&store_path) {
-                match load_config_store_disk_state(&store_path) {
-                    Ok(loaded) => apply_merge_patch(loaded.config, patch),
-                    Err(_) => candidate,
-                }
-            } else {
-                candidate
-            };
-            guard.config = next_config;
-            guard.hash = hash_json_value(&guard.config);
-            guard.updated_at_ms = now_ms();
-            guard.path = store_path.clone();
-            (
-                ConfigUpdateResult {
-                    path: guard.path.clone(),
-                    config: guard.config.clone(),
-                    hash: guard.hash.clone(),
-                },
-                guard.clone(),
-                store_path,
-            )
-        };
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = store_path;
-        }
-        let _ = self.persist_state_snapshot(snapshot).await;
-        Ok(result)
-    }
-
-    async fn reload_from_store(&self) -> Result<ConfigUpdateResult, String> {
-        let current_store_path = { self.runtime.lock().await.store_path.clone() };
-        if config_store_path_is_memory(&current_store_path) {
-            let guard = self.state.lock().await;
-            return Ok(ConfigUpdateResult {
-                path: guard.path.clone(),
-                config: guard.config.clone(),
-                hash: guard.hash.clone(),
-            });
-        }
-
-        let loaded = load_config_store_disk_state(&current_store_path)?;
-        let mut next_state = loaded;
-        let next_store_path = config_runtime_config_from_config(&next_state.config)
-            .store_path
-            .and_then(|value| normalize_optional_text(Some(value), 2048))
-            .unwrap_or_else(|| CONFIG_STORE_PATH.to_owned());
-        next_state.path = next_store_path.clone();
-        if !next_store_path.eq_ignore_ascii_case(&current_store_path)
-            && !config_store_path_is_memory(&next_store_path)
-        {
-            if let Ok(reloaded) = load_config_store_disk_state(&next_store_path) {
-                next_state = reloaded;
-            }
-            next_state.path = next_store_path.clone();
-        }
-
-        let result = ConfigUpdateResult {
-            path: next_state.path.clone(),
-            config: next_state.config.clone(),
-            hash: next_state.hash.clone(),
-        };
-
-        {
-            let mut guard = self.state.lock().await;
-            *guard = next_state.clone();
-        }
-        {
-            let mut runtime_guard = self.runtime.lock().await;
-            runtime_guard.store_path = next_store_path;
-        }
-
-        Ok(result)
     }
 
     async fn cron_webhook_defaults(&self) -> CronWebhookDefaults {
@@ -24736,11 +25312,6 @@ impl ConfigRegistry {
     async fn node_pair_runtime_config(&self) -> NodePairRuntimeConfig {
         let guard = self.state.lock().await;
         node_pair_runtime_config_from_config(&guard.config)
-    }
-
-    async fn config_runtime_config(&self) -> ConfigRuntimeConfig {
-        let guard = self.state.lock().await;
-        config_runtime_config_from_config(&guard.config)
     }
 
     async fn web_login_runtime_config(&self) -> WebLoginRuntimeConfig {
@@ -24789,117 +25360,11 @@ fn default_gateway_config_document() -> Value {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfigStoreDiskState {
     config: Value,
     #[serde(rename = "updatedAtMs")]
     updated_at_ms: u64,
-}
-
-impl Default for ConfigStoreDiskState {
-    fn default() -> Self {
-        Self {
-            config: default_gateway_config_document(),
-            updated_at_ms: now_ms(),
-        }
-    }
-}
-
-impl From<ConfigState> for ConfigStoreDiskState {
-    fn from(value: ConfigState) -> Self {
-        Self {
-            config: value.config,
-            updated_at_ms: value.updated_at_ms,
-        }
-    }
-}
-
-impl ConfigStoreDiskState {
-    fn into_state(self, path: String) -> ConfigState {
-        let config = if self.config.is_object() {
-            self.config
-        } else {
-            default_gateway_config_document()
-        };
-        ConfigState {
-            hash: hash_json_value(&config),
-            updated_at_ms: self.updated_at_ms.max(1),
-            path,
-            config,
-        }
-    }
-}
-
-fn load_config_store_disk_state(path: &str) -> Result<ConfigState, String> {
-    if config_store_path_is_memory(path) {
-        return Ok(ConfigStoreDiskState::default().into_state(path.to_owned()));
-    }
-    let store_path = PathBuf::from(path);
-    if !store_path.exists() {
-        return Ok(ConfigStoreDiskState::default().into_state(path.to_owned()));
-    }
-    let raw = std::fs::read_to_string(&store_path).map_err(|err| {
-        format!(
-            "failed reading config store {}: {err}",
-            store_path.display()
-        )
-    })?;
-    let parsed = serde_json::from_str::<ConfigStoreDiskState>(&raw).or_else(|_| {
-        let config = serde_json::from_str::<Value>(&raw).map_err(|err| {
-            format!(
-                "failed parsing config store {}: {err}",
-                store_path.display()
-            )
-        })?;
-        Ok::<ConfigStoreDiskState, String>(ConfigStoreDiskState {
-            config,
-            updated_at_ms: now_ms(),
-        })
-    })?;
-    Ok(parsed.into_state(path.to_owned()))
-}
-
-fn persist_config_store_disk_state(path: &str, state: &ConfigState) -> Result<(), String> {
-    if config_store_path_is_memory(path) {
-        return Ok(());
-    }
-    let payload = serde_json::to_string_pretty(&ConfigStoreDiskState {
-        config: state.config.clone(),
-        updated_at_ms: state.updated_at_ms,
-    })
-    .map_err(|err| format!("failed serializing config store: {err}"))?;
-    let store_path = PathBuf::from(path);
-    if let Some(parent) = store_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            format!(
-                "failed creating config store directory {}: {err}",
-                parent.display()
-            )
-        })?;
-    }
-    let mut temp_path = store_path.clone();
-    let temp_name = format!(
-        ".{}.tmp",
-        store_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("config-store")
-    );
-    temp_path.set_file_name(temp_name);
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        format!(
-            "failed writing config temp store {}: {err}",
-            temp_path.display()
-        )
-    })?;
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        format!(
-            "failed replacing config store {}: {err}",
-            store_path.display()
-        )
-    })
 }
 
 fn config_store_path_is_memory(path: &str) -> bool {
@@ -24907,6 +25372,9 @@ fn config_store_path_is_memory(path: &str) -> bool {
 }
 
 fn parse_config_raw(raw: String, method: &str) -> Result<Value, String> {
+    if raw.len() > 4 * 1024 * 1024 {
+        return Err("config payload too large".into());
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!("invalid {method} params: raw (string) required"));
@@ -24919,19 +25387,11 @@ fn parse_config_raw(raw: String, method: &str) -> Result<Value, String> {
     Ok(parsed)
 }
 
-fn parse_config_patch_raw(raw: String) -> Result<Value, String> {
-    let patch = parse_config_raw(raw, "config.patch")?;
-    if !patch.is_object() {
-        return Err("config.patch raw must be an object".to_owned());
-    }
-    Ok(patch)
-}
-
 fn require_base_hash(base_hash: Option<String>, state: &ConfigState) -> Result<(), String> {
     let Some(base_hash) = normalize_optional_text(base_hash, 128) else {
         return Err("config base hash required; re-run config.get and retry".to_owned());
     };
-    if !base_hash.eq_ignore_ascii_case(&state.hash) {
+    if base_hash != state.hash {
         return Err("config changed since last load; re-run config.get and retry".to_owned());
     }
     Ok(())
@@ -25461,25 +25921,6 @@ fn node_pair_runtime_config_from_config(config: &Value) -> NodePairRuntimeConfig
         });
 
     NodePairRuntimeConfig { store_path }
-}
-
-fn config_runtime_config_from_config(config: &Value) -> ConfigRuntimeConfig {
-    let runtime = config.get("runtime").and_then(Value::as_object);
-    let config_obj = config.get("config").and_then(Value::as_object);
-    let store_path = config_obj
-        .and_then(|obj| {
-            read_config_string(
-                obj,
-                &["storePath", "store_path", "statePath", "state_path"],
-                2048,
-            )
-        })
-        .or_else(|| {
-            runtime.and_then(|obj| {
-                read_config_string(obj, &["configStorePath", "config_store_path"], 2048)
-            })
-        });
-    ConfigRuntimeConfig { store_path }
 }
 
 fn web_login_runtime_config_from_config(config: &Value) -> WebLoginRuntimeConfig {
@@ -26473,7 +26914,10 @@ fn load_cron_store_disk_state(path: &str) -> Result<CronStoreDiskState, CronRegi
         return Ok(CronStoreDiskState::default());
     }
     let store_path = PathBuf::from(path);
-    if !store_path.exists() {
+    if !store_path
+        .try_exists()
+        .map_err(|err| CronRegistryError::Invalid(format!("could not inspect cron store: {err}")))?
+    {
         return Ok(CronStoreDiskState::default());
     }
     let raw = std::fs::read_to_string(&store_path).map_err(|err| {
@@ -26505,50 +26949,14 @@ fn persist_cron_store_disk_state(state: &CronState) -> Result<(), CronRegistryEr
         version: 1,
         enabled: state.enabled,
         jobs,
+        receipts: cron_runs::retain(state),
+        scratch: state.scratch.clone().into_iter().collect(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         CronRegistryError::Invalid(format!("failed serializing cron store: {err}"))
     })?;
-    let store_path = PathBuf::from(&state.store_path);
-    if let Some(parent) = store_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                CronRegistryError::Invalid(format!(
-                    "failed creating cron store parent directory {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-    }
-
-    let mut temp_path = store_path.clone();
-    let temp_extension = format!(
-        "{}.tmp.{}",
-        store_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json"),
-        now_ms()
-    );
-    temp_path.set_extension(temp_extension);
-
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        CronRegistryError::Invalid(format!(
-            "failed writing cron store temp file {}: {err}",
-            temp_path.display()
-        ))
-    })?;
-
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        CronRegistryError::Invalid(format!(
-            "failed moving cron store temp file into place {}: {err}",
-            store_path.display()
-        ))
-    })?;
-    Ok(())
+    crate::atomic_snapshot::replace(Path::new(&state.store_path), payload.as_bytes())
+        .map_err(|err| CronRegistryError::Invalid(format!("could not save cron store: {err}")))
 }
 
 fn send_store_path_is_memory(path: &str) -> bool {
@@ -26678,6 +27086,7 @@ fn load_session_store_disk_state(
 fn persist_session_store_disk_state(
     path: &str,
     entries: &[SessionEntry],
+    groups: &session_groups::Catalog,
 ) -> Result<(), SessionRegistryError> {
     if session_store_path_is_memory(path) {
         return Ok(());
@@ -26691,50 +27100,14 @@ fn persist_session_store_disk_state(
     let snapshot = SessionStoreDiskState {
         version: 1,
         entries: values,
+        groups: groups.clone(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         SessionRegistryError::Invalid(format!("failed serializing session store: {err}"))
     })?;
-    let store_path = PathBuf::from(path);
-    if let Some(parent) = store_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                SessionRegistryError::Invalid(format!(
-                    "failed creating session store parent directory {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-    }
-
-    let mut temp_path = store_path.clone();
-    let temp_extension = format!(
-        "{}.tmp.{}",
-        store_path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("json"),
-        now_ms()
-    );
-    temp_path.set_extension(temp_extension);
-
-    std::fs::write(&temp_path, payload).map_err(|err| {
-        SessionRegistryError::Invalid(format!(
-            "failed writing session store temp file {}: {err}",
-            temp_path.display()
-        ))
-    })?;
-
-    if store_path.exists() {
-        let _ = std::fs::remove_file(&store_path);
-    }
-    std::fs::rename(&temp_path, &store_path).map_err(|err| {
-        SessionRegistryError::Invalid(format!(
-            "failed moving session store temp file into place {}: {err}",
-            store_path.display()
-        ))
-    })?;
-    Ok(())
+    crate::atomic_snapshot::replace(Path::new(path), payload.as_bytes()).map_err(|err| {
+        SessionRegistryError::Invalid(format!("failed to install session snapshot: {err}"))
+    })
 }
 
 fn channel_runtime_store_path_is_memory(path: &str) -> bool {
@@ -27043,6 +27416,7 @@ fn apply_merge_patch(target: Value, patch: Value) -> Value {
 }
 
 struct SessionRegistry {
+    events: session_streams::Publisher,
     entries: Mutex<HashMap<String, SessionEntry>>,
     runtime: Mutex<SessionRuntimeState>,
 }
@@ -27055,12 +27429,15 @@ enum SessionRegistryError {
 #[derive(Debug, Clone)]
 struct SessionRuntimeState {
     store_path: String,
+    groups: session_groups::Catalog,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct SessionStoreDiskState {
     version: u32,
+    #[serde(skip_serializing_if = "session_groups::Catalog::is_empty")]
+    groups: session_groups::Catalog,
     entries: Vec<SessionEntry>,
 }
 
@@ -27068,6 +27445,7 @@ impl Default for SessionStoreDiskState {
     fn default() -> Self {
         Self {
             version: 1,
+            groups: session_groups::Catalog::default(),
             entries: Vec::new(),
         }
     }
@@ -27105,14 +27483,8 @@ struct SessionResolveQuery {
 }
 
 #[derive(Debug, Clone)]
-struct ChatSessionMeta {
-    session_id: String,
-    thinking_level: Option<String>,
-    verbose_level: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 struct SessionModelRuntimeState {
+    thinking: Option<String>,
     provider_override: Option<String>,
     model_override: Option<String>,
     auth_profile_override: Option<String>,
@@ -27130,9 +27502,11 @@ fn clear_auth_profile_override(entry: &mut SessionEntry) {
 impl SessionRegistry {
     fn new() -> Self {
         Self {
+            events: session_streams::Publisher::new(),
             entries: Mutex::new(HashMap::new()),
             runtime: Mutex::new(SessionRuntimeState {
                 store_path: SESSION_STORE_PATH.to_owned(),
+                groups: session_groups::Catalog::default(),
             }),
         }
     }
@@ -27145,28 +27519,51 @@ impl SessionRegistry {
             return Ok(());
         };
         let mut runtime_guard = self.runtime.lock().await;
-        if runtime_guard.store_path.eq_ignore_ascii_case(&path) {
+        if runtime_guard.store_path == path
+            || (cfg!(windows) && runtime_guard.store_path.eq_ignore_ascii_case(&path))
+        {
             return Ok(());
         }
         let loaded = load_session_store_disk_state(&path)?;
+        if loaded.version != 1
+            || loaded
+                .entries
+                .iter()
+                .map(|row| &row.key)
+                .collect::<HashSet<_>>()
+                .len()
+                != loaded.entries.len()
+        {
+            return Err(SessionRegistryError::Invalid(
+                "unsupported session store version or duplicate keys".to_owned(),
+            ));
+        }
+        loaded.groups.validate(&loaded.entries)?;
         let mut entries_guard = self.entries.lock().await;
-        runtime_guard.store_path = path.clone();
+        // Publish path, catalog and rows together only after successful I/O.
+        persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups)?;
+        runtime_guard.store_path = path;
+        runtime_guard.groups = loaded.groups;
+        self.events.changed("store", None);
         *entries_guard = loaded
             .entries
             .into_iter()
-            .map(|entry| (entry.key.clone(), entry))
-            .collect::<HashMap<_, _>>();
-        let snapshot = entries_guard.values().cloned().collect::<Vec<_>>();
-        persist_session_store_disk_state(&runtime_guard.store_path, &snapshot)?;
+            .map(|row| (row.key.clone(), row))
+            .collect();
         Ok(())
     }
 
-    async fn persist_entries_snapshot(&self, entries: Vec<SessionEntry>) {
-        let store_path = {
-            let guard = self.runtime.lock().await;
-            guard.store_path.clone()
-        };
-        let _ = persist_session_store_disk_state(&store_path, &entries);
+    // Always lock runtime then entries, like apply_runtime_config. A late
+    // writer must not install an old snapshot over a more recent flush, or
+    // carry data captured for one store across a runtime path change.
+    async fn persist_entries_snapshot(&self) {
+        let runtime = self.runtime.lock().await;
+        if session_store_path_is_memory(&runtime.store_path) {
+            return;
+        }
+        let entries = self.entries.lock().await;
+        let rows = entries.values().cloned().collect::<Vec<_>>();
+        let _ = persist_session_store_disk_state(&runtime.store_path, &rows, &runtime.groups);
     }
 
     async fn record_decision(&self, request: &ActionRequest, decision: &Decision) {
@@ -27224,9 +27621,8 @@ impl SessionRegistry {
             thread_id: delivery_hints.thread_id,
             reply_back: None,
         });
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
     }
 
     async fn record_send(&self, send: SessionSend) -> (SessionView, SessionHistoryRecord) {
@@ -27280,15 +27676,19 @@ impl SessionRegistry {
 
         let record = SessionHistoryRecord::from_event(&entry.key, event);
         let session = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         (session, record)
     }
 
     async fn patch(&self, patch: SessionPatch) -> Result<SessionView, String> {
         let now = now_ms();
         let mut guard = self.entries.lock().await;
+        patch.selection.check(
+            guard.get(&patch.session_key),
+            &patch.model_override,
+            &patch.thinking_level,
+        )?;
         if let PatchValue::Set(label) = &patch.label {
             let duplicate = guard.iter().any(|(key, existing)| {
                 key != &patch.session_key
@@ -27365,9 +27765,8 @@ impl SessionRegistry {
             }
         }
         let view = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         Ok(view)
     }
 
@@ -27382,6 +27781,7 @@ impl SessionRegistry {
         let guard = self.entries.lock().await;
         let entry = guard.get(session_key)?;
         Some(SessionModelRuntimeState {
+            thinking: entry.thinking_level.clone(),
             provider_override: entry.provider_override.clone(),
             model_override: entry.model_override.clone(),
             auth_profile_override: entry.auth_profile_override.clone(),
@@ -27412,9 +27812,8 @@ impl SessionRegistry {
         }
         entry.updated_at_ms = now_ms();
         let view = entry.to_view(false, false);
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         Some(view)
     }
 
@@ -27435,16 +27834,6 @@ impl SessionRegistry {
             .values()
             .find(|entry| entry.session_id.eq_ignore_ascii_case(session_id))
             .map(|entry| entry.key.clone())
-    }
-
-    async fn chat_meta(&self, session_key: &str) -> Option<ChatSessionMeta> {
-        let guard = self.entries.lock().await;
-        let entry = guard.get(session_key)?;
-        Some(ChatSessionMeta {
-            session_id: entry.session_id.clone(),
-            thinking_level: entry.thinking_level.clone(),
-            verbose_level: entry.verbose_level.clone(),
-        })
     }
 
     async fn resolve_query(&self, query: SessionResolveQuery) -> Option<String> {
@@ -27756,22 +28145,25 @@ impl SessionRegistry {
         entry.last_risk_score = 0;
         entry.session_id = next_session_id();
         entry.history.clear();
+        entry.alternate_paths.clear();
+        entry.feedback = Default::default();
+        entry.goals = Default::default();
+        entry.card.reset();
+        entry.sidebar = Default::default();
         let reset = SessionReset {
             session: entry.to_view(false, false),
             reason,
         };
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         reset
     }
 
     async fn delete(&self, session_key: &str) -> bool {
         let mut guard = self.entries.lock().await;
         let deleted = guard.remove(session_key).is_some();
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         deleted
     }
 
@@ -27796,6 +28188,7 @@ impl SessionRegistry {
             };
         }
 
+        entry.alternate_paths.clear();
         while entry.history.len() > max_lines {
             let _ = entry.history.pop_front();
         }
@@ -27807,112 +28200,9 @@ impl SessionRegistry {
             removed: before.saturating_sub(entry.history.len()),
             reason: None,
         };
-        let snapshot = guard.values().cloned().collect::<Vec<_>>();
         drop(guard);
-        self.persist_entries_snapshot(snapshot).await;
+        self.persist_entries_snapshot().await;
         result
-    }
-
-    async fn usage(
-        &self,
-        session_key: Option<&str>,
-        limit: Option<usize>,
-        window: Option<(i64, i64)>,
-        include_context_weight: bool,
-    ) -> Vec<SessionUsageView> {
-        let lim = limit.unwrap_or(100).clamp(1, 1_000);
-        let guard = self.entries.lock().await;
-        let mut items = guard
-            .values()
-            .filter(|entry| session_key.map(|k| k == entry.key).unwrap_or(true))
-            .cloned()
-            .collect::<Vec<_>>();
-        items.sort_by(|a, b| {
-            b.total_requests
-                .cmp(&a.total_requests)
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-        });
-        items
-            .into_iter()
-            .filter_map(|entry| {
-                let (
-                    total_requests,
-                    allowed_count,
-                    review_count,
-                    blocked_count,
-                    last_action,
-                    last_risk_score,
-                    updated_at_ms,
-                ) = if let Some((start_day, end_day)) = window {
-                    let mut total_requests = 0_u64;
-                    let mut allowed_count = 0_u64;
-                    let mut review_count = 0_u64;
-                    let mut blocked_count = 0_u64;
-                    let mut last_action = None;
-                    let mut last_risk_score = 0_u8;
-                    let mut updated_at_ms = entry.updated_at_ms;
-                    for event in &entry.history {
-                        let day = (event.at_ms / 86_400_000) as i64;
-                        if day < start_day || day > end_day {
-                            continue;
-                        }
-                        if event.kind != SessionHistoryKind::Decision {
-                            continue;
-                        }
-                        total_requests += 1;
-                        match event.action {
-                            Some(DecisionAction::Allow) => allowed_count += 1,
-                            Some(DecisionAction::Review) => review_count += 1,
-                            Some(DecisionAction::Block) => blocked_count += 1,
-                            None => {}
-                        }
-                        last_action = event.action;
-                        last_risk_score = event.risk_score.unwrap_or(0);
-                        updated_at_ms = event.at_ms;
-                    }
-                    if total_requests == 0 && session_key.is_none() {
-                        return None;
-                    }
-                    (
-                        total_requests,
-                        allowed_count,
-                        review_count,
-                        blocked_count,
-                        last_action,
-                        last_risk_score,
-                        updated_at_ms,
-                    )
-                } else {
-                    (
-                        entry.total_requests,
-                        entry.allowed_count,
-                        entry.review_count,
-                        entry.blocked_count,
-                        entry.last_action,
-                        entry.last_risk_score,
-                        entry.updated_at_ms,
-                    )
-                };
-
-                Some(SessionUsageView {
-                    key: entry.key,
-                    kind: entry.kind,
-                    agent_id: entry.agent_id,
-                    channel: entry.channel,
-                    label: entry.label,
-                    spawned_by: entry.spawned_by,
-                    total_requests,
-                    allowed_count,
-                    review_count,
-                    blocked_count,
-                    last_action,
-                    last_risk_score,
-                    updated_at_ms,
-                    context_weight: include_context_weight.then_some(Value::Null),
-                })
-            })
-            .take(lim)
-            .collect()
     }
 
     async fn usage_timeseries(
@@ -27980,14 +28270,31 @@ impl SessionRegistry {
     }
 
     async fn usage_totals(&self) -> UsageTotals {
+        self.usage_totals_for(None).await
+    }
+
+    async fn usage_totals_for(&self, scope: Option<&str>) -> UsageTotals {
         let guard = self.entries.lock().await;
-        UsageTotals {
-            sessions: guard.len() as u64,
-            total_requests: guard.values().map(|e| e.total_requests).sum(),
-            allowed_count: guard.values().map(|e| e.allowed_count).sum(),
-            review_count: guard.values().map(|e| e.review_count).sum(),
-            blocked_count: guard.values().map(|e| e.blocked_count).sum(),
+        let mut value = UsageTotals {
+            sessions: 0,
+            total_requests: 0,
+            allowed_count: 0,
+            review_count: 0,
+            blocked_count: 0,
+        };
+        for entry in guard.values() {
+            if scope.is_some_and(|agent| {
+                !agent.eq_ignore_ascii_case(entry.agent_id.as_deref().unwrap_or(DEFAULT_AGENT_ID))
+            }) {
+                continue;
+            }
+            value.sessions += 1;
+            value.total_requests = value.total_requests.saturating_add(entry.total_requests);
+            value.allowed_count = value.allowed_count.saturating_add(entry.allowed_count);
+            value.review_count = value.review_count.saturating_add(entry.review_count);
+            value.blocked_count = value.blocked_count.saturating_add(entry.blocked_count);
         }
+        value
     }
 
     async fn summary(&self) -> SessionSummary {
@@ -28012,6 +28319,12 @@ struct SessionEntry {
     last_to: Option<String>,
     last_account_id: Option<String>,
     last_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presentation_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    create_receipt: Option<session_ops::CreateReceipt>,
     label: Option<String>,
     spawned_by: Option<String>,
     spawn_depth: Option<u32>,
@@ -28040,6 +28353,16 @@ struct SessionEntry {
     auth_profile_override: Option<String>,
     auth_profile_override_source: Option<AuthProfileSource>,
     auth_profile_override_compaction_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    alternate_paths: Vec<Vec<SessionHistoryEvent>>,
+    #[serde(default, skip_serializing_if = "session_feedback::Feedback::is_empty")]
+    feedback: session_feedback::Feedback,
+    #[serde(default, skip_serializing_if = "local_chat::goals::State::is_empty")]
+    goals: local_chat::goals::State,
+    #[serde(default, skip_serializing_if = "session_card::State::is_empty")]
+    card: session_card::State,
+    #[serde(default, skip_serializing_if = "session_batch::Sidebar::is_empty")]
+    sidebar: session_batch::Sidebar,
     history: VecDeque<SessionHistoryEvent>,
 }
 
@@ -28055,6 +28378,9 @@ impl SessionEntry {
             last_to: None,
             last_account_id: None,
             last_thread_id: None,
+            presentation_name: None,
+            category: None,
+            create_receipt: None,
             label: None,
             spawned_by: None,
             spawn_depth: None,
@@ -28083,6 +28409,11 @@ impl SessionEntry {
             auth_profile_override: None,
             auth_profile_override_source: None,
             auth_profile_override_compaction_count: None,
+            alternate_paths: Vec::new(),
+            feedback: Default::default(),
+            goals: Default::default(),
+            card: Default::default(),
+            sidebar: Default::default(),
             history: VecDeque::new(),
         }
     }
@@ -28094,8 +28425,9 @@ impl SessionEntry {
             None
         };
         let display_name = self
-            .label
+            .presentation_name
             .clone()
+            .or_else(|| self.label.clone())
             .or_else(|| derived_title.clone())
             .map(|v| truncate_text(&v, 120));
         let last_message_preview = if include_last_message {
@@ -28182,6 +28514,7 @@ impl SessionEntry {
 
 #[derive(Debug, Clone)]
 struct SessionPatch {
+    selection: openai_direct::SessionDefaults,
     session_key: String,
     send_policy: PatchValue<SendPolicyOverride>,
     group_activation: PatchValue<GroupActivationMode>,
@@ -28586,8 +28919,13 @@ struct SessionsListParams {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct UsageCostParams {
+    #[serde(rename = "agentId", alias = "agent_id")]
+    agent_id: Option<String>,
+    #[serde(rename = "agentScope", alias = "agent_scope")]
+    agent_scope: Option<String>,
+    mode: Option<String>,
     #[serde(rename = "startDate", alias = "start_date")]
     start_date: Option<String>,
     #[serde(rename = "endDate", alias = "end_date")]
@@ -28685,6 +29023,11 @@ struct TtsProvidersParams {}
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct EdgeVoiceTranscribeParams {
+    model: Option<String>,
+    #[serde(rename = "audioBase64", alias = "audio_base64")]
+    audio_base64: Option<String>,
+    #[serde(rename = "mimeType", alias = "mime_type")]
+    mime_type: Option<String>,
     #[serde(rename = "audioPath", alias = "audio_path")]
     audio_path: Option<String>,
     #[serde(rename = "hintText", alias = "hint_text")]
@@ -28877,10 +29220,6 @@ struct VoiceWakeSetParams {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct ModelsListParams {}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 struct DoctorMemoryStatusParams {}
 
 #[derive(Debug, Default, Deserialize)]
@@ -29045,13 +29384,6 @@ struct SkillsUpdateParams {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct CronListParams {
-    #[serde(rename = "includeDisabled", alias = "include_disabled")]
-    include_disabled: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 struct CronStatusParams {}
 
 #[derive(Debug, Deserialize)]
@@ -29211,14 +29543,6 @@ struct UpdateRunParams {
     restart_delay_ms: Option<u64>,
     #[serde(rename = "timeoutMs", alias = "timeout_ms")]
     timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChatHistoryParams {
-    #[serde(rename = "sessionKey", alias = "session_key")]
-    session_key: String,
-    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29748,26 +30072,10 @@ struct SessionsCompactParams {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct SessionsUsageParams {
-    #[serde(rename = "sessionKey", alias = "session_key")]
-    session_key: Option<String>,
-    key: Option<String>,
-    limit: Option<usize>,
-    #[serde(rename = "startDate", alias = "start_date")]
-    start_date: Option<String>,
-    #[serde(rename = "endDate", alias = "end_date")]
-    end_date: Option<String>,
-    #[serde(rename = "includeContextWeight", alias = "include_context_weight")]
-    include_context_weight: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct SessionsUsageTimeseriesParams {
     #[serde(rename = "sessionKey", alias = "session_key")]
     session_key: Option<String>,
-    key: Option<String>,
     #[serde(rename = "maxPoints", alias = "max_points")]
     max_points: Option<usize>,
 }
@@ -29874,6 +30182,27 @@ struct SessionsSendParams {
 struct SessionStatusParams {
     #[serde(rename = "sessionKey", alias = "session_key")]
     session_key: Option<String>,
+}
+
+// A v4 envelope may be as large as a media attachment. Text-only goal
+// and card operations never require that budget. Bound the compact UTF-8
+// body *before* decoding collections, hashing a receipt, or locking a row;
+// do not allocate a second, attacker-controlled JSON buffer to measure it.
+fn bounded_text_mutation(params: &Value) -> bool {
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(data.len())
+                .ok_or(std::io::ErrorKind::InvalidInput)?;
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(256 * 1024), params).is_ok()
 }
 
 fn decode_params<T>(value: &Value) -> Result<T, serde_json::Error>
@@ -30686,6 +31015,9 @@ fn parse_patch_queue_mode(
 fn normalize_thinking_level(value: &str) -> Option<&'static str> {
     let key = normalize(value);
     let collapsed = key.replace([' ', '_', '-'], "");
+    if key == "persistent" {
+        return Some("persistent");
+    }
     if collapsed == "xhigh" || collapsed == "extrahigh" {
         return Some("xhigh");
     }
@@ -30695,7 +31027,8 @@ fn normalize_thinking_level(value: &str) -> Option<&'static str> {
         "min" | "minimal" | "think" => Some("minimal"),
         "low" | "thinkhard" | "think-hard" | "think_hard" => Some("low"),
         "mid" | "med" | "medium" | "thinkharder" | "think-harder" | "harder" => Some("medium"),
-        "high" | "ultra" | "ultrathink" | "thinkhardest" | "highest" | "max" => Some("high"),
+        "max" => Some("max"),
+        "high" | "ultra" | "ultrathink" | "thinkhardest" | "highest" => Some("high"),
         _ => None,
     }
 }
@@ -30707,7 +31040,8 @@ fn parse_patch_thinking_level(value: Option<Option<Value>>) -> Result<PatchValue
         Some(Some(Value::String(raw))) => normalize_thinking_level(&raw)
             .map(|v| PatchValue::Set(v.to_owned()))
             .ok_or_else(|| {
-                "thinkingLevel must be off|minimal|low|medium|high|xhigh|null".to_owned()
+                "thinkingLevel must be off|minimal|low|medium|high|xhigh|max|persistent|null"
+                    .to_owned()
             }),
         Some(_) => Err("thinkingLevel must be string or null".to_owned()),
     }
@@ -31841,6 +32175,7 @@ fn provider_api_mode_supported(api_mode: &str) -> bool {
     matches!(
         normalize(api_mode).as_str(),
         "openai-completions"
+            | "openai-responses"
             | "openai-compatible"
             | "openai-chat"
             | "website-openai-bridge"
@@ -31932,6 +32267,9 @@ async fn invoke_openai_chat_completion(
     messages: &[Value],
     tools: &[Value],
 ) -> Result<OpenAiChatCompletionResponse, String> {
+    if openai_direct::is_responses(provider_runtime) {
+        return Err("Responses requires a direct turn".into());
+    }
     let mut payload_object = provider_runtime.request_overrides.clone();
     payload_object.insert("model".to_owned(), Value::String(model.to_owned()));
     payload_object.insert("messages".to_owned(), Value::Array(messages.to_vec()));
@@ -32397,19 +32735,6 @@ fn resolve_usage_window(
     }
 }
 
-fn normalize_usage_range(
-    start_date: Option<String>,
-    end_date: Option<String>,
-    days: Option<u32>,
-) -> Value {
-    let window = resolve_usage_window(start_date, end_date, days);
-    json!({
-        "startDate": window.start_date,
-        "endDate": window.end_date,
-        "days": window.days
-    })
-}
-
 fn normalize_date_yyyy_mm_dd(value: Option<String>) -> Option<String> {
     let raw = value?.trim().to_owned();
     let days = parse_date_to_days(&raw)?;
@@ -32424,7 +32749,7 @@ fn normalize_date_yyyy_mm_dd(value: Option<String>) -> Option<String> {
 
 fn parse_date_to_days(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || !bytes.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
     let year = value[0..4].parse::<i32>().ok()?;
@@ -37569,14 +37894,18 @@ mod tests {
                     payload
                         .pointer("/totals/totalTokens")
                         .and_then(serde_json::Value::as_u64),
-                    Some(1)
+                    Some(0)
                 );
                 assert_eq!(
                     payload
                         .pointer("/aggregates/messages/total")
                         .and_then(serde_json::Value::as_u64),
-                    Some(1)
+                    Some(0)
                 );
+                // A security decision remains visible as an action, never
+                // as a fabricated message or provider token.
+                assert_eq!(payload["actions"]["allow"], 1);
+                assert_eq!(payload["sessions"][0]["totalRequests"], 1);
                 assert!(payload.pointer("/sessions/0/contextWeight").is_some());
             }
             _ => panic!("expected ranged usage handled"),
@@ -39406,6 +39735,70 @@ mod tests {
             }
             _ => panic!("expected talk.mode disable handled"),
         }
+    }
+
+    #[tokio::test]
+    async fn voice_playback_tracks_elapsed_time_across_wall_changes_and_late_enqueue() {
+        use super::{VoiceIoRegistry, VoicePlaybackQueuedEntry};
+        let clip = |id: &str| VoicePlaybackQueuedEntry {
+            session_id: id.into(),
+            audio_path: id.into(),
+            provider: "test".into(),
+            duration_ms: 400,
+            output_device: "test".into(),
+        };
+        let mut state = VoiceIoRegistry::new().snapshot().await;
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("first"), 20_000, t);
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("second"), 20_050, at(50));
+        VoiceIoRegistry::refresh_playback_at(&mut state, 99_000, at(399));
+        assert_eq!(state.playback_session_id.as_deref(), Some("first"));
+        assert_eq!(state.playback_queue_depth, 2);
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_000, at(400));
+        assert_eq!(state.playback_session_id.as_deref(), Some("second"));
+        assert_eq!(state.playback_queue_depth, 1);
+        assert_eq!(state.playback_last_completed_at_ms, Some(20_400));
+        assert_eq!(state.playback_deadline, Some(at(800)));
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_050, at(799));
+        assert!(state.playback_active);
+        VoiceIoRegistry::refresh_playback_at(&mut state, 10_051, at(800));
+        assert!(!state.playback_active);
+        assert_eq!(state.playback_last_completed_at_ms, Some(20_800));
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("old"), 30_000, at(900));
+        VoiceIoRegistry::enqueue_playback(&mut state, clip("fresh"), 31_000, at(1900));
+        assert_eq!(state.playback_session_id.as_deref(), Some("fresh"));
+        assert_eq!(state.playback_last_started_at_ms, Some(31_000));
+        assert_eq!(state.playback_deadline, Some(at(2300)));
+    }
+
+    #[tokio::test]
+    async fn voice_playback_rearms_after_worker_retires_before_task_completion() {
+        let registry = super::VoiceIoRegistry::new();
+        // Model the interval after retirement, before JoinHandle::is_finished.
+        let retiring = tokio::spawn(std::future::pending::<()>());
+        let old = retiring.abort_handle();
+        *registry.playback_worker.lock().await = Some(retiring);
+        registry
+            .record_playback_with_output("fresh", "test", 400, None)
+            .await;
+        assert!(registry.state.lock().await.playback_worker_running);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !old.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let worker = registry.playback_worker.lock().await.take().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = registry.state.lock().await;
+        assert!(!state.playback_worker_running);
+        assert!(!state.playback_active);
+        assert_eq!(state.playback_queue_depth, 0);
     }
 
     #[tokio::test]
@@ -44259,7 +44652,7 @@ mod tests {
                     payload
                         .pointer("/config/apiKey")
                         .and_then(serde_json::Value::as_str),
-                    Some("abcdef")
+                    Some("__OPENCLAW_REDACTED__")
                 );
                 assert_eq!(
                     payload
@@ -44271,9 +44664,35 @@ mod tests {
                     payload
                         .pointer("/config/env/BRAVE_API_KEY")
                         .and_then(serde_json::Value::as_str),
+                    Some("__OPENCLAW_REDACTED__")
+                );
+                let wire = payload.to_string();
+                assert!(!wire.contains("abc") && !wire.contains("secret"));
+                let guard = dispatcher.skills.state.lock().await;
+                let saved = guard.entries.get("brave-search").unwrap();
+                assert_eq!(saved.api_key.as_deref(), Some("abcdef"));
+                assert_eq!(
+                    saved.env.get("BRAVE_API_KEY").map(String::as_str),
                     Some("secret")
                 );
                 assert!(payload.pointer("/config/env/REMOVE_ME").is_none());
+                drop(guard);
+                let round_trip = RpcRequestFrame {
+                    id: "settings-round-trip".into(),
+                    method: "skills.update".into(),
+                    params: json!({"skillKey":"brave-search","apiKey":payload["config"]["apiKey"],"env":payload["config"]["env"]}),
+                };
+                assert!(matches!(
+                    dispatcher.handle_request(&round_trip).await,
+                    RpcDispatchOutcome::Handled(_)
+                ));
+                let guard = dispatcher.skills.state.lock().await;
+                let saved = guard.entries.get("brave-search").unwrap();
+                assert_eq!(saved.api_key.as_deref(), Some("abcdef"));
+                assert_eq!(
+                    saved.env.get("BRAVE_API_KEY").map(String::as_str),
+                    Some("secret")
+                );
             }
             _ => panic!("expected skills.update handled"),
         }
@@ -49751,7 +50170,7 @@ mod tests {
         assert!(matches!(out, RpcDispatchOutcome::Error { code: 400, .. }));
     }
 
-    async fn patch_config(dispatcher: &RpcDispatcher, patch: Value) {
+    pub(super) async fn patch_config(dispatcher: &RpcDispatcher, patch: Value) {
         let get = RpcRequestFrame {
             id: "req-config-cron-get".to_owned(),
             method: "config.get".to_owned(),
@@ -49777,7 +50196,7 @@ mod tests {
         assert!(matches!(out, RpcDispatchOutcome::Handled(_)));
     }
 
-    async fn patch_config_cron(dispatcher: &RpcDispatcher, patch: Value) {
+    pub(super) async fn patch_config_cron(dispatcher: &RpcDispatcher, patch: Value) {
         patch_config(dispatcher, patch).await;
     }
 
@@ -50151,6 +50570,8 @@ mod tests {
         };
         let entry = CronRunLogEntry {
             ts: now_ms(),
+            run_id: "synthetic".to_owned(),
+            delivery_status: "unknown".to_owned(),
             job_id: job.id.clone(),
             action: "finished".to_owned(),
             status: Some(CronRunStatus::Ok),

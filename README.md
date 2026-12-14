@@ -11,11 +11,21 @@ provider runtime, persistence, performance strategy, and release layout), see:
 
 - `PROJECT_OVERVIEW.md`
 
-## Current parity status (February 28, 2026)
+## Upstream compatibility (December 14, 2026)
 
-- End-to-end Rust parity program status: **complete**.
-- Feature audit scoreboard: `22 implemented`, `0 partial`, `0 deferred`.
-- RPC method-surface parity: `133` Rust methods, `100%` coverage vs upstream base + handlers.
+This is a partial Rust implementation. The previous 100% result described an older
+gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
+counts exact names only; branches, plugins, providers and payload behavior need separate testing.
+
+- With signed profiles enabled, v4 clients that request `personal-session-pins` see their own pin order. Session patch RPCs still require `operator.admin`; private sidebar preferences are separate. [Profile behavior and limits](parity/modern-gateway.md#negotiated-personal-pins).
+- With signed local chat, start, pause, edit, resume and clear session goals. See [what stays in the transcript](parity/modern-gateway.md#explicit-local-goals).
+- The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
+- See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
+- The December comparison matches 198 of 587 core names and 187 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
+- Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
+
+### February 2026 milestone (historical)
+
 - Runtime audit: blanket dead-code suppression removed; only targeted transcript-entry allowance remains in `tool_runtime` for parity/test inspection fields.
 - Memory integrations shipped in the `1.6.6` baseline:
   - Added a native Rust `zvec`-style persistent vector memory engine (`src/persistent_memory.rs`) with bounded on-disk storage and cosine top-k recall.
@@ -66,10 +76,6 @@ provider runtime, persistence, performance strategy, and release layout), see:
   - `/tts status|providers|provider|on|off|speak` for Telegram-native TTS runtime control and audio clip delivery.
 - Runtime defender hardening extensions including EDR telemetry ingestion and runtime binary attestation checks.
 
-Rust is now the primary runtime implementation for required parity surfaces; this
-repository tracks post-parity optimization and hardening work rather than parity
-bootstrapping.
-
 ## Ubuntu 20.04 setup
 
 ```bash
@@ -95,6 +101,7 @@ cargo run -- security audit --deep --json
 cargo run -- status --json
 cargo run -- health --json
 cargo run -- tools catalog --json
+cargo run -- gateway --json compatibility
 cargo run -- gateway call --method tools.catalog --params '{"includePlugins":false}' --json
 cargo run -- agent --message "status check" --wait --json
 cargo run -- message send --to "+15551234567" --message "hello" --channel telegram --json
@@ -126,6 +133,7 @@ systemctl --user status openclaw-agent-rs.service
 - Supports list filtering knobs on `sessions.list` (`includeGlobal`, `includeUnknown`, `agentId`, `search`, `label`, `spawnedBy`) plus optional hint fields (`displayName`, `derivedTitle`, `lastMessagePreview`) when `includeDerivedTitles`/`includeLastMessage` are set.
 - Supports `sessions.patch` via either `key` or `sessionKey` and returns parity-style envelope fields (`ok`, `path`, `key`, `entry`).
 - Supports extended `sessions.patch` parity fields (`thinkingLevel`, `verboseLevel`, `reasoningLevel`, `responseUsage`, `elevatedLevel`, `execHost`, `execSecurity`, `execAsk`, `execNode`, `model`, `spawnDepth`) with explicit `null` clear semantics.
+- [Direct OpenAI Responses and model profiles](parity/openai-direct.md): opt-in agent turns, including GPT-6.3 Astra Persistent. This does not change the v4 chat endpoint.
 - Supports provider-defined catalog ingestion from `models.providers.*.models` and OpenAI-compatible provider resolution (including Cerebras-compatible chat completion payload formatting) for runtime agent execution.
 - Supports nested provider runtime options (`models.providers.<id>.options`) for OpenAI-compatible endpoints, including custom auth header names/prefixes, custom request defaults, and full `chat/completions` URLs with query strings; local provider defaults (`ollama`, `vllm`, `litellm`, `lmstudio`, `localai`, `llamacpp`, `tgi`, `gpt4all`, `koboldcpp`, `oobabooga`) can run without API keys.
 - Supports website bridge API modes (`website-openai-bridge`, `website-bridge`, `official-website-bridge`) with candidate endpoint failover for official web-model fallback paths and keyless provider startup flows.
@@ -145,12 +153,12 @@ systemctl --user status openclaw-agent-rs.service
 - Tightens session label parity to upstream rules (max 64 chars, over-limit values rejected instead of truncated).
 - Applies the same strict label-length validation to `sessions.list` and `sessions.resolve` filters.
 - Responds to gateway introspection RPCs (`health`, `status`) with runtime/session metadata.
-- Responds to usage RPCs (`usage.status`, `usage.cost`) with Rust-side aggregate usage/cost placeholder summaries.
+- Reports Rust-side account-independent activity via `usage.status` and [local observed/estimated charges](parity/openai-direct.md) via `usage.cost`. Neither is an account balance.
 - Runs due cron jobs automatically in standalone mode with a bounded in-process tick worker (no explicit `cron.run` call required for due schedules).
 - Executes cron webhook delivery side effects (`delivery.mode = webhook`) as HTTP POST callbacks with upstream-aligned `finished` event payloads, optional bearer-token auth (`cron.webhookToken`), summary gating, and legacy `notify: true` fallback via `cron.webhook` (with one-time deprecation warning logs).
 - Tracks session metadata (`label`, `spawnedBy`) via `sessions.patch` and uses it for filtered `sessions.resolve` lookups.
 - Supports `sessions.usage` range inputs (`startDate`, `endDate`) and optional `includeContextWeight` output hints.
-- Extends `sessions.usage` response parity with `updatedAt`, `startDate`/`endDate`, totals, action rollups, and aggregate placeholder sections (`messages`, `tools`, `byAgent`, `byChannel`).
+- `sessions.usage` now separates table, accounting and visible page totals, with local message, calendar, model, channel and agent breakdowns. Invocation and error counts remain unavailable. V4 admin-only timeline and preview reads are described in [accounting](parity/openai-direct.md).
 - Inspects incoming Gateway frames for actionable payloads (prompt/command/url/file).
 - Applies group activation policy (`mention` or `always`) before evaluation for group contexts.
 - Schedules one active request per session with configurable queue behavior (`followup`, `steer`, `collect`).
@@ -195,7 +203,7 @@ systemctl --user status openclaw-agent-rs.service
 - `gateway.password`: optional shared-secret password for gateway auth.
 - `gateway.runtime_mode`: `bridge_client` or `standalone_server`.
 - `gateway.server.bind`: standalone server bind address.
-- `gateway.server.http_bind`: optional standalone control HTTP bind address (`/health`, `/status`, `/rpc/methods`, `POST /rpc`).
+- `gateway.server.http_bind`: optional standalone control HTTP bind address (`/health`, `/status`, `/rpc/methods`, `POST /rpc`). Data routes and webhooks require a Bearer credential when token or password auth is configured. Restrict cleartext HTTP to loopback.
 - `gateway.server.auth_mode`: `auto`, `none`, `token`, or `password`.
 - `gateway.server.handshake_timeout_ms`: max connect handshake duration.
 - `gateway.server.event_queue_capacity`: per-connection outbound event queue cap.
@@ -486,8 +494,15 @@ When using `x86_64-pc-windows-gnu` with `--features sqlite-state`, run through:
 
 ## Docker parity smoke
 
-Runs the full Rust validation matrix in Linux (`test`, `clippy`, `release build`,
-default + `sqlite-state`):
+Builds the release runtime with Rust 1.83 and runs the binary's `--help`
+inside the image. This checks that the runtime starts, not SQLite, linting,
+the full test suite or Compose. The Linux test image and runtime image use
+[Debian 12 (Bookworm)](https://www.debian.org/releases/bookworm/).
+[Debian 11](https://www.debian.org/releases/bullseye/) left LTS in August
+2026; its security mirror returned 404 for OpenSSL and CA packages.
+Both runtime stages now use the Bookworm ABI (glibc 2.36 and OpenSSL 3).
+Rebuild the image as a unit; do not copy its executable into an older
+Bullseye runtime. Native Rust's minimum compiler version is unchanged.
 
 ```bash
 bash ./scripts/run-docker-parity-smoke.sh

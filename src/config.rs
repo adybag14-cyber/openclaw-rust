@@ -24,8 +24,28 @@ pub struct GatewayConfig {
     pub server: GatewayServerConfig,
 }
 
+/// Static administrator opt-in. Neither the address nor the model may
+/// be selected by a chat frame or changed through gateway config.patch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalChatConfig {
+    /// Explicit permission for bounded, non-persistent composer requests.
+    #[serde(default)]
+    pub enable_suggestions: bool,
+    /// Allow text-only ephemeral side chats for authenticated v4 operators.
+    #[serde(default)]
+    pub enable_companion: bool,
+    pub address: std::net::SocketAddr,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewayServerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_chat: Option<LocalChatConfig>,
+    /// Optional private file for signed, loopback-only device preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_profiles_path: Option<std::path::PathBuf>,
     #[serde(default = "default_gateway_server_bind")]
     pub bind: String,
     #[serde(default)]
@@ -45,6 +65,8 @@ pub struct GatewayServerConfig {
 impl Default for GatewayServerConfig {
     fn default() -> Self {
         Self {
+            local_chat: None,
+            device_profiles_path: None,
             bind: default_gateway_server_bind(),
             http_bind: None,
             auth_mode: default_gateway_auth_mode(),
@@ -368,6 +390,8 @@ impl Default for Config {
                 password: None,
                 runtime_mode: default_gateway_runtime_mode(),
                 server: GatewayServerConfig {
+                    local_chat: None,
+                    device_profiles_path: None,
                     bind: default_gateway_server_bind(),
                     http_bind: None,
                     auth_mode: default_gateway_auth_mode(),

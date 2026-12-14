@@ -1,8 +1,11 @@
 # Parity Scoreboard
 
-Generated (UTC): 2026-02-28T13:54:23.1239978Z
+Generated (UTC): deterministic
 
 ## Current Snapshot
+
+Upstream: ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40. Coverage counts exact RPC names, not equivalent behavior.
+Audit rows below refer to the historical feature checklist, not current upstream coverage.
 
 | Metric | Value |
 | --- | ---: |
@@ -10,11 +13,11 @@ Generated (UTC): 2026-02-28T13:54:23.1239978Z
 | Audit Partial | 0 |
 | Audit Deferred | 0 |
 | Audit Not Started | 0 |
-| Rust RPC Methods | 133 |
-| Base Coverage (%) | 100 |
-| Base Missing In Rust | 0 |
-| Handlers Coverage (%) | 100 |
-| Handlers Missing In Rust | 0 |
+| Rust RPC Methods | 231 |
+| Base Coverage (%) | 33.39 |
+| Base Missing In Rust | 373 |
+| Handlers Coverage (%) | 33.73 |
+| Handlers Missing In Rust | 389 |
 
 ## Delta vs Baseline
 
@@ -24,11 +27,11 @@ Generated (UTC): 2026-02-28T13:54:23.1239978Z
 | Partial | -9 |
 | Deferred | -3 |
 | Not Started | 0 |
-| Rust RPC Methods | +32 |
-| Base Coverage (%) | 0 |
-| Base Missing In Rust | 0 |
-| Handlers Coverage (%) | 0 |
-| Handlers Missing In Rust | 0 |
+| Rust RPC Methods | +130 |
+| Base Coverage (%) | -66.61 |
+| Base Missing In Rust | +373 |
+| Handlers Coverage (%) | -66.27 |
+| Handlers Missing In Rust | +389 |
 
 ## Subsystem Status Deltas
 
@@ -45,4 +48,3 @@ Generated (UTC): 2026-02-28T13:54:23.1239978Z
 - Test coverage (Rust): Partial -> Implemented
 - Tool execution layer: Deferred -> Implemented
 - Voice stack: Partial -> Implemented
-

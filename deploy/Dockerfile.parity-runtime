@@ -1,4 +1,4 @@
-FROM rust:1.83-bullseye AS builder
+FROM rust:1.83-bookworm AS builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -11,12 +11,13 @@ RUN apt-get update \
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY parity/manifest/upstream-gateway.json parity/manifest/builtin-themes.json ./parity/manifest/
 
 ENV CARGO_BUILD_JOBS=1
 ENV RUSTFLAGS="-Ccodegen-units=1"
-RUN cargo build --release
+RUN cargo build --release --locked
 
-FROM debian:bullseye-slim
+FROM debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
@@ -26,6 +27,7 @@ WORKDIR /app
 
 COPY --from=builder /workspace/target/release/openclaw-agent-rs /usr/local/bin/openclaw-agent-rs
 COPY deploy/parity-compose/openclaw-rs.compose.toml /app/openclaw-rs.compose.toml
+COPY parity/manifest/openclaw-LICENSE.txt /usr/share/doc/openclaw-agent-rs/openclaw-LICENSE.txt
 RUN printf "parity-protected\n" > /app/parity-protected.txt
 
 ENTRYPOINT ["openclaw-agent-rs", "--config", "/app/openclaw-rs.compose.toml", "--log", "info"]

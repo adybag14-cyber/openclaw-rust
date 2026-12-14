@@ -1,0 +1,987 @@
+# OpenClaw v4 gateway interoperability
+
+## Test inputs
+
+The runtime is a Rust implementation, not a bundled copy of the upstream
+TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/openclaw):
+
+| Input | Git commit | Core names matched | Advertised names matched |
+| --- | --- | ---: | ---: |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 198 / 584 | 187 / 557 |
+| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 198 / 587 | 187 / 560 |
+
+These are exact-name intersections with 231 registered local routes, up from
+100 core and 90 advertised matches on the pre-change tree. A name match says
+nothing about side effects or payload completeness. The denominator includes
+the appended and central tables, excludes runtime plugins, and distinguishes
+unadvertised methods from the public list. Earlier snapshots used a different
+surface. Do not interpret a changed denominator as removed Rust handlers.
+Compared with the previous 27bc906 snapshot, ae9d98c changes no core
+names, scope, introduction or visibility fields in the extracted registry.
+This pass adds eighteen overlapping routes. **389** core names and **373**
+advertised names at the main pin still have no local counterpart.
+The two figures overlap and must not be added together.
+
+## What now works
+
+- An upstream **GatewayClient** from each pin connects to a loopback Rust
+  standalone server, both with just the configured shared token and with
+  an additional ephemeral Ed25519 proof. Tests call health, list scheduler
+  jobs, request chat startup, check discovery, enforce read-only scope and
+  exercise session creation with a signed operator.write client. An actual HTTP loopback fixture
+  answers a text turn, a title, a prediction and a side question; the client checks scope, incognito handling, the event, retried receipt, history
+  and search result. It also archives and resumes a session, receives a
+  viewer update, transfers a ZIP in chunks and checks that session usage,
+  its time series and log previews are denied to ordinary read/write
+  scopes, but available to an authenticated admin. The local provider
+  mock is not billable, so token totals and time series stay empty.
+  The operator subset accepts protocol 4. The live Rust
+  CLI consumes the upstream response envelope, including symbolic errors.
+- A supplied device proof must be v3, match the key hash and connection nonce,
+  be within two minutes, and cover the declared client metadata and scopes.
+  It never substitutes for the gateway token/password. There is no pairing
+  database, device-token issuance, worker or node admission on this v4 path.
+  Explicit unsupported profile selectors are rejected, not silently ignored.
+- The original unversioned WebSocket and HTTP envelopes remain available.
+  HTTP data endpoints **including webhook ingestion** now use
+  `Authorization: Bearer <gateway credential>` when authenticated. The
+  control page accepts that credential in memory only. Do not expose plain
+  HTTP or unencrypted WebSockets to an untrusted network. An intentionally
+  anonymous gateway is restricted to loopback.
+- `cron.get`, `cron.scratch.get` and `cron.scratch.set` operate on the selected
+  local scheduler store. Scratch is admin-only, never returned in job listings,
+  bounded to 256 KiB of UTF-8, and supports compare-and-swap. A stale revision
+  returns `ok:false` and the current revision. Clearing a prior value retains
+  its revision tombstone until job deletion. The local JSON store is not an
+  upstream SQLite database. Do not point it at an upstream data directory.
+- `cron.list` supports filtering, compact rows, bounded offset pages and
+  snapshot revisions. Supported jobs are still at, every and cron only.
+  Names sort by Unicode lowercased text rather than locale-specific ICU;
+  delivery previews are rejected, not synthesized.
+- `cron.runs` accepts a job ID or an all-job page with status, delivery,
+  agent, run ID, query, direction and offset filters. One local dispatch
+  receipt is not an agent transcript or evidence of successful delivery.
+  Both views omit upstream-only diagnostics and delivery traces. The local
+  queue keeps up to 500 runs per job and 4,096 total. Deleted jobs age out
+  of memory and are not persisted. File-backed jobs save only IDs, timing
+  and statuses for each run, not copies of task text; after a restart the
+  summary and session fields may be absent. Old version-1 stores without
+  run metadata still load. Invalid snapshots or failed replacements leave
+  the current scheduler state intact.
+- `chat.startup`, `chat.history` and `chat.message.get` read one local session.
+  A history cursor returns a delta or an explicit reset on a changed prefix.
+  The existing 400-event retained window applies. `chat.metadata` provides
+  the local model catalogue and conditional command revisions. Shared-profile
+  history, pending inputs, short-ID startup and model-account previews are
+  not implemented here. The local command list is empty.
+- `config.schema.lookup` reads only the documented local schema, never
+  current secret values. Dotted properties, array indices, wildcards and
+  sensitive hints work for the supported subset. `.` selects the root.
+  The schema describes the gateway document, not the bootstrap TOML file.
+
+### Optional signed-device profiles
+
+Profiles are off unless `device_profiles_path` is set in the local TOML
+`[gateway.server]` table. Choose a new absolute filename in a **private**,
+trusted local directory, separate from configuration and session stores.
+Restart the standalone server to change this setting. Credentialed loopback
+and a valid v4 device proof are required: the gateway credential alone does
+not select a profile. Back up the file and keep one writer. Contents are
+plaintext; Windows inherits the parent directory ACL. The Unix file must
+not be accessible by group or other users. Link paths are refused.
+
+- `users.self` and `users.setDisplayName` select the verified device. A
+  profile ID in the request cannot select another device. `users.list`
+  returns the current profile, or public device summaries to an admin.
+  There are no accounts, email links, external roles or Git identities.
+- `users.prefs.get` and `users.prefs.set` handle selected keys, compare
+  `expectedEntries`, return conflicts and delete with null. Up to 32 changes
+  per call, 128 keys per profile and 4 KiB encoded JSON per value. Background,
+  attribution identity and automation-dismissal metadata are not generally
+  writable. `cron.acknowledgeFailure` uses a current local job and updates
+  only the caller's dismissal preference, never the job.
+- `users.personalFile.get` and `users.personalFile.set` support one private
+  note for the local main agent, up to 4,000 UTF-16 units. Pass null as
+  `expectedHash` for an absent note or its prior SHA-256 when editing.
+  Notes are not sent to a model or used as instructions. Profile data does
+  not enter the ordinary agent workspace.
+- The file holds at most 64 device profiles and 4 MiB total. A new device
+  key creates a different identity. This is not a migration of an upstream
+  account database. Cross-device sync is not supported.
+
+### Local themes and preference events
+
+When redistributing binaries, include the [upstream MIT notice](manifest/openclaw-LICENSE.txt)
+for the embedded theme definitions. The parity runtime image installs it
+under /usr/share/doc/openclaw-agent-rs/.
+
+When signed local profiles are enabled, `themes.list` and `themes.get`
+return the eleven upstream built-in descriptors and this profile's
+imported palettes. `themes.set` and `themes.import` require
+`operator.write` or administrator scope. Use an unqualified local ID
+when importing and `user/<id>` to select it. For example, set
+`{"id":"knot","mode":"dark","appearance":{"accent":"#34a7eb"}}`.
+Pass `null` to clear an override. Profile defaults are Claw and system
+mode. Unsupported explicit modes are rejected; a switch to a
+single-mode palette can move an incompatible retained mode.
+
+The Rust gateway stores normalized, inert definitions (4 KiB each) in
+the same atomic device-profile store as preferences. It does not
+execute plugins, parse arbitrary CSS, fetch artwork, discover additional
+themes, configure a system-wide theme or render a UI. Existing profile
+limits still apply. Generic preference writes cannot author definitions
+or bypass the writer requirement for appearance changes. Successful
+changes publish `users.prefs.changed` with the affected keys, never
+their values, only to active readers of the same signed profile.
+Re-fetch preferences after reconnect. No-op or failed writes do not
+produce false notifications.
+
+The descriptor catalogue and token rules derive from OpenClaw's MIT
+licensed `packages/gateway-protocol/src/theme*.ts`. See
+[upstream attribution](manifest/openclaw-LICENSE.txt). The replay
+checks actual returned metadata against the bundled `BUILTIN_THEMES`,
+normalizes a palette through upstream code, and compares accepted and
+rejected token and ID cases. On these pins the theme results themselves
+are TypeScript-only, not covered by a result TypeBox schema.
+
+### Explicit local goals
+
+With authenticated standalone local chat enabled, a verified device with
+`operator.write` (or administrator) can add this intent to a normal v4
+`chat.send` request. Use a new idempotency key, a current millisecond
+timestamp and the current `sessionId` for an existing conversation:
+
+```js
+const start = {
+  sessionKey, sessionId, idempotencyKey: crypto.randomUUID(),
+  message: "Check the two missing cases",
+  intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+};
+await client.request("chat.send", start);
+const { session } = await client.request("sessions.describe", { key: sessionKey });
+await client.request("sessions.goal.update", {
+  sessionKey, sessionId: session.sessionId, goalId: session.goal.id,
+  operationId: crypto.randomUUID(), issuedAtMs: Date.now(), action: "pause",
+});
+```
+
+- `sessions.goal.update` admits pause, block, edit, replace, resume and
+  complete. Replacement checks the current session, version and latest
+  local user run. `sessions.goal.clear` uses the same identity fields
+  without an action. Reset drops the goal and its retry records.
+- Start and explicit, idle resume each admit at most one ordinary text turn.
+  A busy session can update its status without a new turn. There is no
+  automatic continuation, interruption of an already-running turn,
+  budget policy, usage-limit enforcement, or `get_goal` tool. Resume places
+  the objective and optional operator note in the local prompt instead of
+  instructing a model to invoke an unavailable tool. The token baseline
+  is explicitly not fresh. Do not infer zero usage from this field.
+- The structured goal is shown by `sessions.describe` to the same signed
+  device. **This does not make a shared transcript private.** Text sent
+  to the model, including start and resume prompts, lives in the ordinary
+  conversation. Goals and notes also persist in the session store when
+  configured. Neither is suitable for secrets.
+- Reuse the same operation ID and identical parameters for retries.
+  Retain up to 256 unexpired receipts per session; reject overflow rather
+  than forgetting a live retry. Apply the stable release's 24-hour validity
+  and five-minute clock-skew bound. Reject stale incarnations and attempts
+  to replace a different device's goal. A replay after a restart never
+  fabricates a run status if the live run ledger is missing.
+- This route is limited to the existing local main-agent session types,
+  excludes tools and attachments, and does not implement hosted sharing,
+  provider-managed goals or agent scheduling. Local text-only goal and
+  card operations accept up to 256 KiB of compact JSON parameters.
+  UTF-8 and JSON escapes count toward this limit; the individual text
+  limits below also apply.
+
+### Progress cards
+
+A verified device with a local profile can call `progressCard.get` on a
+supported main-agent session. With write access it can call
+`progressCard.put` to replace that session's card, not merge individual
+fields. The first write binds the card to this device. Other devices
+receive no card, cannot overwrite it, and receive no change notice, even
+with an administrator scope. This is deliberately narrower than hosted
+session sharing. Card text is not model input and is never executed here.
+
+```js
+const { card } = await client.request("progressCard.put", {
+  sessionKey,
+  markdown: "Checking results",
+  plan: [{ step: "Read the receipt", status: "in_progress" }],
+});
+// A concurrent replacement wins over a stale clear.
+const after = await client.request("progressCard.put", {
+  sessionKey, expectedRevision: card.revision,
+});
+```
+
+A card accepts 8,192 UTF-8 bytes of Markdown and up to 50 steps of up to
+512 UTF-8 bytes each. Only one step may be in progress. Limits apply before
+removing invisible format characters. Use an empty update for an
+unconditional clear. Use `expectedRevision` only for a conditional clear;
+a stale revision leaves the current card unchanged. Revisions survive a
+clear or reset so that a delayed clear cannot remove a newer card at that
+key. A deleted and re-created session row is a new revision history;
+fetch the current card anew rather than reusing an old revision.
+Same-profile `progressCard.changed` notices carry only the session key
+and revision (null on clear), not text. Cards use the configured local
+session store. The agent-generated `progressCard.refresh` action, full
+sharing policy and remote progress tools are **not** implemented.
+
+### WebSocket liveness and aggregate counters
+
+The v4 transport sends a Ping every 25 seconds when no reply is pending.
+The normal grace period is 25 seconds after a successful Ping write,
+checked on timer ticks. The main-snapshot browser Control UI has a
+90-second deadline and a four-byte sequence: a matching or empty Pong is
+accepted; an old nonempty sequence is ignored. The browser copilot uses
+the normal path. Writes have a 25-second timeout. A bounded reader can
+process Pongs while an RPC is waiting and preserves request order. It
+backpressures the socket when full. The legacy wire does not receive these
+Pings. JSON tick events are independent.
+
+`system.info` accepts only an empty object on an authenticated v4
+operator connection with read access (including compatible write or
+administrator grants). Windows and Linux report platform, architecture,
+the native gateway PID, server uptime, CPU parallelism available to this
+process and aggregate physical memory. Free memory uses Windows available
+physical bytes or Linux MemAvailable with a MemFree fallback. This is not
+a cgroup limit or a promise of free commit. If counters cannot be read the
+request fails; this route is not advertised on unsupported platforms.
+
+Machine name, host name, OS release and Node version are deliberately
+empty, even to administrators. No paths, disk or network information,
+CPU model, process instance identity, environment, settings, version
+inference or other process details are provided. This is a subset of the
+upstream schema, not full system diagnostics.
+
+### Local task suggestions
+
+`taskSuggestions.create`, `list`, `dismiss`, and `accept` are distinct
+from the existing per-message `session.suggestions.*` API. They use a
+volatile, signed-device inbox. Listing requires read scope, creation
+and dismissal require write, and accepting requires admin and explicitly
+configured **loopback** chat. The source must be an existing unarchived
+main-agent chat. An absolute cwd is descriptive metadata only; this
+gateway does not open it or create a process. No worktree, cloud
+profile, project launch, script execution, or channel delivery is
+supported. The default upstream worktree mode is deliberately rejected.
+
+Acceptance requires `{"taskId":"...","mode":"session"}`. The prompt
+is submitted through ordinary local chat admission against the same
+session ID and store. Only an idle session and a valid text turn of
+at most 12,000 characters are eligible; this path never interrupts an
+existing turn. A rejected admission stays pending. The receipt means
+the turn was admitted, not that the provider completed it. Concurrent
+and repeated accepts of a retained task return its original key
+without another turn. The terminal chat event belongs to the submitting
+connection. Inspect normal session history after reconnect.
+
+The queue retains at most 100 records and 2 MiB of serialized
+suggestions across devices. It evicts the caller's oldest dismissed,
+then accepted, then pending items, not another profile's work. If the
+remaining space belongs to other devices it refuses the request.
+`task.suggestion` creation and resolution notices are private to that
+profile. A stale source or generation is discarded on the next
+operation. Suggestions do not survive server restart.
+
+### Find a local conversation again
+
+An authenticated operator can discover `sessions.catalog.route` for
+`catalogId: "rust-local"`. This provider exposes only the local main,
+webchat DM and ordinary session namespaces, never terminal histories,
+filesystem sessions or other tools' home directories. These are **shared
+gateway conversations**, not signed-device private notes. Select `agentId`
+explicitly outside main. Search by name, key or thread prefix.
+
+1. `sessions.catalog.list` returns one gateway host and a page of rows.
+   Use `metadataOnly: true` for the descriptor alone. Pass a host's
+   `nextCursor` as `cursors.gateway` with the same catalog ID and filters.
+   A stale cursor is an error: repeat from the first page. A prefix does
+   not grant access: require a unique match and use its full thread ID.
+2. `sessions.catalog.read` takes the catalog, host and exact thread ID.
+   Its cursor pages backward, with each page in chronological order.
+   Only visible text turns are returned. No credentials, routing properties,
+   command fallbacks or raw tool arguments are included. The local transcript
+   retention and text size limits still apply.
+3. `sessions.catalog.resolve` returns the current session key and ID, or
+   null for an absent generation. `sessions.catalog.continue` requires write
+   scope and returns the local key for resuming chat. It does not start a
+   turn, create an account or launch a terminal. No foreign import, external
+   hosts or cross-profile selectors are implemented.
+4. For an idle, ordinary main-agent chat other than the primary session,
+   use the full `threadId` with `catalogId: "rust-local"`, `hostId: "gateway"`
+   and `confirmNoOtherRunner: true` on `sessions.catalog.archive` (write).
+   This changes sidebar visibility, not read access or transcript retention.
+   It clears a snooze and prevents a new local chat turn until resumed.
+   `sessions.catalog.continue` restores visibility. Repeating a completed
+   operation on the same generation is safe. Local run admission is
+   conservative: an unrelated busy runner may delay the edit. There is
+   no external runner coordination. List hidden rows with `archived: true`
+   or include both states with `archived: "all"` in v4 `sessions.list`.
+
+### Live device state
+
+- `presence.activity` records an app interaction only for the calling live
+  WebSocket. `presence.query` lists the signed device's own live connections
+  and supports person and device selectors. Other profiles are not visible
+  even to an administrator. Last activity expires with its connection;
+  neither addresses nor location are collected. At most 64 simultaneous
+  connections for this feature per device. Enable signed profiles as above.
+- `sessions.viewers.set` replaces the calling signed connection's
+  declaration with up to 32 local main-agent `sessionKeys` (empty clears).
+  Keys are normalized, deduplicated and sorted. This grants no access and
+  makes no assertion that those rows exist. `system-presence` in v4
+  includes the calling device's declarations. A coalesced `presence`
+  event carries a fresh viewer snapshot for that device on a change or
+  disconnect. No imported viewer claims or other devices' watched keys
+  are forwarded.
+- `gateway.identity.get` requires an authenticated gateway. Returns the public
+  Ed25519 key and its SHA-256 identifier for the lifetime of this process.
+  This key is **not persistent** across restarts, and does not pair a client
+  or establish trust in a remote host.
+- Like the TypeScript handlers at both pins, `chat.toolTitles` checks the
+  request and returns the explicit disabled response. It does not generate
+  titles, log arguments or call a model.
+
+### A private skill library
+
+This is a **text authoring library**, not an installer. It requires the same
+explicit device profile setup as above. Only the owner can see a bundle,
+including in the presence of other admin devices. A signed reader can list
+and read, and an operator with write scope can save and mutate. Use the same
+client identity across restarts. Neither scripts nor extra instructions are
+loaded into the agent.
+
+- `skills.library.list` returns an owner's index. `team` returns no entries.
+  `skills.library.read` takes a `skillId` and optional exact `revision`.
+- `skills.library.save`: create with `expectedRevision: null`; update with
+  `skillId` and the last observed `expectedRevision`. Submit an immutable
+  lower-case slug (letters, digits, hyphens), a UTF-8 SKILL.md in
+  `content` (64 KiB), and at most eight optional UTF-8
+  `references/<slug>.txt` or `.md` files (8 KiB each). Unspecified support
+  files are dropped unless explicitly listed under `retainFiles`. No binary
+  content, executable files, archive extraction, host paths or network I/O.
+  Only a simple two-field front matter block is accepted:
+
+  ```markdown
+  ---
+  name: quick-note
+  description: Prepare a short note
+  ---
+  Text goes here.
+  ```
+
+- For a new entry, `skills.library.upload` accepts `action: "begin"`
+  with the slug, ZIP `sizeBytes` and lowercase hex `sha256`. Send one
+  or more `chunk` actions with the returned `uploadId`, decoded byte
+  `offset` and canonical Base64 `data`. `commit` takes just the ID and
+  action. A repeat commit refers to the same entry, not a new install.
+  Stages survive restart in the protected profile store. They expire
+  one hour from begin; the next successful upload transaction prunes
+  expired data. At most 16 pending stages and 512 KiB reserved per
+  device (32 and 1 MiB across devices), 64 stages plus receipts per
+  device, 256 KiB decoded per chunk. The store's total cap still applies.
+  Only simple single-disk ZIP32 stored or deflated archives with the
+  same restricted text tree work. Both directory views, CRCs and byte
+  limits are checked in memory. No passwords, links, executable modes,
+  extra fields, streamed descriptors, comments, ZIP64 or filesystem
+  extraction. Never send secrets or unreviewed instructions here.
+- `skills.library.mutate` requires the current digest. Actions are
+  `enable`/`disable` (stored preference only), `rollback` to a saved
+  digest, or `remove` (permanently drops this entry and its history from
+  the next store snapshot). Up to 32 entries per profile and 16 distinct
+  revisions per entry, within the overall 4 MiB profile store limit. No
+  background activation, session assignment, team sharing, ClawHub or
+  auto-install. Independent from the old in-memory `skills.install` registry.
+- `skills.update` now masks every environment value and the API key in
+  replies. A returned `__OPENCLAW_REDACTED__` keeps the current value; an
+  explicit blank clears it.
+
+### Config revisions and local projects
+
+- Use an authenticated administrator for `config.set`, `config.patch`,
+  `config.apply` or `secrets.reload`. The WebSocket read view exposes only
+  selected UI, session and TTS fields, without the store path or raw document.
+  Administrator views and write replies mask recognized credential fields,
+  headers and credential-bearing URLs. Free text or a custom plugin's
+  arbitrary field is **not** a safe place for a secret.
+- Fetch a fresh `config.get` and pass its opaque `hash` as `baseHash`.
+  `__OPENCLAW_REDACTED__` preserves the hidden value at its original location,
+  not across stores or when an array containing secrets is edited. Write the
+  complete intended array explicitly instead. The current local `config.apply`
+  remains a merge with restart *request* metadata; it does not restart a host.
+- One writer per store. Use a trusted, private local directory, not a shared
+  tree. Supply `config.storePath` via `config.patch` with an absolute path
+  to a new file or a matching Rust store envelope (4 MiB limit). Repeat
+  this selection after starting a new process. Generic JSON, redirected
+  envelopes, symlinks and Windows reparse points are refused. This mode
+  neither converts an upstream config file nor encrypts the store. Explicitly
+  switching by patch opens the selected document or its defaults, not a copy
+  of the previous document. On failure the prior active state is retained.
+- `projects.list` returns workspace and registered rows on a single-owner
+  gateway. For an existing checkout, set `projects.allowedRoots` to trusted
+  absolute local directories. An admin can then `projects.register` its exact
+  root, `projects.rename` the record or `projects.remove` **only the record**.
+  Records use the same configuration revision and disk commit path. This
+  registry checks normal `.git` directory markers, not repository contents.
+  No Git subprocess, hooks, remotes, cloning, checkout deletion, worktree
+  indirection, multi-owner filtering, observed groups or path disclosure.
+  Names themselves are visible to authenticated readers.
+
+### Local diagnostics and routing
+
+An authenticated reader can use `diagnostics.capabilities` for a non-invasive
+report of the actual Rust target. It does not advertise Node, browser, profiler
+or native-module qualification. `diagnostics.lanes` reads the attached session
+scheduler, per-session backlog totals and (if configured) the live local-chat
+admission ledger. These aggregate views overlap: do not add their counts.
+There is no synthetic worker memory or Postgres census. A dispatcher without
+an attached scheduler returns an unavailable error.
+
+`diagnostics.stability` keeps the latest 1,000 local dispatcher outcomes and
+policy decisions in memory. It excludes its own diagnostic calls, user data,
+RPC names, session keys, error text and direct wire-only events. Numeric
+`sinceSeq` is exclusive. The count, bounds and summary cover all retained
+matches before the latest `limit` items are selected. Reconnect after a
+restart with a fresh cursor. It is not a persisted audit log.
+
+`voicewake.routing.get` projects `voicewake.routing` from the local gateway
+document. The result includes an ordered normalized trigger table (at most
+512 rules of 256 UTF-8 bytes each), its update timestamp and a default target.
+The target is the current conversation, a single agent or a single session.
+This does not open a microphone, invoke an agent or read another runtime's
+machine-state database. `chat.startup` and `chat.metadata` now use the same
+OpenAI model details and v4-safe projection as a detailed `models.list`.
+
+### Negotiated personal pins
+
+A v4 operator can opt into `caps: ["personal-session-pins"]` at connect
+time. In that mode `sessions.patch` and `sessions.patchMany` with a
+boolean `pinned` change the verified device's `ui.railShortcuts`
+preference. The existing Rust admin check for these patch RPCs is still
+required, as are configured profiles and a device signature. Do not mix
+a personal pin edit and a shared row edit. No authenticated profile means
+no pin edit or pin filter, **not** a fallback to a shared write.
+
+```js
+// On a signed connection with the cap, bind an edit to this incarnation.
+await client.request("sessions.patch", {
+  key, expectedSessionId: sessionId, expectedArchived: false, pinned: true,
+});
+const sidebar = await client.request("sessions.list", {
+  rowMode: "sidebar", pinned: true, limit: 20,
+});
+```
+
+- Pinning is limited to active, awake, root conversations in the supported
+  local main-agent namespaces. Batch preconditions are evaluated under
+  one row snapshot; missing or changed rows get individual errors.
+  Explicitly unpin an archived conversation to remove its shortcut.
+- Shortcut order controls the pinned section of updated-time pages. A
+  `session-rail:` entry is a separate shortcut, never an implicit pin.
+  The local 4 KiB preference limit still applies. Invalid stored arrays
+  must be repaired explicitly, not silently replaced.
+- Personal changes emit a profile preference notice only on an actual
+  commit. They do not update shared timestamps or invalidate other
+  operators' rows. List, initial subscription, description, create
+  replays and ordinary patch results omit shared pin timestamps. An
+  archived or snoozed row loses its effective pin until it returns.
+  Direct edits to the private rail via `users.prefs.set` require
+  `operator.write` or higher; they do not write a shared session.
+  A read-only Control UI device using a compact or sidebar list without
+  a pin filter gets a device-local roster without pin fields.
+- Clients without the capability retain the old shared pin behavior.
+  These are local device identities, not user-account aliases, hosted
+  member permissions, project shortcuts, archive undo or an automatic
+  migration of legacy pins.
+
+### Local operators and discovery
+
+- An authenticated v4 socket can opt in to `sessions.subscribe` for
+  roster invalidations (optionally with a current list), or to
+  `sessions.messages.subscribe` for one local, main-agent chat. The latter
+  accepts a named subscription, can include initial retained history, and
+  emits `session.message` for committed local model inputs and replies.
+  Messages are not included in roster notices. Subscribe to one specific
+  chat to receive its text; an operator with ordinary session read access
+  may already read the same retained history. Stop that stream with
+  `sessions.messages.unsubscribe`. Session changes are hints to refresh:
+  a reconnect can replay recent history using a cursor and message IDs.
+  Each connection has a 64-subscription limit. Lagging connections and
+  connections to a replaced session store must reconnect. No wildcard
+  message bodies, approvals, live tool output or nonlocal delivery streams.
+- The v4 `sessions.list` response uses public row projections, not
+  the private local delivery/override record. It supports paging,
+  shared pins before updated-time ordering, label and group filtering, title/key search,
+  optional previews and conditional sidebar refresh via `ifRowsRevision`.
+  Alternative orders are `activity` (latest retained text send or updated time)
+  and `lastInteractionAt` (retained local user input, or zero); neither
+  inherits the sidebar pin order. See [negotiated personal pins](#negotiated-personal-pins).
+  A changed page is resent in full. There are no computed owner facets,
+  activity pulses or shared row dictionaries. Unsupported filters fail
+  instead of leaking unrelated rows. A blank group selects ungrouped rows.
+- Admins can change category, pin, explicit unread or snooze state on
+  existing main-agent chats via `sessions.patch` and `sessions.patchMany`.
+  Batches have at most 100 unique local targets. An expected session,
+  category or explicit unread timestamp can detect stale rows. Valid targets
+  commit together with the group catalog, with ordered per-target results
+  for missing or stale rows. Unsupported fields reject the request. There
+  are no batch permission, model, owner or execution changes. An
+  archive-only edit requires the matching `expectedSessionId` per
+  target; do not combine it with other mutations.
+  Future wake times hide a row from the active v4 list; use `snoozedOnly`
+  for that subset. Marks are explicit; there is no delivery/read tracking.
+- `sessions.files.list`, `.stat` and `.get` browse existing, whitelisted
+  UTF-8 documents (256 KiB per read) in the current main agent's **shared
+  in-memory** workspace. `.set` is admin-only and requires the old content
+  SHA-256; also pass `expectedSource` from the read to catch a session reset
+  or a change of workspace. The file browser lists available documents,
+  while `files` reflects edits last made from that session. No disk,
+  attachment, worktree or remote execution fallback; no caller-supplied
+  paths beyond exact supported document names. In-memory files do not
+  survive a workspace change or process restart.
+- `sessions.groups.list`, `.create`, `.put`, `.rename` and `.delete`
+  act on the same catalog and labels as `sessions.create` and sidebar
+  `sessions.patch`. Deleting a group unsets matching categories and does
+  **not** delete the sessions. Reordering cannot discard a group with
+  members. The Rust implementation keeps `.defaults` and `.update`
+  preset metadata behind authenticated admin scope. Ordinary writers
+  cannot rename or remove a group with a private preset. A stored working
+  directory or worktree preference is metadata only; the local operator
+  never opens a directory, creates a worktree or runs commands for it.
+- `sessions.create` supports an ordinary local chat, generated or explicit
+  `agent:<id>:webchat:dm:<id>`, `agent:<id>:session:<id>` or main key. It
+  supports a label, display name, model and thinking level. Creation never
+  launches a run. Computer, worktree, policy, attachment and initial-message
+  options are not accepted. Retry receipts are hashed and stored with the
+  active session, not retained across session deletion. A changed
+  request with the same receipt is rejected. A supplied existing key without
+  a token adopts the row without relabeling it.
+- `sessions.describe` defaults to no previews. `sessions.get` returns a
+  recent message window (1–1,000), and is not advertised, like upstream.
+  `sessions.search` ranks literal, normalized local transcript matches by
+  hit count and recency. It supports agent and explicit-key filters, or
+  a limited list scope (agent, label, active minutes, global, unknown,
+  subagent and cron flags). It reports truncation when the result or scan
+  budget is reached (25 hits, 2,000 sessions, 8 MiB text). No remote
+  catalog, archived file fallback, delegated recall or pending-input receipts.
+- `session.reactions.list/set` and `session.suggestions.add/list/resolve`
+  require a verified v4 device proof **and** the gateway credential.
+  Reads and mutations respect operator read/write scopes. The identity is
+  a session-specific pseudonym for the verified key, not a pairing record.
+  Reactions attach only to projected messages on the active path (up to 512
+  per session), and never mirror to another service. At most 32 pending
+  suggestions or 256 KiB are retained per session. Only their author and
+  signed administrators may read or resolve them (edit or dismiss, not
+  automatic send or queue). They never enter the model prompt. Keyed,
+  signed subscribers get matching events; a roster feed is insufficient.
+  Reset drops feedback and forks start empty. No team membership or
+  shared-resident authorization model is implied.
+- Signed local `session.typing` can push transient hints to signed
+  subscribers for the selected session only. Previews are optional and
+  limited to 400 code points; cursors index UTF-16. Throttled and stale
+  hints are dropped rather than deferred. The server does not write them
+  to the transcript. A broadcast indicates enqueue, not a delivery receipt.
+- `agents.workspace.list` and `agents.workspace.get` require a credential
+  on the standalone server. They expose only the existing, flat document set
+  of `memory://` agents, never directory traversal or files from host disk.
+  Previews accept an exact bootstrap or memory document name and at most
+  256 KiB of UTF-8 text. No image or subdirectory support in this store.
+- `memory.status` reports the current local provider state, not key status or
+  global record counts. Pass `version:2` to `memory.search` for up to 50
+  retained-session hits with provider-scoped references. `memory.get` accepts
+  one returned `reference` plus optional 1-based `from` and `lines` (200 by
+  default, at most 500). Missing, mismatched or stale references do not
+  fall back to a file lookup. Neither operation exposes host paths. Results
+  cut off by the page size or a request for unindexed memory files report
+  partial coverage. There is no provider plugin, free-form path, cursor,
+  shared-resident policy or remote embedding service. Both search versions
+  and reads require a configured credential on the standalone server.
+- `memory.search` version 1 searches retained session vectors with keyword
+  weights, not a hosted provider. It requires a configured agent and returns
+  logical paths. Recall and graph counts now filter before ranking; old
+  punctuation-folded graph session keys are not trusted for ownership and
+  remain on disk. New mentions populate the isolated key namespace.
+  A failed store switch leaves the previous memory store selected. Reads do
+  not overwrite the backing store. Session and memory file replacement no
+  longer unlinks the previous file before rename.
+- `sessions.fork` and `sessions.rewind` split **before** a user
+  message on the active path, returning its editor text. Forking creates
+  a different session with none of the source's role, label, delivery,
+  execution settings or audit decisions. Rewinding preserves the original
+  path, including the selected question, as an alternative. Use
+  `sessions.branches.list` to find retained tips, then
+  `sessions.branches.switch` to choose one. Rewind and switch require
+  admin; ordinary local fork requires write. HTTP/model requests are not
+  made by these operations.
+  Only local main-agent text conversations qualify. No file, media,
+  workspace or repository state is copied or restored. Up to eight
+  alternative paths, 1 MiB of encoded data per session; operations that
+  exceed either limit or displace audit decisions fail. An effective
+  compaction or reset clears alternatives. Switching never carries
+  session settings between sessions. No branch action changes a running
+  conversation; abort an active turn first.
+- `models.list` selects local configured, provider-only or combined views
+  and filters by provider. [Eight OpenAI profiles](openai-direct.md) carry
+  thinking levels, context and input metadata. This is discovery, **not**
+  an account or inference test. Refresh reads current local configuration;
+  there is no provider probe or separate automatic utility runtime.
+- `tools.effective` projects the local model's tool definitions through
+  the same matcher used before a model call. Its diagnostics are a preview
+  before failover, not a permission grant. Execution-time checks still run.
+
+### Text turns against a real loopback model
+
+For a POSIX binary-to-binary smoke test, run `cargo build --locked`,
+then `python3 scripts/parity/check-local-chat.py target/debug/openclaw-agent-rs`.
+This uses a temporary copy of the example TOML, a random credential and
+two local ports. It starts the actual standalone gateway, runs the CLI in
+separate processes and checks the HTTP request, returned text and history.
+The endpoint is a deterministic HTTP fixture, not a model benchmark.
+A network namespace with loopback only is sufficient.
+
+The standalone v4 server has an **opt-in** text path. Add this to the
+administrator's existing configuration, not to a chat frame:
+
+```toml
+[gateway.server.local_chat]
+address = "127.0.0.1:8080"
+model = "replace-with-the-loaded-model-id"
+enable_suggestions = false
+enable_companion = false
+```
+
+Use an authenticated standalone server bound to loopback. The address must
+be a numeric loopback socket pointing to your own local
+`POST /v1/chat/completions` endpoint. The Rust client uses no proxy,
+redirects, ambient API key, external functions or file attachments here.
+Neither the remote operator nor `config.patch` may choose a different URL
+or model. This path sends the prompt and up to 32 recent local-chat messages
+(48,000 characters) to that local service. Use a service you trust. The
+feature is disabled without the static config and requires a restart to
+change. Test fixtures bind ephemeral ports; they do not load real weights.
+
+For separate text-only side questions, opt into `enable_companion = true`.
+Authenticated v4 operators with read scope can use `sessions.companion.ask`
+and `sessions.companion.state` against an idle, existing local chat. The
+configured model receives the local text context, supplied selection and
+previous side exchanges. These are **not** turns in the main chat.
+Each socket can retain up to four histories of 24 exchanges or 64 KiB each.
+A changed text context or session generation invalidates the history. It is
+not saved or shared between connections. Write scope allows
+`sessions.companion.reset`, including cancellation by matching `cancelAskId`.
+At most two model calls globally (one per socket), 30 seconds each. Closing
+the socket drops the pending request; computation may continue in the model
+server. No image attachment, alternate model, tools or remote account.
+
+Optional composer help requires `enable_suggestions = true` and a v4
+authenticated operator with write scope. The fixed local model can suggest a
+`sessions.title.prepare` label (main agent only; incognito or empty input
+returns null) or a `chat.predict` follow-up to the latest completed pair
+from the same socket and session generation. The gateway never commits,
+sends or acts on a suggestion. A local model may still log its inputs.
+Only one helper runs at a time, with a five-second model timeout. Busy,
+obsolete or unsuitable suggestions return null. No personal or remote
+model selection, cross-client history lookup or automatic titles.
+
+`sessions.send` uses the same authenticated text endpoint. It takes
+`key` (an existing local chat, or `main`) and `message`. Send a
+unique `idempotencyKey` to make retries safe; omit it for a fresh turn
+each time. This path does not implement mentions, attachments or a
+thinking override. It requires a live v4 WebSocket for the terminal event.
+
+The main-agent keys allowed for `chat.send` are `main`,
+`agent:main:main` and ordinary local session keys described above. The
+service acknowledges a saved input and then sends a private `chat` final,
+error or aborted event to the initiating connection. Final replies come
+from an actual HTTP completion, **not a delay**. No streaming, side runs,
+remote delivery or tool use. A disconnect cancels the local request; a
+model server may still finish computing. A reset or conflicting append
+prevents a late reply from being stored against new history. The live CLI
+waits for a newly started turn before closing its socket and returns both
+the receipt and the final event. For example, with a running gateway and
+your local config under ~/.config:
+
+```sh
+openclaw-agent-rs --config ~/.config/openclaw-local.toml gateway call \
+  --live-service --method chat.send --json \
+  --params '{"sessionKey":"main","message":"Hello","idempotencyKey":"sample-1"}'
+```
+
+
+Retry with the identical message, key and `idempotencyKey` for the current
+receipt. Only one in-flight run per key and eight total are accepted. The
+in-memory receipt window is bounded to 1,024 runs. Recorded IDs in retained
+history are rejected rather than replayed after a service restart. Cancel
+an active text turn with `chat.abort` or `sessions.abort`. Without the
+local model setting, the v4 server does **not** advertise or synthesize
+model completions. The old unversioned local chat command remains a
+receipt-only compatibility path, not an inference service.
+
+## Local use
+
+```bash
+cargo run --locked -- gateway --json compatibility
+cargo run --locked -- gateway call --method models.list --params '{"view":"all","provider":"openai","includeDetails":true}' --json
+cargo run --locked -- gateway call --method tools.effective --params '{"sessionKey":"main"}' --json
+cargo run --locked -- gateway call --method config.schema.lookup --params '{"path":"memory.recallTopK"}' --json
+cargo run --locked -- gateway call --method cron.list --params '{"compact":true,"limit":10}' --json
+```
+
+The local call path creates a new dispatcher per invocation. For stateful jobs
+or sessions use a single configured standalone service and pass `--live-service`
+to `gateway call`. Supply the credential via the normal configuration, not shell
+history. A stock gateway requiring device enrollment may reject a Rust CLI
+without that enrollment; the v4 operator checks do not bypass that policy.
+
+### Private questions
+
+A shared secret plus verified v4 device proof and `operator.questions`
+(or `operator.admin`) grants an inbox for **that key only**. A separate
+administrator key cannot read it. A local main-agent session binding also
+requires read access; it is cancelled if the session is replaced, removed
+or archived. A scope request is not an identity: this local shared-key
+mode has no upstream pairing database. The legacy and HTTP routes cannot
+supply a signed principal and do not serve inbox contents.
+
+`question.request` takes one to three ordinary questions. `question.list`
+orders pending items oldest first. `question.get` can also inspect a
+terminal result during the 15-second retention window. `question.waitAnswer`
+does not block the socket: a client can send `question.resolve` to answer
+or cancel while waiting. Wait timeout returns `pending`; it does not expire
+the request. A resolution ID is returned only by wait with explicit opt-in.
+Requested/resolved events are private, not published through the general
+session broadcaster. A lagging peer is disconnected and must re-list.
+The inbox is memory-only, not a permanent audit trail.
+
+The local limits are 96 retained questions overall, 12 per device,
+96 KiB per input, a 256 KiB per-device record budget for new admissions,
+eight simultaneous waits per connection and 32 waiters per record.
+Requests default to 15 minutes; local timeouts are capped at 24 hours.
+Plain text, single/multiple choices, ordinary form strings, empty answers,
+custom lines and HTTP(S) link metadata are supported. No automatic
+navigation, uploads, resources, previews, secret-store or credential collection,
+agent-run impersonation, hosted channel delivery or delegated producer.
+The optional `resolvedBy` field is caller-supplied text, not an identity grant.
+
+## Reproduce
+
+Start with a **trusted** clean checkout in `UPSTREAM` at one of the commits
+above. Node 26.12.1, esbuild 0.28.2, TypeBox 1.4.5, ws 8.23.0, ipaddr.js 2.5.0
+and @noble/hashes 2.4.0 were used. Provision these dependencies in a disposable
+`OUT/node_modules` from reviewed locks. They are test-only, not runtime Rust
+requirements. No upstream project bootstrap or package install occurs in the
+scripts. The client and TypeBox tests intentionally execute only the trusted
+local bundles passed by their caller.
+
+```bash
+PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
+node --test scripts/parity/gateway-registry.test.mjs
+node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
+node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
+cargo test --locked -- --test-threads=1 --nocapture gateway::session_pins::tests:: gateway::session_card::tests:: gateway_server::system_info::tests:: gateway_server::heartbeat::tests:: gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
+node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
+node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
+node scripts/parity/check-question-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-pin-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-heartbeat.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-goal-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-card-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+node scripts/parity/check-usage-overview.mjs "$OUT/trace.log" "$OUT/$PIN-overview.mjs"
+if [ "$PIN" = ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40 ]; then
+  node scripts/parity/check-usage-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
+fi
+OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --features sqlite-state -- -D warnings
+cargo test --locked -- --test-threads=2
+cargo test --locked --features sqlite-state -- --test-threads=2
+```
+
+Use an absolute `OUT`. The real client test runs against a disposable server,
+not a user's live gateway. Previous Linux x86-64 results with Rust 1.83.0 (27bc906 main comparison)
+on 2026-12-13: **527 passed** (default), **531 passed** (SQLite); two
+opt-in tests excluded from each bulk run. The upstream client test was
+then run separately for both pins and both feature sets. The other
+opt-in, a live provider smoke, was deliberately not run. Each trace
+selected 107 passing Rust tests from its corresponding suite; replays
+are not additional independent unit tests.
+
+Against **both** pins, the TypeBox harness validated
+13 gateway envelopes (including separate connect and hello checks) and 116 RPC/event
+result samples for chat, scratch, configuration, projects, sessions, files, profiles, models and tools. The fixture trace contains
+only synthetic inputs; the health payload is reduced to its success flag.
+The library check separately validates ten request samples against each
+pin's parameter schemas, and recomputes the three recorded revisions in Node
+using upstream's tree-v1 serialization and command naming. Its outputs are
+TypeScript types rather than runtime schemas, so are **not** counted as
+TypeBox result checks.
+
+The usage checks require upstream sources (including `src/shared` and
+`src/infra`), not just packages. Both pinned overview reducers were run
+on three synthetic local rows with separately specified activity times:
+18 cases compare page and selected key order, counts, filters, message
+and token distributions, agent, channel, model, provider and calendar
+totals, including selected days, hours,
+absent keys, numeric query, wildcard keys, quoted labels, sort, offset
+and recent-key restrictions.
+At the main pin, two source-hash-checked pure reducers also compare ten
+model-attribution cases and seven time-series limits. These are not live
+provider, archive, client UI or whole-gateway differential tests. See
+[accounting limits](openai-direct.md).
+
+Regenerate the static snapshot only from a reviewed clean revision. The
+PowerShell scripts generate deterministic UTF-8/LF reports and preserve the
+historical audit baseline:
+
+```powershell
+node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upstream-gateway.json
+./scripts/parity/method-surface-diff.ps1 -UpstreamRepoPath $Upstream
+./scripts/parity/build-scoreboard.ps1
+```
+
+### December 14 personal sidebar verification
+
+On Windows GNU Rust 1.83.0, the locked default suite passed **568**
+tests and SQLite passed **572**. Both passed twice, excluding two opt-ins. We ran the
+GatewayClient opt-in separately on both profiles and both pins above.
+The external-provider test stayed off. Both feature sets passed
+`clippy --all-targets -- -D warnings` and optimized CLI checks. The
+authenticated loopback server ran two local text turns, retried a turn,
+read history and edited branches. This used a synthetic local model.
+Process-handle cleanup was tested, not graceful Windows Ctrl+C.
+
+Each feature set produced 145 passing trace tests. On each pinned
+checkout, 13 wire frames, 166 RPC results/events and four pin request
+examples passed the schema checks. The pin checker reads and verifies
+seven Git blobs from that revision. It runs the TypeScript navigation
+and pin-policy functions on 60 shortcut edits, 240 projected ranks and
+21 additional rank checks. The checks include archive state, a snooze
+expiry equality boundary, an off-rail key and child sessions. They
+do not cover hosted identities or arbitrary parent/child topologies.
+
+Five simultaneous v4 connections covered an owner, a second read-only
+tab on the same identity, a different administrator, an older client
+and a token-authenticated operator without a device proof. The test
+checked cross-profile isolation, initial subscriptions, stale targets,
+mixed personal/shared edits, two preference notices, batch failures,
+and a repeated create request after a legacy client pinned the row.
+The additional profile tests cover reopening, failed commits and two
+concurrent additions. The method-name counts did not change.
+
+A follow-up against [39ac427](https://github.com/openclaw/openclaw/tree/39ac427f0a0835424dce32c1cdd18d0d96791512)
+(10:20:48 UTC, December 14) found 1,813 changed paths from ae9d98c,
+but no change to protocol 4 or the 587 core descriptor records.
+We separately bundled the client, schemas and overview reducer at that
+commit. Both feature sets passed the client exercise above, the same
+13 wire and 166 result samples, eight model profiles, two request
+samples, 32 tariff cases and 18 overview selections. These are checks
+on the same local fixtures, not independent traffic samples.
+This does **not** repin the general suite or implement new upstream
+features. For example, the newer usage schema allows an `activity`
+projection; Rust does not infer creator attribution from a device or
+provide that projection. Remote worker steering is not supported.
+
+### December 14 goals, cards, playback and transport
+
+Using Rust 1.83.0 on Windows GNU, the default suite passed **562**
+tests and the SQLite suite passed **566**. Both excluded two opt-ins;
+the genuine GatewayClient interop test was then run separately with
+each feature set and each trusted checkout. The live-provider opt-in
+was not run. Loopback responses came from local fixtures. The client
+tested one goal start, concurrent identical manual resumes with one
+model request, a stale operation, card replacement and conditional clear.
+
+For each profile, a 139-test trace produced 13 wire frames and 163
+RPC result/event samples per upstream pin. The harness also checked
+seven goal requests, five card requests, and 20 card input cases. The
+development pin supplied 32 reducer outcomes and 15 heartbeat checkpoints.
+The stable pin supplied seven goal-time boundaries and seven heartbeat
+checkpoints. These models differ, so the two samples are not interchangeable.
+
+The initial SQLite run caught two queued-playback failures: a 54.41 s
+test interval spanned just 43.08 s of recorded wall time. The queue now
+uses elapsed time for deadlines and leaves epoch time for display. New
+tests inject both directions of wall-clock correction, a late enqueue
+and a retiring worker. The original playback assertions and timeouts
+are unchanged. These checks concern queue state, not audible output.
+
+Both optimized executables were also exercised through the CLI and
+authenticated loopback WebSocket with two local text turns, a retry,
+history, branch editing, and eight denials of unsigned direct calls.
+A separate real-time SQLite binary run observed Pings at 25, 50 and
+75.015 seconds on the responding CLI connection. A silent copilot
+connection closed at 50 seconds. The Control UI connection that replied
+with the wrong sequence closed at 115 seconds. This was an external
+socket check on Windows with process-handle teardown, not a Ctrl+C
+test, GPU test or measurement on a physical mobile device.
+
+### December 14 themes and task suggestions
+
+The Windows GNU Rust 1.83.0 test executables passed **540 default** and
+**544 SQLite** tests. Each excludes two opt-ins. We ran the real upstream
+GatewayClient opt-in separately on both profiles and both pinned revisions;
+no live-provider test was run. The admin scenario submits two concurrent
+accept requests, checks that only one is admitted and inspects the one
+additional prompt received by the loopback HTTP model fixture.
+
+For each profile a 119-test subset produced 13 wire samples plus 144 RPC
+result/event samples. For both trusted checkouts the harness also compared
+39 appearance preferences, five theme requests, all 11 bundled themes,
+37 token values, 15 IDs, and the results of 103 insertions including three
+retained queues from the upstream task-suggestion registry. These are
+protocol fixtures and bounded local behavior checks, **not** feature
+parity with every plugin, channel, destination or storage backend.
+
+### December 14 question checkpoint
+
+This earlier measurement refers to [f5d3f5a](https://github.com/adybag14-cyber/openclaw-rust/commit/f5d3f5a71c6995bc349bee937e8d91c2620647ea), before themes and task suggestions.
+
+Using Windows GNU Rust 1.83.0, the SQLite test executable passed 537 tests.
+Two opt-ins were excluded from that run. The real upstream gateway-client
+test was then run separately on both pins, including multiple signed peers,
+unsigned denial and the wait/answer exchange on a single socket. The other
+opt-in, live provider access, was not run. 112 tests selected from the
+Windows suite produced 126 result/event samples checked against each
+pin, including ten question samples. The separate answer oracle compares
+14 valid and invalid outcomes with the reviewed upstream TypeScript
+canonicalizer and validator. Capture stdout as UTF-8 without console code
+page conversion (one input deliberately includes a Unicode BOM).
+
+### December 13 verification record
+
+The Rust source at [083b41b](https://github.com/adybag14-cyber/openclaw-rust/commit/083b41b34f151fa9a780bd63fc069a7f8193fe3e)
+was checked with Rust 1.83.0 and the locked dependency graph. The follow-up
+fixes the report scripts and container bases, not the Rust implementation.
+
+| Local environment | Default | `sqlite-state` |
+| --- | ---: | ---: |
+| Windows GNU | 513 passed | 517 passed |
+| Linux x86-64 (WSL) | 514 passed | 518 passed |
+
+Two tests are ignored by default. The upstream client test was run separately
+against both pins. The external OpenCode credential test was **not** run.
+Both Windows Clippy passes used `--all-targets -- -D warnings`.
+Replay and CP1–8 ran 201 nonempty fixture selectors locally, including
+overlapping cases. The optimized Linux binaries passed the separate-process
+CLI probe and both upstream client probes with a local HTTP fixture,
+without internet access. These checks prove the tested flows, not provider,
+plugin, UI or complete gateway parity. At the main pin 410 core method names
+are still absent, including 37 in `sessions` and 29 in `skills`.
+
+[The initial CI run](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49163659974)
+passed replay and CP1–8. Its scoreboard failed when PowerShell forwarded
+a Windows-style relative path to native Node on Linux. Its Docker smoke
+failed when Debian 11 security-package downloads returned HTTP 404.
+Validate the fix with the commands above, using `.\openclaw-upstream` on
+Linux as well as `./openclaw-upstream`. The Debian 12 image check must
+still build and launch the container. A local smoke in the extracted
+Bookworm filesystem is not a substitute for the Docker job.
+
+Subsequent [baseline CI on 26cd5e0](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49173222690)
+passed all eleven jobs including scoreboard and Docker smoke. This is
+historical evidence, not a CI result for the question changes.

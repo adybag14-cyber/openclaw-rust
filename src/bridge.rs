@@ -2117,12 +2117,14 @@ mod tests {
                     .unwrap_or(0)
                     > 0
             );
-            assert_eq!(
-                usage_json
-                    .pointer("/result/totals/totalTokens")
-                    .and_then(Value::as_u64),
-                Some(1)
-            );
+            // One security decision is not a billable model token or a chat message.
+            let result = &usage_json["result"];
+            assert_eq!(result["totals"]["totalTokens"], 0);
+            assert_eq!(result["actions"], json!({"allow":1,"review":0,"block":0}));
+            assert_eq!(result["aggregates"]["messages"]["total"], 0);
+            assert_eq!(result["sessions"][0]["totalRequests"], 1);
+            assert_eq!(result["sessions"][0]["allowedCount"], 1);
+            assert_eq!(result["sessions"][0]["usage"]["totalTokens"], 0);
             assert!(usage_json
                 .pointer("/result/sessions/0/contextWeight")
                 .is_some());

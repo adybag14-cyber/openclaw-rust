@@ -9,6 +9,7 @@ param(
   [switch]$IncludeGeneratedAt
 )
 
+. (Join-Path $PSScriptRoot "write-parity-text.ps1")
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -108,6 +109,7 @@ $handlerSurface = Normalize-SurfaceMetrics -Surface (Get-OptionalProperty -Objec
 $audit = Parse-AuditStatus -Path $AuditPath
 
 $current = [ordered]@{
+  upstreamRevision = (Get-OptionalProperty -Object $methodDiff -Name "upstreamRevision")
   manifestVersion = (Get-OptionalProperty -Object $manifest -Name "manifestVersion")
   methodSurface = [ordered]@{
     rustCount = [int](Get-OptionalProperty -Object $methodDiff -Name "rustCount")
@@ -198,7 +200,7 @@ $scoreboard = [ordered]@{
 
 Ensure-ParentDir -Path $OutJson
 Ensure-ParentDir -Path $OutMarkdown
-$scoreboard | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutJson
+Write-ParityText -Path $OutJson -Text ($scoreboard | ConvertTo-Json -Depth 8)
 
 function Format-Delta {
   param([object]$Value)
@@ -218,6 +220,9 @@ $generatedAt = if ($current.Contains("generatedAtUtc")) { $current.generatedAtUt
 $summaryLines.Add("Generated (UTC): $generatedAt") | Out-Null
 $summaryLines.Add("") | Out-Null
 $summaryLines.Add("## Current Snapshot") | Out-Null
+$summaryLines.Add("") | Out-Null
+$summaryLines.Add("Upstream: $($current.upstreamRevision). Coverage counts exact RPC names, not equivalent behavior.") | Out-Null
+$summaryLines.Add("Audit rows below refer to the historical feature checklist, not current upstream coverage.") | Out-Null
 $summaryLines.Add("") | Out-Null
 $summaryLines.Add("| Metric | Value |") | Out-Null
 $summaryLines.Add("| --- | ---: |") | Out-Null
@@ -264,11 +269,11 @@ if ($baseline) {
   $summaryLines.Add("") | Out-Null
 }
 
-$summaryLines -join "`n" | Set-Content -LiteralPath $OutMarkdown
+Write-ParityText -Path $OutMarkdown -Text ($summaryLines -join "`n")
 
 if ($WriteBaseline) {
   Ensure-ParentDir -Path $BaselinePath
-  $current | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $BaselinePath
+  Write-ParityText -Path $BaselinePath -Text ($current | ConvertTo-Json -Depth 8)
 }
 
 Write-Output ($scoreboard | ConvertTo-Json -Depth 8)

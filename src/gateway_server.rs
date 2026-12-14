@@ -1,3 +1,6 @@
+mod heartbeat;
+mod system_info;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -5,17 +8,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::gateway::local_chat::{companion, tasks};
+use crate::gateway::{questions, session_card, session_pins};
+use crate::gateway_catalog::{self, PROTOCOL};
+use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout, MissedTickBehavior};
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::accept_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
@@ -25,8 +34,8 @@ use crate::config::{
 };
 use crate::gateway::{supported_rpc_methods, RpcDispatchOutcome, RpcDispatcher};
 use crate::protocol::{
-    decision_event_frame, frame_kind, parse_frame_text, parse_rpc_request,
-    rpc_error_response_frame, rpc_success_response_frame, FrameKind, RpcRequestFrame,
+    decision_event_frame, frame_kind, parse_frame_text, parse_rpc_request, FrameKind,
+    RpcRequestFrame,
 };
 use crate::scheduler::{SessionScheduler, SessionSchedulerConfig, SubmitOutcome};
 use crate::security::ActionEvaluator;
@@ -59,6 +68,19 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "sessions.companion.ask",
+    "sessions.companion.state",
+    "sessions.catalog.list",
+    "sessions.catalog.read",
+    "sessions.catalog.route",
+    "sessions.catalog.resolve",
+    "gateway.identity.get",
+    "presence.activity",
+    "sessions.viewers.set",
+    "presence.query",
+    "memory.search",
+    "memory.get",
+    "memory.status",
     "health",
     "logs.tail",
     "channels.status",
@@ -67,7 +89,6 @@ const READ_METHODS: &[&str] = &[
     "usage.cost",
     "tts.status",
     "tts.providers",
-    "edge.voice.transcribe",
     "edge.router.plan",
     "edge.acceleration.status",
     "edge.wasm.marketplace.list",
@@ -87,26 +108,88 @@ const READ_METHODS: &[&str] = &[
     "edge.quantum.status",
     "edge.collaboration.plan",
     "models.list",
+    "tools.catalog",
+    "tools.effective",
     "agents.list",
+    "agents.workspace.list",
+    "agents.workspace.get",
     "agent.identity.get",
     "skills.status",
+    "skills.library.list",
+    "skills.library.read",
+    "diagnostics.capabilities",
+    "diagnostics.lanes",
+    "diagnostics.stability",
+    "voicewake.routing.get",
     "voicewake.get",
+    "sessions.files.get",
+    "sessions.files.list",
+    "sessions.files.stat",
+    "sessions.get",
+    "sessions.branches.list",
+    "sessions.describe",
+    "sessions.search",
+    "sessions.subscribe",
+    "sessions.messages.subscribe",
+    "sessions.messages.unsubscribe",
+    "session.reactions.list",
+    "session.suggestions.list",
+    "sessions.groups.list",
     "sessions.list",
     "sessions.preview",
+    "cron.get",
     "cron.list",
     "cron.status",
     "cron.runs",
+    "system.info",
     "system-presence",
     "last-heartbeat",
     "node.list",
     "node.describe",
     "chat.history",
+    "chat.message.get",
+    "chat.startup",
+    "chat.metadata",
+    "users.list",
+    "users.self",
+    "users.setdisplayname",
+    "users.personalfile.get",
+    "users.personalfile.set",
+    "progresscard.get",
+    "tasksuggestions.list",
+    "themes.list",
+    "themes.get",
+    "users.prefs.get",
+    "users.prefs.set",
+    "cron.acknowledgefailure",
+    "projects.list",
     "config.get",
     "config.schema",
+    "config.schema.lookup",
     "talk.config",
     "auth.oauth.providers",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sessions.catalog.continue",
+    "sessions.catalog.archive",
+    "chat.tooltitles",
+    "skills.library.save",
+    "sessions.goal.update",
+    "sessions.goal.clear",
+    "progresscard.put",
+    "tasksuggestions.create",
+    "tasksuggestions.dismiss",
+    "themes.set",
+    "themes.import",
+    "skills.library.mutate",
+    "skills.library.upload",
+    "session.reactions.set",
+    "session.suggestions.add",
+    "session.typing",
+    "session.suggestions.resolve",
+    "sessions.fork",
+    "sessions.create",
+    "sessions.abort",
     "send",
     "agent",
     "agent.wait",
@@ -120,6 +203,9 @@ const WRITE_METHODS: &[&str] = &[
     "voicewake.set",
     "node.invoke",
     "chat.send",
+    "sessions.companion.reset",
+    "chat.predict",
+    "sessions.title.prepare",
     "chat.abort",
     "browser.request",
     "browser.open",
@@ -204,6 +290,11 @@ struct ConnectedClient {
 }
 
 struct ServerState {
+    questions: questions::Hub,
+    tasks: tasks::Hub,
+    profiles: Option<crate::gateway::local_profiles::Store>,
+    local_chat: Option<Arc<crate::gateway::local_chat::LocalChat>>,
+    started: std::time::Instant,
     decision_event: String,
     rpc: Arc<RpcDispatcher>,
     drivers: Arc<DriverRegistry>,
@@ -315,9 +406,43 @@ impl GatewayServer {
             .context("failed reading bound address")?;
         info!("standalone gateway listening on ws://{bound_addr}");
 
+        let profiles = if let Some(path) = self.gateway.server.device_profiles_path.as_deref() {
+            anyhow::ensure!(
+                bound_addr.ip().is_loopback()
+                    && !matches!(
+                        resolve_gateway_auth(&self.gateway),
+                        ResolvedGatewayAuth::None
+                    ),
+                "local device profiles require an authenticated loopback gateway"
+            );
+            Some(crate::gateway::local_profiles::Store::open(path)?)
+        } else {
+            None
+        };
+        let local_chat = if let Some(config) = &self.gateway.server.local_chat {
+            anyhow::ensure!(
+                bound_addr.ip().is_loopback()
+                    && !matches!(
+                        resolve_gateway_auth(&self.gateway),
+                        ResolvedGatewayAuth::None
+                    ),
+                "local chat requires an authenticated loopback gateway"
+            );
+            Some(crate::gateway::local_chat::LocalChat::new(
+                config.clone(),
+                self.rpc.clone(),
+            )?)
+        } else {
+            None
+        };
         let live_settings = Arc::new(Mutex::new(LiveServerSettings::from_gateway(&self.gateway)));
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
+            questions: questions::Hub::default(),
+            tasks: tasks::Hub::default(),
+            profiles,
+            local_chat,
+            started: std::time::Instant::now(),
             decision_event: self.decision_event.clone(),
             rpc: self.rpc.clone(),
             drivers: self.drivers.clone(),
@@ -326,14 +451,21 @@ impl GatewayServer {
             evaluator,
             broadcaster: GatewayBroadcaster::new(),
         });
+        state
+            .rpc
+            .attach_lanes(&state.scheduler, state.local_chat.as_ref())
+            .await;
         let cron_due_task = self.spawn_cron_due_task(state.rpc.clone());
         let tick_task = self.spawn_tick_task(state.broadcaster.clone());
-        let http_task = self.spawn_control_http_task(state.clone());
+        let http_task = self.spawn_control_http_task(state.clone(), live_settings.clone());
 
-        tokio::pin!(shutdown);
+        let maintain_questions = state.questions.maintain(&state.rpc);
+        tokio::pin!(shutdown, maintain_questions);
         loop {
             tokio::select! {
+                _ = &mut maintain_questions=>break,
                 _ = &mut shutdown => {
+                    if let Some(chat)=state.local_chat.as_ref(){chat.shutdown().await;}
                     state
                         .broadcaster
                         .broadcast_event(
@@ -447,6 +579,7 @@ impl GatewayServer {
     fn spawn_control_http_task(
         &self,
         state: Arc<ServerState>,
+        live_settings: Arc<Mutex<LiveServerSettings>>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let bind = self.gateway.server.http_bind.clone()?;
         if bind.trim().is_empty() {
@@ -469,8 +602,11 @@ impl GatewayServer {
                 match listener.accept().await {
                     Ok((stream, remote_addr)) => {
                         let state = state.clone();
+                        let settings = live_settings.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_control_http_connection(stream, state).await {
+                            if let Err(err) =
+                                handle_control_http_connection(stream, state, settings).await
+                            {
                                 warn!(
                                     "standalone gateway control-http connection {} failed: {err}",
                                     remote_addr
@@ -565,10 +701,32 @@ impl GatewayBroadcaster {
 async fn handle_control_http_connection(
     mut stream: tokio::net::TcpStream,
     state: Arc<ServerState>,
+    settings: Arc<Mutex<LiveServerSettings>>,
 ) -> Result<()> {
-    let Some(request) = read_control_http_request(&mut stream).await? else {
+    let Some(request) = timeout(
+        Duration::from_secs(15),
+        read_control_http_request(&mut stream),
+    )
+    .await
+    .context("control HTTP read timeout")??
+    else {
         return Ok(());
     };
+    let is_ui =
+        request.method == "GET" && matches!(request.path.as_str(), "/" | "/ui" | "/control");
+    // All data routes share the configured gateway credential, including
+    // webhooks. A public shell never embeds secrets or account data.
+    let auth = settings.lock().await.auth.clone();
+    if !is_ui && !control_authorized(&auth, &request, stream.peer_addr()?.ip().is_loopback()) {
+        return write_http_json_response(
+            &mut stream,
+            401,
+            &json!({
+                "ok":false,"error":{"code":401,"message":"gateway authorization required"}
+            }),
+        )
+        .await;
+    }
 
     if request.method == "POST" {
         if let Some(route) = parse_channel_webhook_route(&request.path) {
@@ -587,7 +745,7 @@ async fn handle_control_http_connection(
                 method: "health".to_owned(),
                 params: json!({}),
             };
-            let payload = dispatch_http_rpc(&state.rpc, req).await;
+            let payload = dispatch_http_rpc(&state, req).await;
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("GET", "/status") => {
@@ -596,13 +754,13 @@ async fn handle_control_http_connection(
                 method: "status".to_owned(),
                 params: json!({}),
             };
-            let payload = dispatch_http_rpc(&state.rpc, req).await;
+            let payload = dispatch_http_rpc(&state, req).await;
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("GET", "/rpc/methods") => {
-            let methods = supported_rpc_methods()
-                .iter()
-                .map(|method| Value::String((*method).to_owned()))
+            let methods = legacy_methods()
+                .into_iter()
+                .map(|method| Value::String(method.to_owned()))
                 .collect::<Vec<_>>();
             let payload = json!({
                 "ok": true,
@@ -612,8 +770,10 @@ async fn handle_control_http_connection(
             write_http_json_response(&mut stream, 200, &payload).await
         }
         ("POST", "/rpc") => match parse_control_http_rpc_request(&request.body) {
+            Ok(req) if private_data_denied(&auth,&req.method) =>
+                write_http_json_response(&mut stream,401,&json!({"ok":false,"error":{"code":401,"message":"gateway authorization required"}})).await,
             Ok(req) => {
-                let payload = dispatch_http_rpc(&state.rpc, req).await;
+                let payload = dispatch_http_rpc(&state, req).await;
                 write_http_json_response(&mut stream, 200, &payload).await
             }
             Err(err) => {
@@ -645,11 +805,135 @@ async fn handle_control_http_connection(
     }
 }
 
-#[derive(Debug)]
 struct ControlHttpRequest {
     method: String,
     path: String,
     body: Vec<u8>,
+    bearer: Option<String>,
+    browser_origin: bool,
+}
+
+// These routes require an authenticated v4 connection, not just a
+// valid static method name. Never offer them on HTTP or legacy sockets.
+fn legacy_methods() -> Vec<&'static str> {
+    supported_rpc_methods()
+        .iter()
+        .copied()
+        .filter(|method| {
+            let name = normalize_method(method);
+            name != "system.info"
+                && !crate::gateway::local_chat::goals::handles(&name)
+                && !questions::handles(&name)
+                && !tasks::handles(&name)
+                && !session_card::handles(&name)
+                && !name.starts_with("themes.")
+        })
+        .collect()
+}
+
+// A local connection is not a credential. Never expose retained text
+// through an anonymous operator or HTTP control request.
+fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
+    matches!(auth, ResolvedGatewayAuth::None)
+        && matches!(
+            normalize_method(name).as_str(),
+            "memory.search"
+                | "system.info"
+                | "question.request"
+                | "question.waitanswer"
+                | "question.resolve"
+                | "question.get"
+                | "question.list"
+                | "sessions.companion.ask"
+                | "sessions.companion.state"
+                | "sessions.companion.reset"
+                | "sessions.title.prepare"
+                | "chat.predict"
+                | "sessions.catalog.list"
+                | "sessions.catalog.read"
+                | "sessions.catalog.route"
+                | "sessions.catalog.resolve"
+                | "sessions.catalog.continue"
+                | "sessions.catalog.archive"
+                | "sessions.patchmany"
+                | "sessions.patch"
+                | "users.list"
+                | "users.self"
+                | "users.setdisplayname"
+                | "gateway.identity.get"
+                | "presence.activity"
+                | "sessions.viewers.set"
+                | "presence.query"
+                | "skills.library.list"
+                | "skills.library.read"
+                | "skills.library.save"
+                | "skills.library.mutate"
+                | "skills.library.upload"
+                | "users.personalfile.get"
+                | "users.personalfile.set"
+                | "progresscard.get"
+                | "progresscard.put"
+                | "tasksuggestions.list"
+                | "sessions.goal.update"
+                | "sessions.goal.clear"
+                | "tasksuggestions.create"
+                | "tasksuggestions.dismiss"
+                | "tasksuggestions.accept"
+                | "themes.list"
+                | "themes.get"
+                | "themes.set"
+                | "themes.import"
+                | "users.prefs.get"
+                | "users.prefs.set"
+                | "cron.acknowledgefailure"
+                | "projects.list"
+                | "projects.register"
+                | "projects.rename"
+                | "projects.remove"
+                | "config.get"
+                | "config.set"
+                | "config.patch"
+                | "config.apply"
+                | "secrets.reload"
+                | "memory.get"
+                | "sessions.files.list"
+                | "sessions.files.get"
+                | "sessions.files.stat"
+                | "sessions.files.set"
+                | "agents.files.list"
+                | "agents.files.get"
+                | "agents.files.set"
+                | "agents.workspace.list"
+                | "agents.workspace.get"
+                | "agent"
+                | "edge.voice.transcribe"
+                | "voicewake.routing.get"
+                | "diagnostics.capabilities"
+                | "diagnostics.lanes"
+                | "diagnostics.stability"
+                | "usage.cost"
+                | "sessions.usage"
+                | "sessions.usage.logs"
+                | "sessions.usage.timeseries"
+        )
+}
+
+fn control_authorized(
+    auth: &ResolvedGatewayAuth,
+    request: &ControlHttpRequest,
+    local: bool,
+) -> bool {
+    match auth {
+        ResolvedGatewayAuth::None => local && !request.browser_origin,
+        ResolvedGatewayAuth::Token(expected) | ResolvedGatewayAuth::Password(expected) => request
+            .bearer
+            .as_deref()
+            .is_some_and(|actual| secret_matches(actual, expected)),
+    }
+}
+
+fn secret_matches(actual: &str, expected: &str) -> bool {
+    !expected.is_empty() && bool::from(expected.as_bytes().ct_eq(actual.as_bytes()))
 }
 
 #[derive(Debug, Clone)]
@@ -867,17 +1151,53 @@ fn find_http_header_terminator(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-fn parse_http_content_length(headers: &str) -> Option<usize> {
-    for line in headers.lines() {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                if let Ok(parsed) = value.trim().parse::<usize>() {
-                    return Some(parsed);
-                }
+fn parse_http_content_length(headers: &str) -> Result<usize> {
+    let mut size = None;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            anyhow::bail!("invalid control HTTP header");
+        };
+        if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            anyhow::bail!("control HTTP only accepts fixed-length request bodies");
+        }
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            if size.is_some() || !value.trim().bytes().all(|b| b.is_ascii_digit()) {
+                anyhow::bail!("invalid control HTTP length");
             }
+            let parsed = value
+                .trim()
+                .parse::<usize>()
+                .context("invalid control HTTP length")?;
+            if parsed > CONTROL_HTTP_MAX_REQUEST_BYTES {
+                anyhow::bail!("control HTTP request exceeds max size");
+            }
+            size = Some(parsed);
         }
     }
-    None
+    Ok(size.unwrap_or(0))
+}
+
+fn control_headers(headers: &str) -> Result<(Option<String>, bool)> {
+    let mut bearer = None;
+    let mut browser_origin = false;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            anyhow::bail!("invalid control HTTP header");
+        };
+        if name.trim().eq_ignore_ascii_case("origin") {
+            browser_origin = true;
+        }
+        if name.trim().eq_ignore_ascii_case("authorization") {
+            let Some((scheme, value)) = value.trim().split_once(' ') else {
+                anyhow::bail!("invalid control HTTP authorization");
+            };
+            if bearer.is_some() || !scheme.eq_ignore_ascii_case("bearer") {
+                anyhow::bail!("invalid control HTTP authorization");
+            }
+            bearer = Some(value.trim().to_owned());
+        }
+    }
+    Ok((bearer, browser_origin))
 }
 
 async fn read_control_http_request(
@@ -903,7 +1223,7 @@ async fn read_control_http_request(
         if header_info.is_none() {
             if let Some((header_end, separator_len)) = find_http_header_terminator(&buffer) {
                 let headers = String::from_utf8_lossy(&buffer[..header_end]);
-                let content_length = parse_http_content_length(&headers).unwrap_or(0);
+                let content_length = parse_http_content_length(&headers)?;
                 header_info = Some((header_end, separator_len, content_length));
             }
         }
@@ -941,7 +1261,7 @@ async fn read_control_http_request(
         .unwrap_or(path_raw)
         .trim()
         .to_owned();
-    let content_length = parse_http_content_length(&headers).unwrap_or(0);
+    let content_length = parse_http_content_length(&headers)?;
     let body_start = header_end + separator_len;
     if buffer.len() < body_start + content_length {
         anyhow::bail!("truncated control-http request body");
@@ -951,11 +1271,46 @@ async fn read_control_http_request(
     } else {
         buffer[body_start..body_start + content_length].to_vec()
     };
-    Ok(Some(ControlHttpRequest { method, path, body }))
+    let (bearer, browser_origin) = control_headers(&headers)?;
+    Ok(Some(ControlHttpRequest {
+        method,
+        path,
+        body,
+        bearer,
+        browser_origin,
+    }))
 }
 
-async fn dispatch_http_rpc(rpc: &RpcDispatcher, request: RpcRequestFrame) -> Value {
-    match rpc.handle_request(&request).await {
+// Both HTTP and WebSocket share the same admitted local turns. Resolving
+// an archive by digest does not provide a session key until the mutation
+// takes its lock, so let LocalChat conservatively check the live ledger.
+fn needs_session_fence(method: &str, params: &Value) -> bool {
+    match method {
+        "sessions.patch" => params.get("archived").is_some(),
+        "sessions.patchmany" => params["patch"].get("archived").is_some(),
+        "sessions.catalog.archive"
+        | "sessions.branches.switch"
+        | "sessions.rewind"
+        | "sessions.fork"
+        | "sessions.reset"
+        | "sessions.delete"
+        | "sessions.compact" => true,
+        _ => false,
+    }
+}
+
+async fn dispatch_http_rpc(state: &ServerState, request: RpcRequestFrame) -> Value {
+    let method = normalize_method(&request.method);
+    let result = if let Some(chat) = state
+        .local_chat
+        .as_ref()
+        .filter(|_| needs_session_fence(&method, &request.params))
+    {
+        chat.session_mutation(&request).await
+    } else {
+        state.rpc.handle_request(&request).await
+    };
+    match result {
         RpcDispatchOutcome::Handled(payload) => json!({
             "ok": true,
             "result": payload
@@ -1011,6 +1366,7 @@ async fn write_http_response(
     let status_text = match status_code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "OK",
@@ -1053,6 +1409,11 @@ fn control_ui_html() -> String {
     <main>
       <h1>OpenClaw Rust Control Surface</h1>
       <div class="panel">
+        <label>Gateway token or password <input id="credential" type="password" autocomplete="off"></label>
+        <button type="button" id="refresh">Refresh</button>
+        <div class="hint">Use only over loopback or HTTPS. Credentials are not saved.</div>
+      </div>
+      <div class="panel">
         <h2>Health</h2>
         <pre id="health">loading...</pre>
       </div>
@@ -1067,19 +1428,31 @@ fn control_ui_html() -> String {
       <div class="hint">This UI is served by the Rust standalone gateway HTTP control surface.</div>
     </main>
     <script>
-      async function load(id, url) {
+      async function load(id, url, headers) {
         const el = document.getElementById(id);
         try {
-          const res = await fetch(url, { cache: "no-store" });
+          const res = await fetch(url, { headers, cache: "no-store", redirect: "error" });
           const data = await res.json();
           el.textContent = JSON.stringify(data, null, 2);
         } catch (err) {
           el.textContent = String(err);
         }
       }
-      load("health", "/health");
-      load("status", "/status");
-      load("methods", "/rpc/methods");
+      function refresh() {
+        const input = document.getElementById("credential");
+        const value = input.value.trim();
+        input.value = "";
+        if (value && !window.isSecureContext) {
+          document.getElementById("status").textContent = "Please use loopback or HTTPS.";
+          return;
+        }
+        const headers = value ? { Authorization: "Bearer " + value } : {};
+        load("health", "/health", headers);
+        load("status", "/status", headers);
+        load("methods", "/rpc/methods", headers);
+      }
+      document.getElementById("refresh").addEventListener("click", refresh);
+      refresh();
     </script>
   </body>
 </html>"#;
@@ -1092,17 +1465,36 @@ async fn handle_connection(
     state: Arc<ServerState>,
     live_settings: Arc<Mutex<LiveServerSettings>>,
 ) -> Result<()> {
-    let ws = accept_async(stream)
-        .await
-        .with_context(|| format!("websocket upgrade failed for {remote_addr}"))?;
-    let conn_id = format!("conn-{}", now_ms());
+    const MAX_PAYLOAD: usize = 25 * 1024 * 1024;
+    let settings = { live_settings.lock().await.clone() };
+    let timeout_ms = Duration::from_millis(settings.handshake_timeout_ms);
+    let ws_config = WebSocketConfig {
+        max_message_size: Some(MAX_PAYLOAD),
+        max_write_buffer_size: MAX_PAYLOAD * 2,
+        ..WebSocketConfig::default()
+    };
+    let ws = timeout(
+        timeout_ms,
+        accept_async_with_config(stream, Some(ws_config)),
+    )
+    .await
+    .context("websocket upgrade timed out")?
+    .with_context(|| format!("websocket upgrade failed for {remote_addr}"))?;
+    let mut random = [0u8; 32];
+    getrandom::getrandom(&mut random)
+        .map_err(|e| anyhow::anyhow!("gateway entropy unavailable: {e}"))?;
+    let conn_id = format!(
+        "conn-{:032x}",
+        u128::from_le_bytes(random[..16].try_into()?)
+    );
+    let nonce = format!("{:032x}", u128::from_le_bytes(random[16..].try_into()?));
     let (mut write, mut read) = ws.split();
 
     let challenge = json!({
         "type": "event",
         "event": "connect.challenge",
         "payload": {
-            "nonce": format!("nonce-{}", now_ms()),
+            "nonce": nonce,
             "ts": now_ms()
         }
     });
@@ -1111,62 +1503,258 @@ async fn handle_connection(
         .await
         .context("failed sending connect challenge")?;
 
-    let settings = { live_settings.lock().await.clone() };
-    let inbound = timeout(
-        Duration::from_millis(settings.handshake_timeout_ms),
-        read.next(),
-    )
-    .await
-    .context("connect handshake timed out")?
-    .ok_or_else(|| anyhow::anyhow!("connection closed before connect handshake"))?
-    .context("failed receiving connect handshake frame")?;
+    let inbound = timeout(timeout_ms, read.next())
+        .await
+        .context("connect handshake timed out")?
+        .ok_or_else(|| anyhow::anyhow!("connection closed before connect handshake"))?
+        .context("failed receiving connect handshake frame")?;
     let handshake_text = inbound
         .to_text()
         .context("connect handshake frame must be text")?;
     let handshake_frame = parse_frame_text(handshake_text).context("invalid connect JSON frame")?;
     let connect_req = parse_rpc_request(&handshake_frame)
         .ok_or_else(|| anyhow::anyhow!("connect handshake must be rpc request frame"))?;
-    if normalize_method(&connect_req.method) != "connect" {
-        let response = rpc_error_response_frame(
-            &connect_req.id,
-            400,
-            "invalid handshake: first request must be connect",
-            None,
-        );
-        write.send(Message::Text(response.to_string())).await?;
-        write
-            .send(Message::Close(Some(close_frame(
-                1008,
-                "invalid handshake: first request must be connect",
-            ))))
-            .await?;
-        return Ok(());
-    }
-
-    let connect_params: ConnectParamsPayload =
-        serde_json::from_value(connect_req.params.clone())
-            .map_err(|err| anyhow::anyhow!("invalid connect params: {err}"))?;
-    let role = normalize_role(connect_params.role.as_deref())
-        .ok_or_else(|| anyhow::anyhow!("invalid role"))?;
-    let scopes = normalize_scopes(connect_params.scopes);
-    if let Err(reason) = authorize_connect(&settings.auth, connect_params.auth.as_ref()) {
-        let response = rpc_error_response_frame(&connect_req.id, 400, reason, None);
-        write.send(Message::Text(response.to_string())).await?;
-        write
-            .send(Message::Close(Some(close_frame(1008, reason))))
-            .await?;
-        return Ok(());
-    }
-
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
-    let writer = tokio::spawn(async move {
-        while let Some(message) = out_rx.recv().await {
-            if write.send(message).await.is_err() {
-                break;
+    let wire = Wire::requested(&connect_req.params);
+    let checked = wire.check_request(&handshake_frame).and_then(|_| {
+        if normalize_method(&connect_req.method) != "connect" {
+            return Err("invalid handshake: first request must be connect");
+        }
+        wire.check_connect(&connect_req.params)?;
+        if matches!(settings.auth, ResolvedGatewayAuth::None) && !remote_addr.ip().is_loopback() {
+            return Err("authentication required for remote peers");
+        }
+        let verified_key_id = if connect_req.params.get("device").is_some() {
+            if wire != Wire::V4 || matches!(settings.auth, ResolvedGatewayAuth::None) {
+                return Err("device proof requires an authenticated v4 connection");
             }
+            crate::gateway_identity::verify(&connect_req.params, &nonce, now_ms())?;
+            connect_req.params["device"]["id"]
+                .as_str()
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let pins = if wire == Wire::V4 {
+            match connect_req.params.get("caps") {
+                None => false,
+                Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
+                    values.iter().any(|cap| cap == session_pins::CAPABILITY)
+                }
+                _ => return Err("invalid client capabilities"),
+            }
+        } else {
+            false
+        };
+        let params: ConnectParamsPayload =
+            serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
+        let role = normalize_role(params.role.as_deref()).ok_or("invalid role")?;
+        authorize_connect(&settings.auth, params.auth.as_ref())?;
+        Ok((
+            role,
+            normalize_scopes(params.scopes),
+            params.client,
+            verified_key_id,
+            pins,
+        ))
+    });
+    let (role, scopes, client, verified_key_id, pins) = match checked {
+        Ok(value) => value,
+        Err(reason) => {
+            let details = if reason.starts_with("protocol mismatch") {
+                Some(json!({"expectedProtocol":PROTOCOL}))
+            } else {
+                None
+            };
+            let response = wire.error(&connect_req.id, 400, reason, details);
+            write.send(Message::Text(response.to_string())).await?;
+            write
+                .send(Message::Close(Some(close_frame(1008, reason))))
+                .await?;
+            return Ok(());
+        }
+    };
+
+    let personal_pins = pins && role == "operator";
+    let control_read_only = personal_pins
+        && client.as_ref().and_then(|c| c.id.as_deref()) == Some("openclaw-control-ui")
+        && !operator_scope_satisfied(&scopes, WRITE_SCOPE);
+    let (out_tx, out_rx) = mpsc::channel::<Message>(settings.event_queue_capacity.max(8));
+    let live =
+        heartbeat::Heartbeat::new(wire, &role, client.as_ref().and_then(|c| c.id.as_deref()));
+    let (input_tx, mut input_rx) = mpsc::channel(1);
+    let mut direct = Some(read);
+    let source = if wire == Wire::V4 {
+        direct.take()
+    } else {
+        None
+    };
+    let (stop_writer, stop) = tokio::sync::oneshot::channel::<()>();
+    let writer = tokio::spawn(async move {
+        tokio::select! {
+            _ = stop => {},
+            _ = live.run(write, out_rx) => {},
+            _ = live.pump(source, input_tx) => {},
         }
     });
 
+    let mut hello = json!({
+        "type": "hello-ok",
+        "protocol": 1,
+        "server": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "runtime": "openclaw-agent-rs",
+            "connId": conn_id,
+            "host": remote_addr.ip().to_string(),
+            "clientId": client
+                .as_ref()
+                .and_then(|client| client.id.as_deref())
+                .unwrap_or("unknown"),
+        },
+        "features": {
+            "methods": legacy_methods(),
+            "events": supported_gateway_events(&state.decision_event)
+        },
+        "policy": {
+            "maxPayload": MAX_PAYLOAD,
+            "maxBufferedBytes": MAX_PAYLOAD * 2,
+            "tickIntervalMs": settings.tick_interval_ms.max(1)
+        }
+    });
+    let local_chat = state
+        .local_chat
+        .as_ref()
+        .filter(|_| !matches!(settings.auth, ResolvedGatewayAuth::None));
+    let principal = verified_key_id
+        .filter(|_| role == "operator")
+        .map(
+            |verified_key_id| crate::gateway::session_feedback::Principal {
+                verified_key_id,
+                admin: has_scope(&scopes, ADMIN_SCOPE),
+                writer: has_scope(&scopes, WRITE_SCOPE),
+            },
+        );
+    let online = match (state.profiles.as_ref(), principal.as_ref()) {
+        (Some(store), Some(actor))
+            if wire == Wire::V4 && !matches!(settings.auth, ResolvedGatewayAuth::None) =>
+        {
+            store.online(actor, &conn_id).await
+        }
+        _ => None,
+    };
+    let mut profile_notices = online
+        .as_ref()
+        .filter(|_| operator_scope_satisfied(&scopes, READ_SCOPE))
+        .and_then(|peer| peer.watch_notices());
+    let mut questions = match principal.as_ref() {
+        Some(actor)
+            if wire == Wire::V4
+                && !matches!(settings.auth, ResolvedGatewayAuth::None)
+                && operator_scope_satisfied(&scopes, "operator.questions") =>
+        {
+            Some(
+                state
+                    .questions
+                    .connect(
+                        &actor.verified_key_id,
+                        operator_scope_satisfied(&scopes, READ_SCOPE),
+                    )
+                    .await,
+            )
+        }
+        _ => None,
+    };
+    let live_updates = wire == Wire::V4
+        && !matches!(settings.auth, ResolvedGatewayAuth::None)
+        && role == "operator"
+        && check_method(wire, "sessions.subscribe", &role, &scopes).is_none();
+    if wire == Wire::V4 {
+        let method = match settings.auth {
+            ResolvedGatewayAuth::None => "none",
+            ResolvedGatewayAuth::Token(_) => "token",
+            ResolvedGatewayAuth::Password(_) => "password",
+        };
+        let methods: Vec<_> = supported_rpc_methods()
+            .iter()
+            .copied()
+            .filter(|name| {
+                (!matches!(
+                    *name,
+                    "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
+                ) || local_chat.is_some())
+                    && (!companion::handles(name)
+                        || (role == "operator"
+                            && local_chat.is_some_and(|chat| chat.has_companion())))
+                    && (!matches!(*name, "chat.predict" | "sessions.title.prepare")
+                        || local_chat.is_some_and(|chat| chat.offers_suggestions()))
+                    && (!matches!(*name, "sessions.groups.defaults" | "sessions.groups.update")
+                        || !matches!(settings.auth, ResolvedGatewayAuth::None))
+                    && (live_updates
+                        || !matches!(
+                            *name,
+                            "sessions.subscribe"
+                                | "sessions.messages.subscribe"
+                                | "sessions.messages.unsubscribe"
+                        ))
+                    && (!matches!(
+                        *name,
+                        "presence.activity" | "presence.query" | "sessions.viewers.set"
+                    ) || online.is_some())
+                    && (!crate::gateway::local_chat::goals::handles(name)
+                        || (local_chat.is_some()
+                            && principal.as_ref().is_some_and(|p| p.writer || p.admin)))
+                    && (!session_card::handles(&normalize_method(name)) || online.is_some())
+                    && (!tasks::handles(&normalize_method(name))
+                        || (online.is_some()
+                            && (*name != "taskSuggestions.accept" || local_chat.is_some())))
+                    && (!questions::handles(&normalize_method(name)) || questions.is_some())
+                    && (!crate::gateway::local_profiles::handles(name)
+                        || (principal.is_some() && state.profiles.is_some()))
+                    && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
+                    && !private_data_denied(&settings.auth, name)
+                    && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
+                    && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
+            })
+            .collect();
+        let mut events: Vec<_> = supported_gateway_events(&state.decision_event)
+            .into_iter()
+            .filter(|event| has_event_scope(event, &role, &scopes))
+            .collect();
+        if profile_notices.is_some() {
+            events.push("users.prefs.changed".to_owned());
+            events.push("task.suggestion".to_owned());
+            events.push("progressCard.changed".to_owned());
+        }
+        if questions.is_some() {
+            events.extend([
+                "question.requested".to_owned(),
+                "question.resolved".to_owned(),
+            ]);
+        }
+        if live_updates && principal.is_some() {
+            events.extend([
+                "session.reaction".to_string(),
+                "session.suggestion".to_string(),
+                "session.typing".to_string(),
+            ]);
+        }
+        if live_updates {
+            events.extend([
+                "sessions.changed".to_string(),
+                "session.message".to_string(),
+            ]);
+        }
+        hello["protocol"] = json!(PROTOCOL);
+        hello["server"] = json!({"version":env!("CARGO_PKG_VERSION"), "connId":conn_id});
+        hello["auth"] = json!({"method":method,"role":role,"scopes":scopes});
+        hello["features"] = json!({"methods":methods,"events":events});
+        hello["snapshot"] = json!({
+            "presence":[], "health":{},
+            "stateVersion":{"presence":0,"health":0},
+            "uptimeMs":state.started.elapsed().as_millis() as u64
+        });
+    }
+    let hello_resp = wire.success(&connect_req.id, hello);
+    out_tx.send(Message::Text(hello_resp.to_string())).await?;
     state
         .broadcaster
         .register(
@@ -1177,33 +1765,6 @@ async fn handle_connection(
         )
         .await;
 
-    let hello = json!({
-        "type": "hello-ok",
-        "protocol": 1,
-        "server": {
-            "version": env!("CARGO_PKG_VERSION"),
-            "runtime": "openclaw-agent-rs",
-            "connId": conn_id,
-            "host": remote_addr.ip().to_string(),
-            "clientId": connect_params
-                .client
-                .as_ref()
-                .and_then(|client| client.id.as_deref())
-                .unwrap_or("unknown"),
-        },
-        "features": {
-            "methods": supported_rpc_methods(),
-            "events": supported_gateway_events(&state.decision_event)
-        },
-        "policy": {
-            "maxPayload": 25 * 1024 * 1024,
-            "maxBufferedBytes": 50 * 1024 * 1024,
-            "tickIntervalMs": settings.tick_interval_ms
-        }
-    });
-    let hello_resp = rpc_success_response_frame(&connect_req.id, hello);
-    out_tx.send(Message::Text(hello_resp.to_string())).await?;
-
     info!(
         "standalone gateway connected conn_id={} role={} scopes={}",
         conn_id,
@@ -1211,8 +1772,68 @@ async fn handle_connection(
         scopes.join(",")
     );
 
-    while let Some(inbound) = read.next().await {
-        let inbound = inbound.context("websocket inbound error")?;
+    let mut subscriptions = crate::gateway::session_streams::Streams::for_device(principal);
+    let mut sidecar = companion::Sidecar::default();
+    // The private watch channel is never sent through the global broadcaster.
+    let mut viewer_updates = online
+        .as_ref()
+        .filter(|_| live_updates)
+        .and_then(|p| p.watch());
+    'connection: loop {
+        let inbound = tokio::select! {
+            _ = out_tx.closed() => break,
+            next = async {
+                if let Some(reader) = direct.as_mut() {
+                    reader.next().await
+                } else {
+                    input_rx.recv().await
+                }
+            } => match next {
+                Some(frame) => frame,
+                None => break,
+            },
+            notice=crate::gateway::presence::next_notice(&mut profile_notices)=>{
+                let Some(frame)=notice else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
+            update=questions::next(&mut questions)=>{
+                let Some(frame)=update else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
+            answer=sidecar.next()=>{
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                let Some(frame)=sidecar.finish(answer,local_chat).await else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
+            seq=crate::gateway::presence::next_watch(&mut viewer_updates)=>{
+                let (Some(seq),Some(peer))=(seq,online.as_ref()) else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                let Some(frame)=peer.viewer_event(seq) else {break};
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
+            updates=subscriptions.next()=>{
+                let Ok(frames)=updates else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                for frame in frames{
+                    if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break 'connection;}
+                }
+                continue;
+            }
+        };
+        let inbound = match inbound {
+            Ok(message) => message,
+            Err(err) => {
+                debug!("gateway connection {conn_id} closed: {err}");
+                break;
+            }
+        };
         match inbound {
             Message::Text(text) => {
                 let frame = match parse_frame_text(&text) {
@@ -1225,26 +1846,299 @@ async fn handle_connection(
 
                 match frame_kind(&frame) {
                     FrameKind::Req => {
+                        if live_settings.lock().await.auth != settings.auth {
+                            break;
+                        }
                         let Some(req) = parse_rpc_request(&frame) else {
                             continue;
                         };
                         let method = normalize_method(&req.method);
-                        if let Some(message) = authorize_gateway_method(&method, &role, &scopes) {
-                            let response = rpc_error_response_frame(&req.id, 400, &message, None);
+                        if let Some(message) = wire
+                            .check_request(&frame)
+                            .err()
+                            .map(String::from)
+                            .or_else(|| {
+                                private_data_denied(&settings.auth, &method)
+                                    .then(|| "gateway authorization required".to_owned())
+                            })
+                            .or_else(|| check_method(wire, &method, &role, &scopes))
+                        {
+                            let response = wire.error(&req.id, 400, &message, None);
                             let _ = out_tx.send(Message::Text(response.to_string())).await;
                             continue;
                         }
 
-                        let response = match state.rpc.handle_request(&req).await {
+                        let goal_request = crate::gateway::local_chat::goals::handles(&method)
+                            || (method == "chat.send" && req.params.get("intent").is_some());
+                        if goal_request {
+                            if let Some(chat) =
+                                local_chat.filter(|_| wire == Wire::V4 && role == "operator")
+                            {
+                                if !chat
+                                    .dispatch_goal(
+                                        &req,
+                                        &conn_id,
+                                        subscriptions.principal.as_ref(),
+                                        &out_tx,
+                                        || {
+                                            live_settings
+                                                .try_lock()
+                                                .ok()
+                                                .filter(|guard| guard.auth == settings.auth)
+                                        },
+                                    )
+                                    .await
+                                {
+                                    break;
+                                }
+                            } else {
+                                let response = wire.error(
+                                    &req.id,
+                                    400,
+                                    "Goals require signed v4 local chat",
+                                    None,
+                                );
+                                let _ = out_tx.send(Message::Text(response.to_string())).await;
+                            }
+                            continue;
+                        }
+
+                        if wire == Wire::V4
+                            && matches!(
+                                method.as_str(),
+                                "chat.send" | "chat.abort" | "sessions.send" | "sessions.abort"
+                            )
+                        {
+                            if let Some(chat) = local_chat {
+                                chat.dispatch(&req, &conn_id, &out_tx).await;
+                            } else {
+                                let response =
+                                    wire.error(&req.id, 503, "local chat is not configured", None);
+                                let _ = out_tx.send(Message::Text(response.to_string())).await;
+                            }
+                            continue;
+                        }
+                        let editing_pins =
+                            personal_pins && session_pins::edits(&method, &req.params);
+                        let viewing_pins = personal_pins
+                            && !editing_pins
+                            && matches!(
+                                method.as_str(),
+                                "sessions.list"
+                                    | "sessions.subscribe"
+                                    | "sessions.describe"
+                                    | "sessions.patch"
+                                    | "sessions.create"
+                            );
+                        let pins = if viewing_pins {
+                            session_pins::View::for_client(
+                                state.profiles.as_ref(),
+                                subscriptions.principal.as_ref(),
+                                control_read_only,
+                                &req.params,
+                            )
+                            .await
+                        } else {
+                            session_pins::View::Legacy
+                        };
+                        let mut outcome = if editing_pins {
+                            if let Some((store, actor)) = state
+                                .profiles
+                                .as_ref()
+                                .zip(subscriptions.principal.as_ref())
+                            {
+                                let guard = live_settings.clone();
+                                let expected = settings.auth.clone();
+                                let socket = out_tx.clone();
+                                store
+                                    .patch_pins(state.rpc.clone(), &req, actor, move || {
+                                        guard.try_lock_owned().ok().filter(|current| {
+                                            current.auth == expected && !socket.is_closed()
+                                        })
+                                    })
+                                    .await
+                            } else {
+                                RpcDispatchOutcome::Error {
+                                    code: 403,
+                                    message: "personal pins require a signed profile".into(),
+                                    details: None,
+                                }
+                            }
+                        } else if wire == Wire::V4
+                            && role == "operator"
+                            && companion::handles(&method)
+                        {
+                            let Some(outcome) = sidecar.dispatch(&req, local_chat).await else {
+                                continue;
+                            };
+                            outcome
+                        } else if wire == Wire::V4
+                            && role == "operator"
+                            && matches!(method.as_str(), "chat.predict" | "sessions.title.prepare")
+                        {
+                            state
+                                .rpc
+                                .handle_composer(&req, local_chat.map(Arc::as_ref), &conn_id)
+                                .await
+                        } else if matches!(
+                            method.as_str(),
+                            "sessions.subscribe"
+                                | "sessions.messages.subscribe"
+                                | "sessions.messages.unsubscribe"
+                        ) {
+                            state
+                                .rpc
+                                .subscribe_with_pins(
+                                    &req,
+                                    live_updates.then_some(&mut subscriptions),
+                                    &pins,
+                                )
+                                .await
+                        } else if method == "system.info" && wire == Wire::V4 && role == "operator"
+                        {
+                            system_info::collect(&req.params, state.started)
+                        } else if method == "system-presence" && wire == Wire::V4 {
+                            state.rpc.viewer_presence(online.as_ref()).await
+                        } else if matches!(
+                            method.as_str(),
+                            "presence.activity" | "presence.query" | "sessions.viewers.set"
+                        ) {
+                            state
+                                .rpc
+                                .handle_client_info(
+                                    &req,
+                                    online.as_ref().zip(state.profiles.as_ref()),
+                                )
+                                .await
+                        } else if session_card::handles(&method) {
+                            let caller = online.as_ref().zip(subscriptions.principal.as_ref());
+                            state
+                                .rpc
+                                .progress_card(&req, caller, || {
+                                    live_settings.try_lock().ok().filter(|guard| {
+                                        guard.auth == settings.auth && !out_tx.is_closed()
+                                    })
+                                })
+                                .await
+                        } else if tasks::handles(&method) {
+                            let caller = online.as_ref().zip(subscriptions.principal.as_ref()).map(
+                                |(peer, principal)| tasks::Caller {
+                                    peer,
+                                    principal,
+                                    chat: local_chat,
+                                    connection: &conn_id,
+                                    out: &out_tx,
+                                },
+                            );
+                            let Some(reply) = state.tasks.dispatch(&state.rpc, &req, caller).await
+                            else {
+                                continue;
+                            };
+                            reply
+                        } else if questions::handles(&method) {
+                            let Some(reply) = state
+                                .questions
+                                .dispatch(&state.rpc, questions.as_mut(), &req)
+                                .await
+                            else {
+                                continue;
+                            };
+                            reply
+                        } else if crate::gateway::local_profiles::handles(&method) {
+                            state
+                                .rpc
+                                .local_profile(
+                                    &req,
+                                    state.profiles.as_ref(),
+                                    subscriptions.principal.as_ref(),
+                                )
+                                .await
+                        } else if let Some(chat) = state
+                            .local_chat
+                            .as_ref()
+                            .filter(|_| needs_session_fence(&method, &req.params))
+                        {
+                            chat.session_mutation(&req).await
+                        } else if method.starts_with("sessions.catalog.") {
+                            state
+                                .rpc
+                                .handle_local_catalog(
+                                    &req,
+                                    operator_scope_satisfied(&scopes, WRITE_SCOPE),
+                                )
+                                .await
+                        } else if method == "config.get" {
+                            state
+                                .rpc
+                                .config_view(&req, has_scope(&scopes, ADMIN_SCOPE))
+                                .await
+                        } else if crate::gateway::session_feedback::is_feedback(&method) {
+                            state
+                                .rpc
+                                .handle_feedback(&req, subscriptions.principal.as_ref())
+                                .await
+                        } else if method.starts_with("sessions.groups.") {
+                            let admin = has_scope(&scopes, ADMIN_SCOPE)
+                                && !matches!(settings.auth, ResolvedGatewayAuth::None);
+                            state.rpc.handle_session_groups(&req, admin).await
+                        } else if wire == Wire::V4 && method == "cron.runs" {
+                            state.rpc.runs_v4(&req).await
+                        } else if wire == Wire::V4 && method == "sessions.usage.logs" {
+                            state.rpc.usage_logs_v4(&req).await
+                        } else if wire == Wire::V4
+                            && method == "sessions.describe"
+                            && local_chat.is_some()
+                        {
+                            state
+                                .rpc
+                                .handle_sessions_describe(&req, subscriptions.principal.as_ref())
+                                .await
+                        } else if wire == Wire::V4 && method == "sessions.list" {
+                            state.rpc.list_with_pins(&req, &pins).await
+                        } else {
+                            state.rpc.handle_request(&req).await
+                        };
+                        if viewing_pins {
+                            if let RpcDispatchOutcome::Handled(result) = &mut outcome {
+                                pins.project_result(&state.rpc, &method, result).await;
+                            }
+                        }
+                        if (editing_pins
+                            || viewing_pins
+                            || crate::gateway::local_profiles::handles(&method)
+                            || tasks::handles(&method)
+                            || session_card::handles(&method)
+                            || questions::handles(&method)
+                            || companion::handles(&method)
+                            || matches!(
+                                method.as_str(),
+                                "chat.predict"
+                                    | "sessions.title.prepare"
+                                    | "sessions.describe"
+                                    | "system.info"
+                            ))
+                            && live_settings.lock().await.auth != settings.auth
+                        {
+                            break;
+                        }
+                        let response = match outcome {
                             RpcDispatchOutcome::Handled(result) => {
-                                rpc_success_response_frame(&req.id, result)
+                                if !editing_pins {
+                                    state.rpc.invalidate_subscription_rows(&req, &result);
+                                }
+                                let result = if wire == Wire::V4 && method == "models.list" {
+                                    RpcDispatcher::public_model_catalog(result)
+                                } else {
+                                    result
+                                };
+                                wire.success(&req.id, result)
                             }
                             RpcDispatchOutcome::Error {
                                 code,
                                 message,
                                 details,
-                            } => rpc_error_response_frame(&req.id, code, &message, details),
-                            RpcDispatchOutcome::NotHandled => rpc_error_response_frame(
+                            } => wire.error(&req.id, code, &message, details),
+                            RpcDispatchOutcome::NotHandled => wire.error(
                                 &req.id,
                                 400,
                                 &format!("unknown method: {}", req.method),
@@ -1253,10 +2147,10 @@ async fn handle_connection(
                         };
                         let _ = out_tx.send(Message::Text(response.to_string())).await;
                     }
-                    FrameKind::Event => {
+                    FrameKind::Event if wire == Wire::Legacy => {
                         let _ = process_event_frame(state.clone(), frame).await;
                     }
-                    FrameKind::Resp | FrameKind::Error | FrameKind::Unknown => {}
+                    FrameKind::Event | FrameKind::Resp | FrameKind::Error | FrameKind::Unknown => {}
                 }
             }
             Message::Ping(payload) => {
@@ -1267,7 +2161,12 @@ async fn handle_connection(
         }
     }
 
+    drop(sidecar);
+    if let Some(chat) = local_chat {
+        chat.disconnected(&conn_id).await;
+    }
     state.broadcaster.unregister(&conn_id).await;
+    let _ = stop_writer.send(());
     drop(out_tx);
     let _ = writer.await;
     Ok(())
@@ -1449,20 +2348,9 @@ fn resolve_gateway_auth(gateway: &GatewayConfig) -> ResolvedGatewayAuth {
         .to_owned();
     match mode {
         GatewayAuthMode::None => ResolvedGatewayAuth::None,
-        GatewayAuthMode::Token => {
-            if token.is_empty() {
-                ResolvedGatewayAuth::None
-            } else {
-                ResolvedGatewayAuth::Token(token)
-            }
-        }
-        GatewayAuthMode::Password => {
-            if password.is_empty() {
-                ResolvedGatewayAuth::None
-            } else {
-                ResolvedGatewayAuth::Password(password)
-            }
-        }
+        // Missing explicit credentials must fail closed during live reload.
+        GatewayAuthMode::Token => ResolvedGatewayAuth::Token(token),
+        GatewayAuthMode::Password => ResolvedGatewayAuth::Password(password),
         GatewayAuthMode::Auto => {
             if !password.is_empty() {
                 ResolvedGatewayAuth::Password(password)
@@ -1489,7 +2377,7 @@ fn authorize_connect(
             if provided.is_empty() {
                 return Err("missing gateway token");
             }
-            if provided != expected {
+            if !secret_matches(provided, expected) {
                 return Err("gateway token mismatch");
             }
             Ok(())
@@ -1502,12 +2390,84 @@ fn authorize_connect(
             if provided.is_empty() {
                 return Err("missing gateway password");
             }
-            if provided != expected {
+            if !secret_matches(provided, expected) {
                 return Err("gateway password mismatch");
             }
             Ok(())
         }
     }
+}
+
+// Port of shared/operator-scope-compat. This is an additional restriction;
+// the Rust role and method checks still run even for a compatible grant.
+fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
+    has_scope(scopes, ADMIN_SCOPE)
+        || (required.starts_with("operator.")
+            && (has_scope(scopes, required)
+                || (matches!(
+                    required,
+                    READ_SCOPE
+                        | "operator.talk"
+                        | "operator.cron"
+                        | "operator.sessions.read"
+                        | "operator.sessions.write"
+                ) && has_scope(scopes, WRITE_SCOPE))
+                || (required == "operator.sessions.read"
+                    && (has_scope(scopes, READ_SCOPE)
+                        || has_scope(scopes, "operator.sessions.write")))))
+}
+
+fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    if method == "system.info" && (wire != Wire::V4 || !system_info::SUPPORTED) {
+        return Some("system.info requires a supported authenticated v4 gateway".to_owned());
+    }
+    // Config writes can select a local store or change provider settings.
+    // Legacy clients must not bypass the v4 administrator boundary.
+    if matches!(
+        method,
+        "config.patch" | "config.apply" | "config.set" | "secrets.reload"
+    ) && !has_scope(scopes, ADMIN_SCOPE)
+    {
+        return Some(format!("missing scope: {ADMIN_SCOPE}"));
+    }
+    if wire == Wire::V4 {
+        if method == "connect" {
+            return Some("connection already established".to_owned());
+        }
+        if let Some((required, _)) = gateway_catalog::policy(method) {
+            if required == "node" && role != "node" {
+                return Some("unauthorized role".to_owned());
+            }
+            // The local create DTO accepts ordinary operator sessions only.
+            // In particular, no cwd, node, worktree, launch or policy fields.
+            let required = match (method, required) {
+                ("sessions.create", "dynamic") => WRITE_SCOPE,
+                _ => required,
+            };
+            if !operator_scope_satisfied(scopes, required) {
+                return Some(format!("missing scope: {required}"));
+            }
+            if questions::handles(method) && required == "operator.questions" && role == "operator"
+            {
+                return None;
+            }
+            // v4 has dedicated local chat and group handlers. Presets
+            // require an authenticated administrator even for reads.
+            if matches!(
+                method,
+                "sessions.send"
+                    | "sessions.groups.create"
+                    | "sessions.groups.rename"
+                    | "sessions.groups.delete"
+                    | "sessions.groups.put"
+            ) && required == WRITE_SCOPE
+                && role == "operator"
+            {
+                return None;
+            }
+        }
+    }
+    authorize_gateway_method(method, role, scopes)
 }
 
 fn authorize_gateway_method(method: &str, role: &str, scopes: &[String]) -> Option<String> {
@@ -1701,6 +2661,8 @@ mod tests {
             password: None,
             runtime_mode: GatewayRuntimeMode::StandaloneServer,
             server: GatewayServerConfig {
+                local_chat: None,
+                device_profiles_path: None,
                 bind,
                 http_bind: None,
                 auth_mode: GatewayAuthMode::Token,
@@ -1845,7 +2807,7 @@ mod tests {
     async fn http_get_json_once(bind: &str, path: &str) -> Result<Value> {
         let mut stream = TcpStream::connect(bind).await?;
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: {bind}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {bind}\r\nAuthorization: Bearer cp1-token\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).await?;
         let mut raw = Vec::new();
@@ -1874,7 +2836,7 @@ mod tests {
         let mut stream = TcpStream::connect(bind).await?;
         let body = serde_json::to_vec(payload)?;
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {bind}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {bind}\r\nAuthorization: Bearer cp1-token\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
@@ -1920,6 +2882,751 @@ mod tests {
                 "method {method} should be writable by operator.write scope"
             );
         }
+    }
+
+    #[test]
+    fn config_mutations_require_admin_on_both_protocols() {
+        for wire in [super::Wire::Legacy, super::Wire::V4] {
+            for method in [
+                "config.set",
+                "config.patch",
+                "config.apply",
+                "secrets.reload",
+            ] {
+                assert!(super::check_method(
+                    wire,
+                    method,
+                    "operator",
+                    &[super::WRITE_SCOPE.into()]
+                )
+                .is_some());
+                assert!(super::check_method(
+                    wire,
+                    method,
+                    "operator",
+                    &[super::ADMIN_SCOPE.into()]
+                )
+                .is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn questions_require_a_v4_operator_with_explicit_scope() {
+        for name in [
+            "question.request",
+            "question.get",
+            "question.waitanswer",
+            "question.list",
+            "question.resolve",
+        ] {
+            for scope in ["operator.questions", "operator.admin"] {
+                assert!(
+                    super::check_method(super::Wire::V4, name, "operator", &[scope.into()])
+                        .is_none()
+                );
+            }
+            for scope in [
+                "operator.read",
+                "operator.write",
+                "operator.approvals",
+                "operator.pairing",
+            ] {
+                assert!(
+                    super::check_method(super::Wire::V4, name, "operator", &[scope.into()])
+                        .is_some()
+                );
+            }
+            assert!(super::check_method(
+                super::Wire::V4,
+                name,
+                "node",
+                &["operator.questions".into()]
+            )
+            .is_some());
+            assert!(super::check_method(
+                super::Wire::Legacy,
+                name,
+                "operator",
+                &["operator.questions".into()]
+            )
+            .is_some());
+        }
+    }
+
+    #[test]
+    fn anonymous_readers_are_not_private_data_operators() {
+        use super::{private_data_denied, ResolvedGatewayAuth};
+        for name in [
+            "agents.workspace.get",
+            " Agents.Workspace.List ",
+            "question.request",
+            "question.get",
+            " question.WaitAnswer ",
+            "question.list",
+            "question.resolve",
+            "sessions.files.list",
+            "sessions.files.get",
+            "sessions.files.set",
+            "sessions.files.stat",
+            "agents.files.list",
+            "agents.files.get",
+            "agents.files.set",
+            "memory.get",
+            " MEMORY.SEARCH ",
+            "sessions.catalog.list",
+            "sessions.catalog.read",
+            "sessions.catalog.route",
+            "sessions.catalog.resolve",
+            "sessions.catalog.continue",
+            "sessions.catalog.archive",
+            " Sessions.PatchMany ",
+            "sessions.patch",
+            "users.list",
+            "users.self",
+            "users.setDisplayName",
+            "presence.activity",
+            "sessions.viewers.set",
+            "presence.query",
+            "gateway.identity.get",
+            "skills.library.list",
+            "skills.library.read",
+            "skills.library.save",
+            "skills.library.mutate",
+            "skills.library.upload",
+            "users.personalFile.get",
+            "users.personalFile.set",
+            "progresscard.get",
+            "progressCard.put",
+            "tasksuggestions.list",
+            "sessions.goal.update",
+            "sessions.goal.clear",
+            "tasksuggestions.create",
+            "tasksuggestions.dismiss",
+            "tasksuggestions.accept",
+            "themes.list",
+            "themes.get",
+            "themes.set",
+            "themes.import",
+            "users.prefs.get",
+            "users.prefs.set",
+            "cron.acknowledgeFailure",
+            " Sessions.Companion.Ask ",
+            "sessions.companion.reset",
+            "sessions.companion.state",
+            " Chat.Predict ",
+            "Sessions.Title.Prepare",
+            " Projects.List ",
+            "projects.register",
+            "projects.rename",
+            "projects.remove",
+            " Config.Get ",
+            "config.set",
+            "config.patch",
+            "config.apply",
+            "secrets.reload",
+            "agent",
+            " Edge.Voice.Transcribe ",
+            " Voicewake.Routing.Get ",
+            "diagnostics.capabilities",
+            "diagnostics.lanes",
+            "diagnostics.stability",
+            "usage.cost",
+            "sessions.usage",
+            "sessions.usage.logs",
+            "sessions.usage.timeseries",
+        ] {
+            assert!(private_data_denied(&ResolvedGatewayAuth::None, name));
+            assert!(!private_data_denied(
+                &ResolvedGatewayAuth::Token("local-test".into()),
+                name
+            ));
+        }
+        assert!(!private_data_denied(
+            &ResolvedGatewayAuth::None,
+            "memory.status"
+        ));
+    }
+    #[test]
+    fn control_rpc_and_websocket_share_mutation_fences() {
+        for (name, params, expected) in [
+            ("sessions.catalog.archive", json!({}), true),
+            (
+                "sessions.patchMany",
+                json!({"patch":{"archived":true}}),
+                true,
+            ),
+            ("sessions.patch", json!({"archived":false}), true),
+            ("sessions.patch", json!({"category":"foo"}), false),
+            ("sessions.reset", json!({}), true),
+            ("sessions.list", json!({}), false),
+        ] {
+            let body = json!({"method":name,"params":params}).to_string();
+            let request = super::parse_control_http_rpc_request(body.as_bytes()).unwrap();
+            assert_eq!(
+                super::needs_session_fence(
+                    &super::normalize_method(&request.method),
+                    &request.params
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn audio_upload_requires_an_authenticated_admin() {
+        use super::{authorize_gateway_method, ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE};
+        for scope in [READ_SCOPE, WRITE_SCOPE] {
+            assert!(authorize_gateway_method(
+                "edge.voice.transcribe",
+                "operator",
+                &[scope.to_string()]
+            )
+            .is_some());
+        }
+        assert!(authorize_gateway_method(
+            "edge.voice.transcribe",
+            "operator",
+            &[ADMIN_SCOPE.to_string()]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn control_auth_and_bounded_fixed_length_requests() {
+        use super::{
+            control_authorized, control_headers, parse_http_content_length, ControlHttpRequest,
+            ResolvedGatewayAuth,
+        };
+        let basic = "POST /rpc HTTP/1.1";
+        let mut req = ControlHttpRequest {
+            method: "POST".into(),
+            path: "/rpc".into(),
+            body: vec![],
+            bearer: None,
+            browser_origin: false,
+        };
+        assert!(control_authorized(&ResolvedGatewayAuth::None, &req, true));
+        assert!(!control_authorized(&ResolvedGatewayAuth::None, &req, false));
+        req.browser_origin = true;
+        assert!(!control_authorized(&ResolvedGatewayAuth::None, &req, true));
+        for auth in [
+            ResolvedGatewayAuth::Token("fixture".into()),
+            ResolvedGatewayAuth::Password("fixture".into()),
+        ] {
+            req.bearer = Some("wrong".into());
+            assert!(!control_authorized(&auth, &req, true));
+            req.bearer = Some("fixture".into());
+            assert!(control_authorized(&auth, &req, true));
+        }
+        let bearer = format!("{basic}\r\nAuthorization: Bearer test");
+        assert_eq!(
+            control_headers(&bearer).unwrap(),
+            (Some("test".into()), false)
+        );
+        assert!(control_headers(&format!("{bearer}\r\nauthorization: Bearer other")).is_err());
+        for h in [
+            "Content-Length: -1",
+            "Transfer-Encoding: chunked",
+            "Content-Length: 18446744073709551615",
+            "Content-Length: 4\r\ncontent-length: 2",
+        ] {
+            assert!(parse_http_content_length(&format!("{basic}\r\n{h}")).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_configured_secret_does_not_enable_anonymous_access() {
+        let mut cfg = test_gateway("127.0.0.1:0".into());
+        cfg.token = None;
+        for mode in [GatewayAuthMode::Token, GatewayAuthMode::Password] {
+            cfg.server.auth_mode = mode;
+            assert!(super::authorize_connect(&super::resolve_gateway_auth(&cfg), None).is_err());
+        }
+    }
+
+    async fn next_wire(ws: &mut crate::CliGatewayWsStream) -> Result<Value> {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing response"))??;
+        Ok(serde_json::from_str(frame.to_text()?)?)
+    }
+
+    async fn chat_connect(url: &str, scope: &str) -> Result<crate::CliGatewayWsStream> {
+        chat_connect_features(url, scope, false).await
+    }
+
+    async fn chat_connect_features(
+        url: &str,
+        scope: &str,
+        companion: bool,
+    ) -> Result<crate::CliGatewayWsStream> {
+        let mut ws = connect_ws_with_retry(url).await?;
+        let challenge = next_wire(&mut ws).await?;
+        assert_eq!(challenge["event"], "connect.challenge");
+        let mut connect = crate::gateway_wire::cli_connect("local-chat", Some("cp1-token"), None);
+        connect["params"]["scopes"] = json!([scope]);
+        ws.send(Message::Text(connect.to_string())).await?;
+        let hello = next_wire(&mut ws).await?;
+        assert_eq!(hello["ok"], true);
+        assert_eq!(
+            hello["payload"]["features"]["methods"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("chat.send")),
+            scope == "operator.write"
+        );
+        let features = hello["payload"]["features"]["methods"].as_array().unwrap();
+        assert!(!features.contains(&json!("sessions.title.prepare")));
+        assert!(!features.contains(&json!("chat.predict")));
+        assert_eq!(
+            features.contains(&json!("sessions.companion.ask")),
+            companion
+        );
+        assert_eq!(
+            features.contains(&json!("sessions.companion.reset")),
+            companion && scope == "operator.write"
+        );
+        Ok(ws)
+    }
+
+    #[tokio::test]
+    async fn v4_local_chat_round_trip_cancels_companion_without_blocking_socket() -> Result<()> {
+        use crate::gateway::local_chat::tests::fixture;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let mut config = test_gateway(bind);
+        config.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            model: "test-local".into(),
+            enable_companion: true,
+            enable_suggestions: false,
+        });
+        let server = GatewayServer::new(
+            config,
+            "security.decision".into(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut reader = chat_connect_features(&url, "operator.read", true).await?;
+        let mut writer = chat_connect_features(&url, "operator.write", true).await?;
+        let send = |id: &str, method: &str, params: Value| {
+            Message::Text(json!({"type":"req","id":id,"method":method,"params":params}).to_string())
+        };
+        writer
+            .send(send(
+                "m",
+                "chat.send",
+                json!({"sessionKey":"main","idempotencyKey":"root","message":"Normal turn"}),
+            ))
+            .await?;
+        assert_eq!(next_wire(&mut writer).await?["ok"], true);
+        let http =
+            |text: &str| json!({"choices":[{"message":{"role":"assistant","content":text}}]});
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            fixture(&listener, http("Main answer")),
+        )
+        .await??;
+        assert_eq!(next_wire(&mut writer).await?["payload"]["state"], "final");
+        let ask = || {
+            send(
+                "s",
+                "sessions.companion.ask",
+                json!({"sessionKey":"main","question":"Detail?","askId":"q"}),
+            )
+        };
+        reader.send(ask()).await?;
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            fixture(&listener, http("Reader answer")),
+        )
+        .await??;
+        assert_eq!(
+            next_wire(&mut reader).await?["payload"]["answer"],
+            "Reader answer"
+        );
+        let reset = || {
+            send(
+                "reset",
+                "sessions.companion.reset",
+                json!({"sessionKey":"main","cancelAskId":"q"}),
+            )
+        };
+        reader.send(reset()).await?;
+        assert_eq!(next_wire(&mut reader).await?["ok"], false);
+        writer.send(ask()).await?;
+        // Withhold the model response. The same socket must still be live.
+        let (_pending, _) =
+            tokio::time::timeout(Duration::from_secs(4), listener.accept()).await??;
+        let state = || {
+            send(
+                "state",
+                "sessions.companion.state",
+                json!({"sessionKey":"main"}),
+            )
+        };
+        writer.send(state()).await?;
+        assert_eq!(
+            next_wire(&mut writer).await?["payload"]["exchanges"],
+            json!([])
+        );
+        writer.send(reset()).await?;
+        let ack = next_wire(&mut writer).await?;
+        assert_eq!(ack["id"], "reset");
+        assert_eq!(ack["payload"]["ok"], true);
+        let stopped = next_wire(&mut writer).await?;
+        assert_eq!(stopped["id"], "s");
+        assert_eq!(stopped["ok"], false);
+        reader.send(state()).await?;
+        assert_eq!(
+            next_wire(&mut reader).await?["payload"]["exchanges"][0]["answer"],
+            "Reader answer"
+        );
+        drop(reader);
+        drop(writer);
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn v4_local_chat_round_trip_is_private_and_cancellable() -> Result<()> {
+        use crate::gateway::local_chat::tests::fixture;
+        use clap::Parser;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let mut config = test_gateway(bind);
+        config.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            enable_suggestions: false,
+            enable_companion: false,
+            model: "test-local".into(),
+        });
+        let mock = tokio::spawn(async move {
+            let first = fixture(
+                &listener,
+                json!({"choices":[{"message":{
+                    "role":"assistant","content":"Response from the fixture"
+                }}]}),
+            )
+            .await?;
+            let second = fixture(
+                &listener,
+                json!({"choices":[{"message":{
+                    "role":"assistant","content":"CLI got my reply"
+                }}]}),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>((first, second))
+        });
+        let server = GatewayServer::new(
+            config,
+            "security.decision".into(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut reader = chat_connect(&url, "operator.read").await?;
+        let mut writer = chat_connect(&url, "operator.write").await?;
+        let frame = json!({"type":"req","id":"test-id","method":"chat.send","params":{
+            "sessionKey":"main","idempotencyKey":"local-1","message":"Question for local"
+        }});
+        reader.send(Message::Text(frame.to_string())).await?;
+        assert_eq!(next_wire(&mut reader).await?["ok"], false);
+        writer.send(Message::Text(frame.to_string())).await?;
+        let accepted = next_wire(&mut writer).await?;
+        assert_eq!(accepted["payload"]["status"], "started");
+        let event = next_wire(&mut writer).await?;
+        assert_eq!(event["event"], "chat");
+        assert_eq!(event["payload"]["state"], "final");
+        assert_eq!(
+            event["payload"]["message"]["content"],
+            "Response from the fixture"
+        );
+        let cli = crate::Cli::try_parse_from([
+            "openclaw-agent-rs",
+            "--gateway-url",
+            &url,
+            "--gateway-token",
+            "cp1-token",
+            "--config",
+            "tests/nonexistent-v4-test.toml",
+            "gateway",
+            "call",
+            "--live-service",
+            "--method",
+            "chat.send",
+        ])?;
+        let turn = crate::dispatch_gateway_rpc_live(&cli, "chat.send", json!({
+            "sessionKey":"agent:main:session:cli", "idempotencyKey":"cli-turn", "message":"From CLI"
+        })).await?;
+        assert_eq!(turn["receipt"]["runId"], "cli-turn");
+        assert_eq!(turn["event"]["message"]["content"], "CLI got my reply");
+        let (received, other) = tokio::time::timeout(Duration::from_secs(4), mock).await???;
+        assert_eq!(
+            other["messages"],
+            json!([{"role":"user","content":"From CLI"}])
+        );
+        assert_eq!(received["model"], "test-local");
+        assert!(received.get("tools").is_none());
+        assert_eq!(
+            received["messages"],
+            json!([{"role":"user","content":"Question for local"}])
+        );
+        // No other connection receives a private unsolicited transcript.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), reader.next())
+                .await
+                .is_err()
+        );
+        writer.send(Message::Text(frame.to_string())).await?;
+        assert_eq!(next_wire(&mut writer).await?["payload"]["status"], "ok");
+        reader.send(Message::Text(json!({"type":"req","id":"history","method":"chat.history","params":{"sessionKey":"main"}}).to_string())).await?;
+        let history = next_wire(&mut reader).await?;
+        assert_eq!(history["payload"]["messages"].as_array().unwrap().len(), 2);
+        println!("local-final-fixture:{}", json!([event["payload"]]));
+        drop(reader);
+        drop(writer);
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally built, trusted OpenClaw gateway-client module and Node 22+"]
+    async fn upstream_gateway_client_v4_interop() -> Result<()> {
+        let input = std::env::var("OPENCLAW_TEST_GATEWAY_CLIENT")?;
+        let module = std::path::Path::new(&input);
+        anyhow::ensure!(
+            module.is_absolute() && module.is_file(),
+            "use a trusted absolute module path"
+        );
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut gateway = test_gateway(bind);
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).map_err(|_| anyhow::anyhow!("test entropy"))?;
+        let store = std::env::temp_dir().join(format!(
+            "sdk-device-{:032x}.json",
+            u128::from_le_bytes(random)
+        ));
+        gateway.server.device_profiles_path = Some(store.clone());
+        gateway.server.local_chat = Some(crate::config::LocalChatConfig {
+            address: listener.local_addr()?,
+            enable_suggestions: true,
+            enable_companion: true,
+            model: "sdk-test".into(),
+        });
+        let mock = tokio::spawn(async move {
+            let mut inputs = Vec::new();
+            for output in [
+                "SDK loopback response",
+                "SDK integration test",
+                "What's next?",
+                "A separate view",
+                "Accepted task outcome",
+                "Initial goal answer",
+                "Resumed once",
+            ] {
+                inputs.push(
+                    crate::gateway::local_chat::tests::fixture(
+                        &listener,
+                        json!({"choices":[{"message":{
+                            "role":"assistant","content":output
+                        }}]}),
+                    )
+                    .await?,
+                );
+            }
+            anyhow::Ok(inputs)
+        });
+        let server = GatewayServer::new(
+            gateway,
+            "security.decision".to_owned(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+        let mut command = tokio::process::Command::new("node");
+        command
+            .arg("scripts/parity/check-gateway-client.mjs")
+            .arg(module)
+            .arg(url)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let result = tokio::time::timeout(Duration::from_secs(40), command.status()).await;
+        shutdown_tx.send(()).ok();
+        task.await??;
+        anyhow::ensure!(result??.success(), "upstream gateway client failed");
+        let input = tokio::time::timeout(Duration::from_secs(4), mock).await???;
+        std::fs::remove_file(store)?;
+        assert!(input.iter().all(|x| x["model"] == "sdk-test"));
+        assert_eq!(input[0]["messages"][0]["content"], "SDK loopback question");
+        assert_eq!(input[1]["messages"][1]["content"], "Name the session");
+        assert_eq!(input[2]["messages"][2]["content"], "SDK loopback response");
+        assert_eq!(input[3]["messages"][2]["content"], "Summarize");
+        assert_eq!(input.len(), 7);
+        assert_eq!(input[4]["messages"][2]["content"], "Follow up once");
+        assert!(input[4].get("tools").is_none());
+        assert_eq!(
+            input[5]["messages"][4]["content"],
+            "Check a specific condition"
+        );
+        assert_eq!(input[6]["messages"][6]["content"],"Continue pursuing the current goal.\nObjective: Inspect one case\nOperator note: Only this case");
+        assert!(input[5..]
+            .iter()
+            .all(|payload| payload.get("tools").is_none()));
+        assert!(input[3]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("SDK loopback response"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn v4_negotiate_authorize_dispatch_and_call_cli() -> Result<()> {
+        use crate::gateway_wire::cli_connect;
+        use clap::Parser;
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let server = GatewayServer::new(
+            test_gateway(bind),
+            "security.decision".to_owned(),
+            64,
+            SessionQueueMode::Followup,
+            GroupActivationMode::Always,
+        );
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .run_until(Arc::new(AllowEvaluator), None, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        let mut trace = Vec::new();
+        let mut connect = cli_connect("v4", Some("cp1-token"), None);
+        connect["params"]["scopes"] = json!(["operator.read"]);
+        let mut previous_nonce = Value::Null;
+        for (field, bad) in [
+            ("maxProtocol", json!(3)),
+            ("role", json!("node")),
+            ("auth", json!({"token":"invalid"})),
+            ("client", json!({"id":"test"})),
+        ] {
+            let mut ws = connect_ws_with_retry(&url).await?;
+            let nonce = next_wire(&mut ws).await?["payload"]["nonce"].clone();
+            assert_ne!(nonce, previous_nonce);
+            previous_nonce = nonce;
+            let mut rejected = connect.clone();
+            rejected["params"][field] = bad;
+            ws.send(Message::Text(rejected.to_string())).await?;
+            let error = next_wire(&mut ws).await?;
+            assert_eq!(error["ok"], false);
+            assert_eq!(error["type"], "res");
+            assert_eq!(error["error"]["code"], "INVALID_REQUEST");
+            assert!(!error.to_string().contains("cp1-token"));
+            trace.push(error);
+            assert!(ws
+                .next()
+                .await
+                .is_some_and(|frame| matches!(frame, Ok(Message::Close(_)))));
+        }
+
+        let mut ws = connect_ws_with_retry(&url).await?;
+        let challenge = next_wire(&mut ws).await?;
+        assert_eq!(challenge["event"], "connect.challenge");
+        trace.push(challenge);
+        ws.send(Message::Text(connect.to_string())).await?;
+        trace.push(connect);
+        let hello = next_wire(&mut ws).await?;
+        crate::gateway_wire::check_hello(&hello).map_err(anyhow::Error::msg)?;
+        assert_eq!(hello["payload"]["auth"]["method"], "token");
+        assert!(hello.get("result").is_none());
+        let names = hello["payload"]["features"]["methods"].as_array().unwrap();
+        assert!(names.contains(&json!("health")));
+        for private in ["config.patch", "sessions.get", "chat.send"] {
+            assert!(!names.contains(&json!(private)));
+        }
+        trace.push(hello);
+
+        for (method, allowed) in [
+            ("config.patch", false),
+            ("connect", false),
+            ("health", true),
+        ] {
+            let frame = json!({"type":"req","id":method,"method":method,"params":{}});
+            ws.send(Message::Text(frame.to_string())).await?;
+            trace.push(frame);
+            let response = next_wire(&mut ws).await?;
+            assert_eq!(response["id"], method);
+            assert_eq!(response["type"], "res");
+            assert_eq!(response["ok"], allowed);
+            assert_eq!(response.get("payload").is_some(), allowed);
+            assert_eq!(response.get("error").is_some(), !allowed);
+            let mut sample = response;
+            if allowed {
+                sample["payload"] = json!({"ok":sample["payload"]["ok"]});
+            }
+            trace.push(sample);
+        }
+        ws.close(None).await?;
+        // Emit only synthetic frames, never real settings or credentials.
+        println!("wire-fixture:{}", serde_json::to_string(&trace)?);
+
+        let cli = crate::Cli::try_parse_from([
+            "openclaw-agent-rs",
+            "--gateway-url",
+            &url,
+            "--gateway-token",
+            "cp1-token",
+            "--config",
+            "tests/nonexistent-v4-test.toml",
+            "gateway",
+            "call",
+            "--live-service",
+            "--method",
+            "health",
+        ])?;
+        let actual = crate::dispatch_gateway_rpc_live(&cli, "health", json!({})).await?;
+        assert!(
+            actual.is_object(),
+            "CLI must consume payload, not legacy result"
+        );
+        shutdown_tx.send(()).ok();
+        task.await??;
+        Ok(())
     }
 
     #[tokio::test]
@@ -2001,11 +3708,38 @@ mod tests {
         assert_eq!(health.pointer("/ok").and_then(Value::as_bool), Some(true));
         assert!(health.pointer("/result").is_some());
 
+        for endpoint in ["/health", "/rpc", "/webhooks/telegram"] {
+            let mut stream = TcpStream::connect(&http_bind).await?;
+            let method = if endpoint == "/health" { "GET" } else { "POST" };
+            let request = format!(
+                "{method} {endpoint} HTTP/1.1\r\nHost: {http_bind}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).await?;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await?;
+            assert!(bytes.starts_with(b"HTTP/1.1 401 Unauthorized"));
+            assert!(!String::from_utf8_lossy(&bytes).contains("cp1-token"));
+        }
+
         let status = http_get_json(&http_bind, "/status").await?;
         assert_eq!(status.pointer("/ok").and_then(Value::as_bool), Some(true));
         assert!(status.pointer("/result/runtime/version").is_some());
 
         let methods = http_get_json(&http_bind, "/rpc/methods").await?;
+        let names = methods["methods"].as_array().unwrap();
+        assert_eq!(methods["count"], names.len());
+        for method in [
+            "sessions.goal.update",
+            "sessions.goal.clear",
+            "system.info",
+            "themes.set",
+            "question.get",
+            "taskSuggestions.accept",
+            "progressCard.get",
+            "progressCard.put",
+        ] {
+            assert!(!names.contains(&json!(method)));
+        }
         assert_eq!(methods.pointer("/ok").and_then(Value::as_bool), Some(true));
         assert!(methods
             .pointer("/count")

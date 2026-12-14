@@ -16,14 +16,19 @@ async-trait = "0.1.88"
 base64 = "0.22.1"
 clap = { version = "4.5.40", features = ["derive", "env"] }
 futures-util = "0.3.31"
+getrandom = "0.2.17"
 hmac = "0.12.1"
+miniz_oxide = "0.9.1"
+rawzip = "0.4.4"
 regex = "1.11.1"
+ring = "0.17.14"
 reqwest = { version = "0.12.15", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 rusqlite = { version = "0.32.1", features = ["bundled"], optional = true }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sha2 = "0.10.8"
 smallvec = "1.15.1"
+subtle = "2.6.1"
 tokio = { version = "1.44.2", features = [
   "fs",
   "io-util",
@@ -42,3 +47,11 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 unicode-normalization = "0.1.24"
 url = "2.5.4"
 wasmtime = { version = "20.0.2", default-features = false, features = ["cranelift", "runtime", "component-model"] }
+
+[target.'cfg(windows)'.dependencies]
+# One bounded native physical memory query; already present in the lockfile.
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# Test the 25/90-second v4 heartbeat policy with virtual time.
+tokio = { version = "1.44.2", features = ["test-util"] }

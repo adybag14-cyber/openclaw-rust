@@ -1,0 +1,679 @@
+// Runs the upstream client against *only* the ephemeral loopback test server.
+// Use the ignored Rust test to launch this harness. No real device credentials.
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+
+const [,, input, url] = process.argv;
+assert.match(url, /^ws:\/\/127\.0\.0\.1:\d+$/u);
+const { GatewayClient } = await import(pathToFileURL(input).href);
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const pub = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+const identity = {
+  deviceId: createHash("sha256").update(pub).digest("hex"),
+  publicKeyPem: publicKey.export({type:"spki",format:"pem"}),
+  privateKeyPem: privateKey.export({type:"pkcs8",format:"pem"}),
+};
+let billedSession;
+for (const [deviceIdentity, scope] of [
+  [null, "operator.read"], [identity, "operator.read"], [identity, "operator.write"],
+  [identity,"operator.admin"],
+]) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const turn = Promise.withResolvers();
+  const feed = Promise.withResolvers();
+  const watching = Promise.withResolvers();
+  const changed = Promise.withResolvers();
+  const reacted = Promise.withResolvers();
+  const taskNotice = Promise.withResolvers();
+  const followUp = Promise.withResolvers();
+  const goalStart = Promise.withResolvers();
+  const goalResume = Promise.withResolvers();
+  const cardUpdated = Promise.withResolvers();
+  const cardCleared = Promise.withResolvers();
+  const paletteEdit = Promise.withResolvers();
+  const proposed = Promise.withResolvers();
+  const client = new GatewayClient({
+    onEvent(event) {
+      if(event.event==="chat" && event.payload?.runId?.startsWith("task-suggestion:")) followUp.resolve(event.payload);
+      if(event.event==="chat" && event.payload?.runId==="sdk-goal") goalStart.resolve(event.payload);
+      if(event.event==="chat" && event.payload?.runId==="sdk-resume") goalResume.resolve(event.payload);
+      if(event.event==="task.suggestion" && event.payload?.action==="created") taskNotice.resolve(event.payload);
+      if (event.event === "progressCard.changed") {
+        (event.payload.revision === null ? cardCleared : cardUpdated).resolve(event.payload);
+      }
+      if(event.event==="users.prefs.changed" && event.payload?.keys?.includes("ui.themeDefinition.sdk-night")) paletteEdit.resolve(event.payload);
+      if (event.event === "presence" && event.payload?.presence?.some(row=>row.watchedSessions?.includes("agent:main:main"))) {
+        watching.resolve(event);
+      }
+      if(event.event==="session.reaction" && event.payload?.action==="added") reacted.resolve(event.payload);
+      if(event.event==="session.suggestion" && event.payload?.action==="added") proposed.resolve(event.payload);
+      if (event.event === "session.message" && event.payload?.messageId === "sdk-turn:assistant") feed.resolve(event.payload);
+      if (event.event === "sessions.changed" && event.payload?.reason === "new") changed.resolve(event.payload);
+      if (event.event === "chat" && event.payload?.runId === "sdk-turn") turn.resolve(event.payload);
+    },
+    url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
+    platform: "linux", scopes:[scope], deviceIdentity,
+    hostDeps: {
+      signDevicePayload: (key, payload) => sign(null, Buffer.from(payload), key).toString("base64url"),
+      publicKeyRawBase64UrlFromPem: () => pub.toString("base64url"),
+    },
+    onHelloOk: resolve,
+    onConnectError: reject,
+    requestTimeoutMs: 5000,
+  });
+  const timer = setTimeout(() => reject(new Error("timed out waiting for upstream client")), 8000);
+  try {
+    client.start();
+    const hello = await promise;
+    assert.equal(hello.protocol, 4);
+    assert.equal(hello.auth.method, "token");
+    assert.deepEqual(hello.auth.scopes, [scope]);
+    assert(hello.features.methods.includes("health"));
+    if (["win32","linux"].includes(process.platform)) {
+      assert(hello.features.methods.includes("system.info"));
+      const stats = await client.request("system.info",{});
+      for (const name of ["machineName","hostname","release","nodeVersion"]) {
+        assert.equal(stats[name],"");
+      }
+      for (const name of ["lanAddress","port","diskPath","disks","processInstanceId","cpuModel"]) {
+        assert(!Object.hasOwn(stats,name));
+      }
+      assert(stats.pid>0 && stats.cpuCount>0 && stats.uptimeMs>=0);
+      assert(stats.memoryTotalBytes>0 && stats.memoryFreeBytes>=0 && stats.memoryFreeBytes<=stats.memoryTotalBytes);
+      await assert.rejects(client.request("system.info",{details:true}),/invalid/i);
+    }
+    for (const method of ["sessions.usage","sessions.usage.timeseries","sessions.usage.logs"]) {
+      assert(!hello.features.methods.includes(method));
+      if (scope !== "operator.admin") await assert.rejects(client.request(method,{key:"main"}),/scope/i);
+    }
+    if(scope==="operator.read"){
+      assert(!hello.features.methods.includes("progressCard.put"));
+      assert.equal(hello.features.methods.includes("progressCard.get"), !!deviceIdentity);
+      await assert.rejects(client.request("progressCard.put",{sessionKey:"main",markdown:"blocked"}), /scope/i);
+      assert(!hello.features.methods.includes("sessions.goal.update"));
+      assert(!hello.features.methods.includes("sessions.goal.clear"));
+      await assert.rejects(client.request("sessions.goal.clear",{sessionKey:"main"}),/scope/i);
+    }
+    if (scope === "operator.admin") {
+      const {key,sessionId}=billedSession;
+      const usage=await client.request("sessions.usage",{key,agentId:"main",range:"all"});
+      assert.equal(usage.sessions[0].sessionId,sessionId);
+      assert.equal(usage.sessions[0].scope,"instance");
+      // This is a local mock chat, not a measured direct provider response.
+      assert.equal(usage.totals.totalTokens,0);
+      const report=await client.request("sessions.usage",{
+        agentId:"main",range:"all",projection:"overview",selectedSessions:[key],
+        query:"key:"+key,limit:1,
+      });
+      assert.equal(report.overview.limit,50);
+      assert.equal(report.overview.selectedSessionCount,1);
+      assert.equal(report.overview.selectedUsageComplete,true);
+      assert.deepEqual(report.overview.selectedRows.map(row=>row.sessionId),[sessionId]);
+      assert.equal(report.aggregates.messages.total,2);
+      assert.equal(report.aggregates.messages.user,1);
+      assert.equal(report.aggregates.messages.assistant,1);
+      assert.equal(report.overview.hourlyMessages.reduce((a,b)=>a+b,0),2);
+      assert.equal(report.overview.hasTimelineData,false);
+      assert.equal(report.coverage.errorCountsAvailable,false);
+      await assert.rejects(client.request("sessions.usage",{key,agentScope:"all"}),/unsupported/i);
+      const series=await client.request("sessions.usage.timeseries",{key,agentId:"main"});
+      assert.equal(series.sessionId,sessionId);
+      assert.deepEqual(series.points,[]);
+      await assert.rejects(client.request("sessions.usage.timeseries",{key,agentId:"other"}),/not found/i);
+      assert(!JSON.stringify([usage,report,series]).includes("SDK loopback response"));
+      const previews=await client.request("sessions.usage.logs",{key,agentId:"main"});
+      assert.deepEqual(previews.logs.map(({timestamp,...turn}) => {
+        assert(Number.isSafeInteger(timestamp));
+        return turn;
+      }),[{role:"user",content:"SDK loopback question"},{role:"assistant",content:"SDK loopback response"}]);
+      const tail=await client.request("sessions.usage.logs",{key,limit:1});
+      assert.deepEqual(tail.logs,[previews.logs.at(-1)]);
+      await assert.rejects(client.request("sessions.usage.logs",{key,agentId:"other"}),/not found/i);
+      assert(hello.features.methods.includes("taskSuggestions.accept"));
+      const fill=await client.request("taskSuggestions.create",{
+        title:"Follow up",prompt:"Follow up once",tldr:"loopback",
+        cwd:process.platform==="win32"?"C:\\sandbox":"/sandbox",sessionKey:key,
+      });
+      const pick={taskId:fill.taskId,mode:"session"};
+      await assert.rejects(client.request("taskSuggestions.accept",{taskId:fill.taskId}));
+      const replies=await Promise.all([client.request("taskSuggestions.accept",pick),client.request("taskSuggestions.accept",pick)]);
+      for(const reply of replies) assert.deepEqual(reply,{taskId:fill.taskId,key});
+      const answer=await Promise.race([followUp.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("task reply missing")),3000).unref())]);
+      assert.equal(answer.state,"final");
+      assert.equal(answer.runId,"task-suggestion:"+fill.taskId);
+      assert.equal(answer.message.content,"Accepted task outcome");
+      const after=await client.request("sessions.usage.logs",{key,agentId:"main"});
+      assert.deepEqual(after.logs.map(turn=>turn.content),["SDK loopback question","SDK loopback response","Follow up once","Accepted task outcome"]);
+      console.log("GatewayClient v4: admin usage, one admitted turn for two task accepts OK");
+      for(const method of ["sessions.goal.update","sessions.goal.clear"]){
+        assert(hello.features.methods.includes(method));
+      }
+      const describeGoal=async()=> (await client.request("sessions.describe",{key})).session;
+      const binding={sessionKey:key,sessionId:(await describeGoal()).sessionId};
+      const initial={...binding,message:"Check a specific condition",idempotencyKey:"sdk-goal",intent:{
+        kind:"session-goal-start",version:1,issuedAtMs:Date.now()
+      }};
+      const start=await client.request("chat.send",initial);
+      assert.equal(start.status,"started");
+      const waitGoal=promise=>Promise.race([promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("goal reply missing")),3000).unref())]);
+      assert.equal((await waitGoal(goalStart.promise)).message.content,"Initial goal answer");
+      const goal=(await describeGoal()).goal;
+      assert.equal(goal.id,createHash("sha256").update("openclaw.session-goal-start\0"+binding.sessionId+"\0sdk-goal").digest("hex").slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/u,"$1-$2-$3-$4-$5"));
+      assert.equal(goal.objective,initial.message);
+      assert.equal(goal.status,"active");
+      const mutation=(operationId)=>({...binding,goalId:goal.id,operationId,issuedAtMs:Date.now()});
+      const pause={...mutation("sdk-pause"),action:"pause"};
+      const edit={...mutation("sdk-edit"),action:"edit",objective:"Inspect one case"};
+      const update=request=>client.request("sessions.goal.update",request);
+      assert.equal((await update(pause)).goal.status,"paused");
+      assert.equal((await update(edit)).goal.objective,edit.objective);
+      await assert.rejects(update({...edit,objective:"conflict"}));
+      const resume={...mutation("sdk-resume"),action:"resume",note:"Only this case"};
+      const launched=await Promise.all([update(resume),update(resume)]);
+      assert.equal(launched.filter(result=>result.replayed===true).length,1);
+      for(const item of launched) assert.equal(item.runId,"sdk-resume");
+      assert.equal((await waitGoal(goalResume.promise)).message.content,"Resumed once");
+      const complete=await update({...mutation("sdk-complete"),action:"complete"});
+      assert.equal(complete.goal.status,"complete");
+      const clear=mutation("sdk-clear");
+      assert.equal((await client.request("sessions.goal.clear",clear)).status,"cleared");
+      assert.equal((await client.request("sessions.goal.clear",clear)).replayed,true);
+      assert.equal((await describeGoal()).goal,undefined);
+      await assert.rejects(client.request("chat.send",initial));
+      console.log("GatewayClient v4: goal start, pause, edit, exactly one concurrent resume, complete, clear and stale replay denial OK");
+      assert(hello.features.methods.includes("progressCard.get"));
+      assert(hello.features.methods.includes("progressCard.put"));
+      assert(!hello.features.methods.includes("progressCard.refresh"));
+      assert(hello.features.events.includes("progressCard.changed"));
+      const cardScope = { sessionKey: key };
+      const writeCard = input => client.request("progressCard.put",{...cardScope,...input});
+      const plan = [{ step: "Verify the receipt", status: "in_progress" }];
+      const {card} = await writeCard({markdown:"Follow\u200b-up",plan});
+      assert.equal(card.markdown,"Follow-up");
+      assert.deepEqual(card.steps,plan);
+      assert.deepEqual(await waitGoal(cardUpdated.promise), {sessionKey:key,revision:card.revision});
+      assert.deepEqual((await client.request("progressCard.get",cardScope)).card, card);
+      const changedCard = (await writeCard({markdown:"Final check"})).card;
+      assert.equal(changedCard.revision,card.revision+1);
+      assert(!Object.hasOwn(changedCard,"steps"));
+      assert.deepEqual((await writeCard({expectedRevision:card.revision})).card,changedCard);
+      assert.equal((await writeCard({expectedRevision:changedCard.revision})).card,null);
+      assert.deepEqual(await waitGoal(cardCleared.promise),{sessionKey:key,revision:null});
+      console.log("GatewayClient v4: progress replacement, private revision event and conditional clear OK");
+      continue;
+    }
+    const gateway=await client.request("gateway.identity.get",{});
+    const publicKey=Buffer.from(gateway.publicKey,"base64url");
+    assert.equal(publicKey.length,32);
+    assert.equal(gateway.deviceId,createHash("sha256").update(publicKey).digest("hex"));
+    assert.deepEqual(await client.request("gateway.identity.get",{}),gateway);
+    assert.equal(hello.features.methods.includes("chat.toolTitles"),scope==="operator.write");
+    if(scope==="operator.write"){
+      const titles=await client.request("chat.toolTitles",{sessionKey:"main",items:[{id:"1",name:"text",input:"fixture"}]});
+      assert.deepEqual(titles,{titles:{},disabled:true});
+    }
+    assert.equal(hello.features.methods.includes("presence.query"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("sessions.viewers.set"),!!deviceIdentity);
+    const viewers = sessionKeys=>client.request("sessions.viewers.set",{sessionKeys});
+    if (!deviceIdentity) {
+      await assert.rejects(viewers(["main"]),/signed/i);
+    } else {
+      const before = await viewers(["session:sample","main","agent:main:main"]);
+      assert.deepEqual(before.sessionKeys,["agent:main:main","agent:main:session:sample"]);
+      const notice = await Promise.race([watching.promise,
+        new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing personal viewer snapshot")),2500).unref())]);
+      assert.deepEqual(notice.payload.presence[0].watchedSessions,before.sessionKeys);
+      assert(notice.stateVersion.presence > 0);
+      await assert.rejects(viewers(["agent:other:main"]),/invalid/i);
+      const rows=await client.request("system-presence",{});
+      assert.deepEqual(rows.find(row=>row.watchedSessions).watchedSessions,before.sessionKeys);
+      assert.deepEqual((await viewers([])).sessionKeys,[]);
+      assert(!(await client.request("system-presence",{})).some(row=>row.watchedSessions));
+    }
+    assert.equal(hello.features.methods.includes("users.self"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("skills.library.list"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("skills.library.save"),!!deviceIdentity && scope==="operator.write");
+    const upload = args => client.request("skills.library.upload",args);
+    assert.equal(hello.features.methods.includes("skills.library.upload"),!!deviceIdentity && scope==="operator.write");
+    if (scope !== "operator.write") {
+      await assert.rejects(upload({action:"begin"}),/operator.write/i);
+    } else {
+      const zip = Buffer.from(readFileSync(new URL("../../tests/parity/field-notes.zip.base64",import.meta.url),"utf8").trim(),"base64");
+      const sha256 = createHash("sha256").update(zip).digest("hex");
+      const {uploadId,maxChunkBytes,offset} = await upload({action:"begin",slug:"field-notes",sizeBytes:zip.length,sha256});
+      assert.equal(offset,0);
+      assert.equal(maxChunkBytes,262144);
+      const chunk=(offset,buf)=>upload({action:"chunk",uploadId,offset,data:buf.toString("base64")});
+      assert.equal((await chunk(0,zip.subarray(0,77))).offset,77);
+      await assert.rejects(chunk(0,zip),/offset/i);
+      await assert.rejects(upload({action:"commit",uploadId}),/incomplete/i);
+      assert.equal((await chunk(77,zip.subarray(77))).offset,zip.length);
+      const receipt = await upload({action:"commit",uploadId});
+      assert.equal(receipt.state,"published");
+      assert.equal(receipt.target,"personal");
+      assert.equal(receipt.entry.shared,false);
+      const replay = await upload({action:"commit",uploadId});
+      assert.equal(replay.state,"unchanged");
+      assert.deepEqual(replay.entry,receipt.entry);
+      const {skillId,revision}=receipt.entry;
+      const imported = await client.request("skills.library.read",{skillId,revision});
+      assert.equal(imported.files[0].path,"references/guide.txt");
+      assert.equal(imported.files[0].content,"A small reference.\n");
+      assert.equal(imported.files[0].executable,false);
+      await client.request("skills.library.mutate",{skillId,action:"remove",expectedRevision:revision});
+    }
+    if (deviceIdentity) {
+      const skill={slug:"sdk-notes",expectedRevision:null,
+        content:"---\nname: sdk-notes\ndescription: Only an SDK example\n---\nBody"};
+      if(scope==="operator.write"){
+        const created=await client.request("skills.library.save",skill);
+        assert.equal(created.target,"personal");
+        const {skillId,revision}=created.entry;
+        const own=await client.request("skills.library.list",{scope:"mine"});
+        assert(own.entries.some(entry=>entry.skillId===skillId && entry.canEdit));
+        const copy=await client.request("skills.library.read",{skillId,revision});
+        assert.equal(copy.content,skill.content);
+        const deleted=await client.request("skills.library.mutate",{skillId,expectedRevision:revision,action:"remove"});
+        assert.equal(deleted.state,"removed");
+      }else{
+        await assert.rejects(client.request("skills.library.save",skill),/operator.write/i);
+        const list=await client.request("skills.library.list",{});
+        assert.deepEqual(list.entries,[]);
+      }
+      const {profile} = await client.request("users.self",{});
+      assert.match(profile.id,/^[a-f0-9]{64}$/u);
+      await client.request("presence.activity",{});
+      const mine=await client.request("presence.query",{action:"person",person:"me",include:["devices"]});
+      assert.equal(mine.totalPeople,1);
+      assert.equal(mine.people[0].profileId,profile.id);
+      assert.equal(mine.people[0].activity.source,"openclaw-interaction");
+      const deviceId=mine.people[0].activity.deviceId;
+      const details=await client.request("presence.query",{action:"device",deviceId});
+      assert(details.devices[0].connections.some(x=>x.id===hello.server.connId));
+      assert(hello.features.events.includes("users.prefs.changed"));
+      const listing=await client.request("themes.list",{});
+      assert(listing.themes.some(t=>t.id==="knot" && t.source==="builtin"));
+      assert.equal(listing.current.id,"claw");
+      if(scope==="operator.write"){
+        const palette=Object.fromEntries(["background","foreground","card","card-foreground","popover","popover-foreground",
+          "primary","primary-foreground","secondary","secondary-foreground","muted","muted-foreground","accent",
+          "accent-foreground","destructive","destructive-foreground","border","input","ring"].map(k=>[k,"#405060"]));
+        const sample={id:"sdk-night",apply:true,mode:"dark",definition:{name:"SDK",description:"A test only",dark:palette}};
+        const imported=await client.request("themes.import",sample);
+        assert.equal(imported.current.id,"user/sdk-night");
+        const event=await Promise.race([paletteEdit.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("no private palette notice")),1500).unref())]);
+        assert.equal(event.profileId,profile.id);
+        assert.deepEqual(event.keys,["ui.theme","ui.themeDefinition.sdk-night","ui.themeMode"]);
+        assert.deepEqual((await client.request("themes.get",{id:"user/sdk-night"})).definition,sample.definition);
+        await assert.rejects(client.request("themes.set",{mode:"light"}));
+        const applied=await client.request("themes.set",{id:null,mode:null,appearance:{accent:"#B8AB03"}});
+        assert.equal(applied.current.id,"claw");
+        assert.equal((await client.request("users.prefs.get",{keys:["ui.accent"]})).entries["ui.accent"],"#b8ab03");
+      }else{
+        await assert.rejects(client.request("themes.set",{id:"knot"}),/operator.write/i);
+        await assert.rejects(client.request("users.prefs.set",{entries:{"ui.theme":"knot"}}),/operator.write/i);
+      }
+      const key="ui.localSdk";
+      if (scope==="operator.read") {
+        const saved=await client.request("users.prefs.set",{entries:{[key]:true},expectedEntries:{[key]:null}});
+        assert.equal(saved.status,"ok");
+        const renamed=await client.request("users.setDisplayName",{profileId:profile.id,displayName:"SDK device"});
+        assert.equal(renamed.profile.displayName,"SDK device");
+      } else {
+        assert.equal(profile.displayName,"SDK device");
+        const pref=await client.request("users.prefs.get",{keys:[key]});
+        assert.equal(pref.entries[key],true);
+      }
+    } else {
+      assert(!hello.features.events.includes("task.suggestion"));
+      await assert.rejects(client.request("taskSuggestions.list",{}));
+      assert(!hello.features.events.includes("users.prefs.changed"));
+      await assert.rejects(client.request("themes.list",{}));
+      await assert.rejects(client.request("users.self",{}),/signed/i);
+    }
+    assert(!hello.features.methods.includes("sessions.get")); // core but hidden
+    assert(hello.features.methods.includes("sessions.describe"));
+    assert(hello.features.methods.includes("sessions.search"));
+    assert(hello.features.methods.includes("sessions.branches.list"));
+    assert.equal(hello.features.methods.includes("sessions.send"),scope === "operator.write");
+    assert.equal(hello.features.methods.includes("sessions.fork"),scope === "operator.write");
+    assert(!hello.features.methods.includes("sessions.rewind"));
+    assert(hello.features.methods.includes("tools.effective"));
+    const models = await client.request("models.list", { provider:"openai", includeDetails:true });
+    const astra = models.models.find(row => row.id === "gpt-6.3-astra");
+    assert.equal(astra.thinkingDefault,"medium");
+    assert(!("fallbackProviders" in astra));
+    const tools = await client.request("tools.effective", { sessionKey:"main" });
+    assert.equal(tools.toolAccess.checked,"local-config");
+    assert(tools.groups.some(group => group.id === "core"));
+    await assert.rejects(client.request("memory.search", {query:""}), /invalid/i);
+    const workspace = await client.request("agents.workspace.list",{agentId:"main",offset:0,limit:5});
+    assert.equal(workspace.path,"");
+    assert(Array.isArray(workspace.entries));
+    await assert.rejects(client.request("agents.workspace.get",{agentId:"main",path:"../USER.md"}),/document/i);
+    const memory = await client.request("memory.status", {});
+    assert.equal(memory.version,2);
+    assert.equal(memory.providerId,"rust-local");
+    assert.equal(memory.status,"ready");
+    const hits=await client.request("memory.search",{version:2,query:"tide clock",sources:["sessions"]});
+    assert(Array.isArray(hits.hits));
+    assert.equal((await client.request("memory.get",{reference:{providerId:"rust-local",id:"unknown"}})).status,"not_found");
+    assert.equal(hello.features.methods.includes("sessions.create"), scope === "operator.write");
+    assert.equal((await client.request("health", {})).ok, true);
+    const page = await client.request("cron.list", { limit: 1, compact: true });
+    assert.equal(page.total, 0);
+    const runs = await client.request("cron.runs", { scope:"all", view:"summary", limit:2 });
+    assert.deepEqual(runs,{entries:[],total:0,offset:0,limit:2,hasMore:false,nextOffset:null});
+    await assert.rejects(client.request("cron.runs", {limit:201}),/invalid/i);
+    assert.match(page.snapshotRevision, /^sha256:/u);
+    const chat = await client.request("chat.startup", { sessionKey: "main" });
+    assert(Array.isArray(chat.messages));
+    assert(hello.features.events.includes("session.message"));
+    assert(hello.features.methods.includes("sessions.subscribe"));
+    const live = await client.request("sessions.subscribe", {rowMode:"sidebar",limit:2,includeMessageBodies:false});
+    assert.equal(live.subscribed,true);
+    assert(Array.isArray(live.list.sessions));
+    await assert.rejects(client.request("sessions.subscribe", {includeMessageBodies:true}),/specific session/i);
+    assert.equal(hello.features.methods.includes("session.reactions.list"),!!deviceIdentity);
+    assert.equal(hello.features.methods.includes("session.suggestions.add"),!!deviceIdentity && scope==="operator.write");
+    if(!deviceIdentity) await assert.rejects(client.request("session.reactions.list",{sessionKey:"main"}),/signed/i);
+    const draft = { displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
+    assert(hello.features.methods.includes("sessions.groups.list"));
+    assert(!hello.features.methods.includes("sessions.groups.defaults"));
+    assert(!hello.features.methods.includes("sessions.groups.update"));
+    await assert.rejects(client.request("sessions.groups.defaults",{}), /scope/i);
+    assert.deepEqual((await client.request("sessions.groups.list",{})).groups,[]);
+    const localCatalog=await client.request("sessions.catalog.route",{routeSegment:"rust-local"});
+    assert.equal("continue" in localCatalog.methods,scope==="operator.write");
+    assert(hello.features.methods.includes("sessions.companion.ask"));
+    assert(hello.features.methods.includes("sessions.companion.state"));
+    assert.equal(hello.features.methods.includes("sessions.companion.reset"),scope==="operator.write");
+    assert.equal(hello.features.methods.includes("chat.predict"),scope==="operator.write");
+    assert.equal(hello.features.methods.includes("sessions.title.prepare"),scope==="operator.write");
+    if (scope === "operator.read") {
+      await assert.rejects(client.request("sessions.title.prepare",{agentId:"main",message:"no"}),/scope/i);
+      await assert.rejects(client.request("chat.predict",{sessionKey:"main",runId:"t"}),/scope/i);
+      await assert.rejects(client.request("sessions.companion.reset",{sessionKey:"main"}),/scope/i);
+      await assert.rejects(client.request("sessions.catalog.continue",{}),/scope/i);
+      assert(!hello.features.methods.includes("sessions.catalog.archive"));
+      await assert.rejects(client.request("sessions.catalog.archive",{}),/scope/i);
+      await assert.rejects(client.request("cron.scratch.set", { id:"test", content:null }), /scope/i);
+      await assert.rejects(client.request("sessions.create", draft), /scope/i);
+      await assert.rejects(client.request("sessions.groups.create",{name:"Denied"}), /scope/i);
+    } else {
+      const created = await client.request("sessions.create", draft);
+      assert.equal(created.runStarted,false);
+      billedSession=created;
+      assert.equal(created.entry.category,"SDK");
+      const group=await client.request("sessions.groups.rename",{name:"SDK",to:"SDK2"});
+      assert.equal(group.updatedSessions,1);
+      const filter={rowMode:"sidebar",group:"SDK2",limit:1,includeLastMessage:true};
+      const result=await client.request("sessions.list",filter);
+      assert.equal(result.sessions[0].key,created.key);
+      assert.equal(result.sessions[0].category,"SDK2");
+      const cache=await client.request("sessions.list",{...filter,ifRowsRevision:result.rowsRevision});
+      assert.equal(cache.rowsUnchanged,true);
+      assert.equal((await client.request("sessions.groups.delete",{name:"SDK2"})).updatedSessions,1);
+      const key = created.key;
+      const catalogId="rust-local";
+      const listing=await client.request("sessions.catalog.list",{catalogId,search:draft.displayName});
+      const host=listing.catalogs[0].hosts[0];
+      const locator={catalogId,hostId:host.hostId,threadId:host.sessions[0].threadId};
+      const archivedRequest={...locator,confirmNoOtherRunner:true};
+      assert.equal(hello.features.methods.includes("sessions.catalog.archive"),true);
+      await assert.rejects(client.request("sessions.catalog.archive",locator), /missing|invalid/i);
+      const current=await client.request("sessions.catalog.archive",archivedRequest);
+      assert.deepEqual(current,{ok:true});
+      const hidden=await client.request("sessions.list",{rowMode:"sidebar",search:draft.displayName});
+      assert(!hidden.sessions.some(row=>row.key===key));
+      const bin=await client.request("sessions.list",{rowMode:"sidebar",archived:true,search:draft.displayName});
+      assert(bin.sessions.some(row=>row.key===key&&row.archiveReason==="manual"));
+      assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
+      const resolved=await client.request("sessions.catalog.resolve",locator);
+      assert.equal(resolved.sessionId,created.sessionId);
+      assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
+      assert.deepEqual((await client.request("sessions.catalog.read",locator)).items,[]);
+
+      assert(hello.features.events.includes("task.suggestion"));
+      const advice={title:" Next ",prompt:" Continue this draft ",tldr:" Draft only ",
+        cwd:process.platform==="win32"?"C:\\sandbox":"/sandbox",sessionKey:key};
+      const proposedTask=await client.request("taskSuggestions.create",advice);
+      assert.equal(proposedTask.suggestion.title,"Next");
+      assert.equal(proposedTask.suggestion.prompt,"Continue this draft");
+      const createdTask=await Promise.race([taskNotice.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("task event missing")),1500).unref())]);
+      assert.equal(createdTask.suggestion.id,proposedTask.taskId);
+      assert.deepEqual((await client.request("taskSuggestions.list",{sessionKey:key})).suggestions,[proposedTask.suggestion]);
+      await assert.rejects(client.request("taskSuggestions.accept",{taskId:proposedTask.taskId,mode:"session"}),/scope|admin/i);
+      const taskRef={taskId:proposedTask.taskId};
+      assert.deepEqual(await client.request("taskSuggestions.dismiss",taskRef),{...taskRef,dismissed:true});
+      assert.deepEqual(await client.request("taskSuggestions.dismiss",taskRef),{...taskRef,dismissed:false});
+      assert.deepEqual((await client.request("taskSuggestions.list",{})).suggestions,[]);
+      assert.equal((await client.request("sessions.create", draft)).key,key);
+      assert.equal((await client.request("sessions.describe",{ key })).session.displayName,draft.displayName);
+      assert.deepEqual((await client.request("sessions.get",{ key })).messages,[]);
+      assert.deepEqual((await client.request("sessions.search",{ query:"not here", sessionKeys:[key] })).results,[]);
+      await assert.rejects(client.request("sessions.create", {cwd:"."}), /invalid|unsupported|unknown/i);
+      assert(hello.features.methods.includes("chat.send"));
+      const createdEvent=await Promise.race([changed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing roster update")),3000).unref())]);
+      assert.equal(createdEvent.sessionKey,key);
+      assert(!("message" in createdEvent));
+      const watch={key,subscriptionId:"SDK"};
+      const opened=await client.request("sessions.messages.subscribe",{...watch,initialHistory:{limit:5}});
+      assert.equal(opened.initialHistory.ok,true);
+      assert.deepEqual(opened.initialHistory.payload.messages,[]);
+      await assert.rejects(client.request("sessions.send",{key:"agent:main:session:absent",message:"No"}),/not found/i);
+      const params={ sessionKey:key, sessionId:created.sessionId, message:"SDK loopback question", idempotencyKey:"sdk-turn" };
+      assert.equal((await client.request("chat.send",params)).status,"started");
+      const done=await Promise.race([
+        turn.promise, new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing chat event")),5000).unref())
+      ]);
+      const pushed=await Promise.race([feed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing subscriber body")),3000).unref())]);
+      assert.equal(pushed.sessionKey,key);
+      assert.equal(pushed.message.content,done.message.content);
+      const typing={sessionKey:key,sessionId:created.sessionId,typing:true};
+      assert.equal((await client.request("session.typing",typing)).broadcast,true);
+      assert.equal((await client.request("session.typing",{...typing,typing:false})).broadcast,true);
+      const reaction={sessionKey:key,messageId:pushed.messageId,emoji:"👍"};
+      assert.equal((await client.request("session.reactions.set",reaction)).reactions[0].count,1);
+      const waitFor = promise => Promise.race([promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing session feedback event")),3000).unref())]);
+      assert.equal((await waitFor(reacted.promise)).messageId,pushed.messageId);
+      const posted=await client.request("session.suggestions.add",{sessionKey:key,text:"a draft"});
+      assert.equal((await waitFor(proposed.promise)).suggestion.id,posted.suggestion.id);
+      assert.notEqual(posted.suggestion.author.id,identity.deviceId);
+      const draftKey={sessionKey:key,id:posted.suggestion.id};
+      await assert.rejects(client.request("session.suggestions.resolve",{...draftKey,resolution:"send"}),/dispatch/i);
+      assert.equal((await client.request("session.suggestions.resolve",{...draftKey,resolution:"dismiss"})).suggestion.state,"dismissed");
+      assert.deepEqual((await client.request("session.suggestions.list",{sessionKey:key})).suggestions,[]);
+      assert.equal((await client.request("sessions.messages.unsubscribe",watch)).subscribed,false);
+      assert.equal(done.state,"final");
+      assert.equal(done.message.content,"SDK loopback response");
+      const title = {agentId:"main",message:"Name the session"};
+      assert.deepEqual(await client.request("sessions.title.prepare",{...title,incognito:true}),{title:null});
+      assert.deepEqual(await client.request("sessions.title.prepare",title),{title:"SDK integration test"});
+      assert.deepEqual(await client.request("chat.predict",{sessionKey:key,runId:"sdk-turn"}),{text:"What's next?"});
+      const sideSource={sessionKey:key};
+      const sideState=()=>client.request("sessions.companion.state",sideSource);
+      assert.deepEqual((await sideState()).exchanges,[]);
+      const side=await client.request("sessions.companion.ask",{...sideSource,question:"Summarize"});
+      assert.equal(side.answer,"A separate view");
+      assert.equal((await sideState()).exchanges[0].answer,side.answer);
+      assert.deepEqual(await client.request("sessions.companion.reset",sideSource),{ok:true});
+      assert.deepEqual((await sideState()).exchanges,[]);
+      assert.equal((await client.request("chat.send",params)).status,"ok");
+      const recent=await client.request("sessions.get",{key});
+      assert.equal(recent.messages.length,2);
+      assert.equal(recent.messages[1].content,done.message.content);
+      const found=await client.request("sessions.search",{query:"loopback response",sessionKeys:[key]});
+      assert.equal(found.results[0].messageId,recent.messages[1].id);
+      assert.equal((await client.request("sessions.abort",{key})).status,"no-active-run");
+      const cut = {sessionKey:key,entryId:recent.messages[0].id};
+      const fork = await client.request("sessions.fork",cut);
+      assert.equal(fork.editorText,params.message);
+      assert.deepEqual((await client.request("sessions.get",{key:fork.sessionKey})).messages,[]);
+      const tree = await client.request("sessions.branches.list",{sessionKey:key});
+      assert.equal(tree.branches[0].leafEntryId,recent.messages[1].id);
+      await assert.rejects(client.request("sessions.rewind",cut), /scope/i);
+      await assert.rejects(client.request("sessions.branches.switch",
+        {sessionKey:key,leafEntryId:tree.branches[0].leafEntryId}), /scope/i);
+    }
+    console.log("GatewayClient v4: cron, chat, sessions, scope checks OK;",scope,"signed=",!!deviceIdentity);
+  } finally {
+    clearTimeout(timer);
+    await client.stopAndWait({ timeoutMs: 2000 });
+  }
+}
+
+// The same real socket can resolve a question while waitAnswer is pending.
+// A second operator with a different key must not see it, even as an admin.
+async function questionPeer(scopes, device, pubKey, caps=[]) {
+  const ready = Promise.withResolvers();
+  const notices = [];
+  const railNotices = [];
+  const peer = new GatewayClient({
+    url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
+    platform:"linux", scopes, deviceIdentity:device, caps,
+    onHelloOk:ready.resolve, onConnectError:ready.reject, requestTimeoutMs:5000,
+    onEvent:e=>{
+      if (e.event.startsWith("question.")) notices.push(e);
+      if (e.event==="sessions.changed" ||
+          (e.event==="users.prefs.changed" && e.payload.keys.includes("ui.railShortcuts"))) railNotices.push(e);
+    },
+    hostDeps:{
+      signDevicePayload:(key,payload)=>sign(null,Buffer.from(payload),key).toString("base64url"),
+      publicKeyRawBase64UrlFromPem:()=>pubKey.toString("base64url"),
+    },
+  });
+  const timer = setTimeout(()=>ready.reject(new Error("question client timeout")),8000);
+  try {
+    peer.start();
+    return {peer, hello:await ready.promise,notices,railNotices};
+  } catch (error) {
+    await peer.stopAndWait({timeoutMs:2000});
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+const second = generateKeyPairSync("ed25519");
+const secondKey = Buffer.from(second.publicKey.export({format:"jwk"}).x,"base64url");
+const outsider = {
+  deviceId:createHash("sha256").update(secondKey).digest("hex"),
+  publicKeyPem:second.publicKey.export({type:"spki",format:"pem"}),
+  privateKeyPem:second.privateKey.export({type:"pkcs8",format:"pem"}),
+};
+const peers=[];
+try {
+  for(const [scope,key,raw] of [
+    ["operator.questions",identity,pub], ["operator.admin",outsider,secondKey],
+    ["operator.questions",null,pub], ["operator.write",identity,pub],
+  ]) peers.push(await questionPeer([scope],key,raw));
+  const [a,b,...denied]=peers;
+  for(const p of denied) {
+    assert(!p.hello.features.methods.includes("question.list"));
+    assert(!p.hello.features.events.includes("question.requested"));
+    await assert.rejects(p.peer.request("question.list",{}));
+  }
+  for (const method of ["request","get","list","waitAnswer","resolve"]) {
+    assert(a.hello.features.methods.includes("question."+method));
+  }
+  const q = await a.peer.request("question.request",{
+    questions:[{questionId:"color",question:"Choose a color",header:"Color",
+      options:[{label:"Green",value:"#0f0"},{label:"Red",value:"#f00"}]}]
+  });
+  const ref={id:q.id};
+  assert.deepEqual((await b.peer.request("question.list",{})).questions,[]);
+  await assert.rejects(b.peer.request("question.get",ref));
+  assert.equal((await a.peer.request("question.get",ref)).question.status,"pending");
+  assert.equal((await a.peer.request("question.list",{})).questions[0].id,q.id);
+  assert.equal((await a.peer.request("question.waitAnswer",{...ref,timeoutMs:10})).status,"pending");
+  const response=a.peer.request("question.waitAnswer",{...ref,includeResolutionId:true});
+  const resolution=a.peer.request("question.resolve",{...ref,answers:{answers:{color:[" Green "]}},resolutionId:"sdk-1"});
+  const [wait,answered]=await Promise.all([response,resolution]);
+  assert.deepEqual(answered,{status:"answered",answers:{answers:{color:["#0f0"]}}});
+  assert.deepEqual(wait,{...answered,resolutionId:"sdk-1"});
+  assert.deepEqual(await a.peer.request("question.waitAnswer",ref),answered);
+  await assert.rejects(a.peer.request("question.resolve",{...ref,cancel:true}));
+  assert.deepEqual((await a.peer.request("question.list",{})).questions,[]);
+  assert.deepEqual(a.notices.map(e=>e.event),["question.requested","question.resolved"]);
+  assert(!("resolutionId" in a.notices[1].payload));
+  assert(peers.slice(1).every(p=>p.notices.length===0));
+  console.log("GatewayClient v4: private questions, concurrent wait/resolve, and isolation OK");
+} finally {
+  await Promise.all(peers.map(p=>p.peer.stopAndWait({timeoutMs:2000})));
+}
+
+// Run separate connections to prove this is a negotiated behavior,
+// including what an administrator with another identity can observe.
+const pinPeers=[];
+try {
+  for (const [device,raw,caps,scope] of [
+    [identity,pub,["personal-session-pins"],"operator.admin"],
+    [identity,pub,["personal-session-pins"],"operator.read"],
+    [outsider,secondKey,["personal-session-pins"],"operator.admin"],
+    [identity,pub,[],"operator.admin"],
+    [null,pub,["personal-session-pins"],"operator.admin"],
+  ]) {
+    pinPeers.push(await questionPeer([scope],device,raw,caps));
+  }
+  const [owner,reader,foreign,legacy,anonymous]=pinPeers;
+  const {key,sessionId}=billedSession;
+  const list={rowMode:"sidebar",pinned:true};
+  const byPin=async p=>(await p.peer.request("sessions.list",list)).sessions.map(row=>row.key);
+  const patch={key,expectedSessionId:sessionId,pinned:true};
+  await assert.rejects(anonymous.peer.request("sessions.patch",patch),/signed profile/i);
+  await assert.rejects(anonymous.peer.request("sessions.list",list),/signed profile/i);
+  await assert.rejects(reader.peer.request("sessions.patch",patch),/scope/i);
+  await assert.rejects(reader.peer.request("users.prefs.set",{entries:{"ui.railShortcuts":[]}}),/operator.write/i);
+  await assert.rejects(owner.peer.request("sessions.patch",{...patch,category:"Shared"}),/separate/i);
+  await assert.rejects(owner.peer.request("sessions.patch",{...patch,expectedSessionId:"stale"}));
+  const before=await owner.peer.request("sessions.list",{rowMode:"sidebar"});
+  assert(!before.sessions.some(row=>row.pinned===true));
+  const other=await foreign.peer.request("sessions.list",{rowMode:"sidebar"});
+  await foreign.peer.request("sessions.subscribe",{rowMode:"sidebar"});
+  const pinned=await owner.peer.request("sessions.patch",patch);
+  assert.equal(pinned.entry.pinned,true);
+  assert.equal(pinned.entry.sessionId,sessionId);
+  assert(!Object.hasOwn(pinned.entry,"pinnedAt"));
+  assert.deepEqual(await byPin(reader),[key]);
+  const described=(await reader.peer.request("sessions.describe",{key})).session;
+  assert.equal(described.pinned,true);
+  assert(!Object.hasOwn(described,"pinnedAt"));
+  assert.equal((await reader.peer.request("sessions.subscribe",list)).list.sessions[0].key,key);
+  const fresh=await owner.peer.request("sessions.list",{rowMode:"sidebar",ifRowsRevision:before.rowsRevision});
+  assert.notEqual(fresh.rowsRevision,before.rowsRevision);
+  assert.equal(fresh.sessions[0].key,key);
+  assert.equal((await foreign.peer.request("sessions.list",{rowMode:"sidebar",ifRowsRevision:other.rowsRevision})).rowsUnchanged,true);
+  assert.deepEqual(await byPin(foreign),[]);
+  assert.deepEqual(await byPin(legacy),[]);
+  const prefs=(await owner.peer.request("users.prefs.get",{keys:["ui.railShortcuts"]})).entries;
+  assert.deepEqual(prefs["ui.railShortcuts"],["route:cron","route:plugins","route:usage","session:"+key]);
+  const edits=await owner.peer.request("sessions.patchMany",{
+    targets:[{key,expectedSessionId:sessionId},{key:"agent:main:session:unavailable"}],patch:{pinned:false},
+  });
+  assert.deepEqual(edits.outcomes.map(item=>item.ok),[true,false]);
+  assert.deepEqual(await byPin(reader),[]);
+  assert.deepEqual(foreign.railNotices,[]);
+  for (let i=0; i<100 && owner.railNotices.length<2; i++) {
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.deepEqual(owner.railNotices.map(e=>e.event),["users.prefs.changed","users.prefs.changed"]);
+  // A create retry projects an existing row. A shared pin from a legacy
+  // socket must not override the requesting profile on that route either.
+  await legacy.peer.request("sessions.patch",patch);
+  const draft={ displayName:"Client SDK session", idempotencyKey:"sdk-retry",category:"SDK" };
+  const existing=(await legacy.peer.request("sessions.create",draft)).entry;
+  assert.equal(existing.sessionId,sessionId);
+  assert.equal(existing.pinned,true);
+  assert(Number.isSafeInteger(existing.pinnedAt));
+  for (const client of [owner,foreign,anonymous]) {
+    const adopted=(await client.peer.request("sessions.create",draft)).entry;
+    assert.equal(adopted.sessionId,sessionId);
+    assert.equal(adopted.pinned,client===anonymous?undefined:false);
+    assert(!Object.hasOwn(adopted,"pinnedAt"));
+  }
+  assert.deepEqual(await byPin(legacy),[key]);
+  assert.deepEqual(await byPin(owner),[]);
+  console.log("GatewayClient v4: negotiated personal pins, same-device view, stale/edit guards and private notices OK");
+} finally {
+  await Promise.all(pinPeers.map(p=>p.peer.stopAndWait({timeoutMs:2000})));
+}
