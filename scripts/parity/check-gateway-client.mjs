@@ -75,6 +75,44 @@ for (const [deviceIdentity, scope] of [
     if(snapshotPin) console.log("operator-catalog-fixture:"+JSON.stringify({
       pin:snapshotPin,scope,signed:!!deviceIdentity,methods:hello.features.methods,
     }));
+    // Retired names are upstream compatibility replies, not actions. Exercise
+    // the real server through the same operator used for the whole test.
+    const old = hello.features.methods.filter(m => /^skills\.(?:proposals|curator)\./u.test(m));
+    const replies = [];
+    assert.equal(old.length,scope === "operator.admin" ? 17 : 5);
+    if (scope !== "operator.admin") {
+      await assert.rejects(client.request("skills.curator.pin",{}),/scope/i);
+    }
+    for (const method of old) {
+      await assert.rejects(client.request(method,{}), error => {
+        assert.equal(error.code,"INVALID_REQUEST");
+        assert.match(error.message,/retired.+skills\.workshop/u);
+        assert.equal(error.details,undefined);
+        assert.equal(error.retryable,false);
+        replies.push({method,code:error.code,message:error.message});
+        return true;
+      });
+    }
+    if(snapshotPin) console.log("retired-skills-fixture:"+JSON.stringify({
+      pin:snapshotPin,scope,signed:!!deviceIdentity,replies,
+    }));
+    assert(hello.features.methods.includes("commands.list"));
+    const textCatalog=await client.request("commands.list",{scope:"text",includeArgs:true});
+    assert.deepEqual(textCatalog.commands.map(c=>c.name),["stop"]);
+    const [stopCommand]=textCatalog.commands;
+    assert.equal(stopCommand.scope,"text");
+    assert.deepEqual(stopCommand.textAliases,["/stop"]);
+    assert.deepEqual(await client.request("commands.list",{scope:"native"}),{commands:[]});
+    await assert.rejects(client.request("commands.list",{projectId:"no-project"}));
+    await assert.rejects(client.request("commands.list",{agentId:"another"}));
+    const stopText={sessionKey:"main",message:stopCommand.textAliases[0],idempotencyKey:"local-stop-discovery"};
+    if (scope==="operator.read") {
+      await assert.rejects(client.request("chat.send",stopText),/scope/i);
+    }
+    if (scope==="operator.write") {
+      assert.deepEqual(await client.request("chat.send",stopText),{ok:true,aborted:false,runIds:[]});
+      console.log("GatewayClient v4: command catalog and idle /stop without provider dispatch OK");
+    }
     assert(hello.features.methods.includes("health"));
     if (["win32","linux"].includes(process.platform)) {
       assert(hello.features.methods.includes("system.info"));
@@ -103,6 +141,7 @@ for (const [deviceIdentity, scope] of [
     }
     if (scope === "operator.admin") {
       const {key,sessionId}=billedSession;
+      assert.deepEqual(await client.request("commands.list",{sessionKey:key,scope:"both"}),textCatalog);
       assert(hello.features.methods.includes("sessions.files.preview"));
       const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; "+
         "font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -335,6 +374,24 @@ for (const [deviceIdentity, scope] of [
       const details=await client.request("presence.query",{action:"device",deviceId});
       assert(details.devices[0].connections.some(x=>x.id===hello.server.connId));
       assert(hello.features.events.includes("users.prefs.changed"));
+      assert(hello.features.methods.includes("users.background.get"));
+      const art = {source:{kind:"theme"},presentation:"full-bleed",
+        showOnNewSession:true,showInSessions:false,visibility:0.75};
+      const changeArt = {entries:{"ui.background":art},expectedEntries:{"ui.background":null}};
+      const currentArt = () => client.request("users.background.get",{});
+      assert.deepEqual(await currentArt(),{status:"ok",asset:null,preference:scope==="operator.admin"?art:null});
+      await assert.rejects(client.request("users.background.get",{profileId:profile.id}));
+      if(scope==="operator.read"){
+        await assert.rejects(client.request("users.prefs.set",changeArt),/operator.write/i);
+      } else if (scope==="operator.write"){
+        assert.equal((await client.request("users.prefs.set",changeArt)).status,"ok");
+        assert.equal((await client.request("users.prefs.set",changeArt)).status,"conflict");
+        await assert.rejects(client.request("users.prefs.set",{entries:{"ui.background":{
+          ...art,source:{kind:"custom",assetId:"unknown"},
+        }}}));
+        assert.deepEqual(await currentArt(),{status:"ok",asset:null,preference:art});
+        console.log("GatewayClient v4: theme background read, CAS, and unavailable asset rejection OK");
+      }
       const listing=await client.request("themes.list",{});
       assert(listing.themes.some(t=>t.id==="knot" && t.source==="builtin"));
       assert.equal(listing.current.id,"claw");
@@ -372,6 +429,8 @@ for (const [deviceIdentity, scope] of [
       assert(!hello.features.events.includes("task.suggestion"));
       await assert.rejects(client.request("taskSuggestions.list",{}));
       assert(!hello.features.events.includes("users.prefs.changed"));
+      assert(!hello.features.methods.includes("users.background.get"));
+      await assert.rejects(client.request("users.background.get",{}));
       await assert.rejects(client.request("themes.list",{}));
       await assert.rejects(client.request("users.self",{}),/signed/i);
     }

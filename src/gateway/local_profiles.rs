@@ -9,6 +9,49 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 
+const BACKGROUND: &str = "ui.background";
+
+// The local profile has no image store or HTTP asset grant. Never accept a
+// remote locator, CSS or a custom source through the generic preferences API.
+fn valid_background(value: &Value) -> bool {
+    let Some(row) = value.as_object() else {
+        return false;
+    };
+    let Some(source) = value["source"].as_object() else {
+        return false;
+    };
+    source.len() == 1
+        && matches!(
+            source.get("kind").and_then(Value::as_str),
+            Some("none" | "theme")
+        )
+        && row.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "source" | "showOnNewSession" | "showInSessions" | "visibility" | "presentation"
+            )
+        })
+        && value["showOnNewSession"].is_boolean()
+        && value["showInSessions"].is_boolean()
+        && value["visibility"]
+            .as_f64()
+            .is_some_and(|n| (0.0..=1.0).contains(&n))
+        && row
+            .get("presentation")
+            .is_none_or(|v| matches!(v.as_str(), Some("faded" | "full-bleed")))
+}
+
+fn canonical_visibility(values: &mut Entries) {
+    // JavaScript has one numeric representation for these endpoints. Treat
+    // 0, -0.0 and 0.0 alike (similarly for 1) on BOTH sides of CAS.
+    if let Some(background) = values.get_mut(BACKGROUND) {
+        if let Some(n) = background["visibility"].as_f64() {
+            if n == 0.0 || n == 1.0 {
+                background["visibility"] = json!(u8::from(n == 1.0));
+            }
+        }
+    }
+}
 const DISMISS: &str = "ui.inbox.cronFailed";
 const LIMIT: usize = 4 * 1024 * 1024;
 const VERSION: &str = "rust.local-profiles.v1";
@@ -27,6 +70,7 @@ pub(crate) fn handles(method: &str) -> bool {
                 | "themes.get"
                 | "themes.set"
                 | "themes.import"
+                | "users.background.get"
                 | "users.prefs.get"
                 | "users.prefs.set"
                 | "users.personalfile.get"
@@ -61,7 +105,9 @@ fn hex(input: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn valid_pref(key: &str, value: &Value) -> bool {
-    valid_key(key) && value.to_string().len() <= 4096
+    valid_key(key)
+        && value.to_string().len() <= 4096
+        && (key != BACKGROUND || value.is_null() || valid_background(value))
 }
 fn valid_name(s: &str) -> bool {
     s.encode_utf16().count() <= 256 && !s.chars().any(char::is_control)
@@ -435,25 +481,24 @@ impl Action {
             "users.prefs.set" => {
                 only(p, &["entries", "expectedEntries"])?;
                 let entries = |input: &Value| -> Checked<Entries> {
-                    let values: Entries =
+                    let mut values: Entries =
                         serde_json::from_value(input.clone()).map_err(|_| invalid())?;
                     if values.len() > 32
                         || values.iter().any(|(key, value)| !valid_pref(key, value))
                     {
                         return Err(invalid());
                     }
+                    canonical_visibility(&mut values);
                     Ok(values)
                 };
                 let mut changed = entries(&p["entries"])?;
                 for (key, value) in &mut changed {
                     themes::normalize_pref(key, value)?;
                 }
-                if changed.keys().any(|key| {
-                    matches!(
-                        key.as_str(),
-                        DISMISS | "ui.background" | "git.coauthor.organization"
-                    )
-                }) {
+                if changed
+                    .keys()
+                    .any(|key| matches!(key.as_str(), DISMISS | "git.coauthor.organization"))
+                {
                     return Err(invalid());
                 }
                 Self::Set(
@@ -626,6 +671,21 @@ impl RpcDispatcher {
             );
         };
         let name = normalize(&req.method);
+        if name == "users.background.get" {
+            if only(&req.params, &[]).is_err() {
+                return invalid();
+            }
+            // Reading an unset preference must not create an empty profile,
+            // allocate a file, or expose a different administrator's settings.
+            let disk = store.state.lock().await;
+            let preference = disk
+                .profiles
+                .get(&disk.identity(principal))
+                .and_then(|p| p.prefs.get(BACKGROUND));
+            return RpcDispatchOutcome::Handled(
+                json!({"status":"ok","asset":null,"preference":preference}),
+            );
+        }
         if is_discovery(&name) {
             return library::discovery::read(store, principal, &name, &req.params).await;
         }
@@ -672,6 +732,124 @@ mod tests {
             RpcDispatchOutcome::Handled(v) => v,
             bad => panic!("unexpected reply {bad:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn personal_background_is_inert_private_and_revision_checked() {
+        const GET: &str = "users.background.get";
+        const SET: &str = "users.prefs.set";
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let writer = device("a");
+        let mut reader = device("a");
+        reader.writer = false;
+        let mut other = device("b");
+        other.admin = true;
+        let empty = json!({"status":"ok","asset":null,"preference":null});
+        let first = call(&rpc, &store, &reader, GET, json!({})).await;
+        assert_eq!(first, empty);
+        assert!(!path.exists());
+        assert!(matches!(
+            rpc.local_profile(&frame(GET, json!({})), Some(&store), None)
+                .await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert!(matches!(
+            rpc.handle_request(&frame(GET, json!({}))).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        deny(&rpc, &store, &reader, GET, json!({"profileId":"other"})).await;
+        let primary = store.online(&reader, "watcher").await.unwrap();
+        let visitor = store.online(&other, "outsider").await.unwrap();
+        let mut notices = primary.watch_notices().unwrap();
+        let outside = visitor.watch_notices().unwrap();
+        let theme = json!({"source":{"kind":"theme"},"showOnNewSession":true,"showInSessions":false,
+            "presentation":"full-bleed","visibility":1.0});
+        let set =
+            json!({"entries":{"ui.background":theme},"expectedEntries":{"ui.background":null}});
+        deny(&rpc, &store, &reader, SET, set.clone()).await;
+        let updated = call(&rpc, &store, &writer, SET, set.clone()).await;
+        assert_eq!(updated, json!({"status":"ok"}));
+        assert_eq!(
+            notices.try_recv().unwrap()["payload"]["keys"],
+            json!([BACKGROUND])
+        );
+        let saved = call(&rpc, &store, &reader, GET, json!({})).await;
+        let mut normalized = theme.clone();
+        normalized["visibility"] = json!(1);
+        assert_eq!(
+            saved,
+            json!({"status":"ok","asset":null,"preference":normalized})
+        );
+        assert_eq!(call(&rpc, &store, &other, GET, json!({})).await, empty);
+        assert_eq!(
+            call(&rpc, &store, &writer, SET, set).await,
+            json!({"status":"conflict"})
+        );
+        assert!(notices.is_empty());
+        assert!(outside.is_empty());
+        let disk = Store::open(&path).unwrap();
+        assert_eq!(call(&rpc, &disk, &reader, GET, json!({})).await, saved);
+        let none = json!({"source":{"kind":"none"},"showOnNewSession":false,"showInSessions":true,
+            "presentation":"faded","visibility":0.25});
+        let change =
+            json!({"entries":{"ui.background":none},"expectedEntries":{"ui.background":theme}});
+        assert_eq!(
+            call(&rpc, &disk, &writer, SET, change).await["status"],
+            "ok"
+        );
+        let changed = call(&rpc, &disk, &reader, GET, json!({})).await;
+        assert_eq!(changed["preference"], none);
+        let clear =
+            json!({"entries":{"ui.background":null},"expectedEntries":{"ui.background":none}});
+        deny(&rpc, &disk, &reader, SET, clear.clone()).await;
+        let cleared = call(&rpc, &disk, &writer, SET, clear).await;
+        assert_eq!(cleared["status"], "ok");
+        let last = call(&rpc, &disk, &reader, GET, json!({})).await;
+        assert_eq!(last, empty);
+        println!(
+            "background-local-fixture:{}",
+            json!([first, updated, saved, changed, cleared, last])
+        );
+        println!("background-local-inputs:{}", json!([theme, none]));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn personal_background_rejects_custom_assets_and_preserves_unrelated_preferences() {
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let user = device("a");
+        let base = json!({"source":{"kind":"none"},"showOnNewSession":true,"showInSessions":false,"visibility":0});
+        assert!(valid_background(&base));
+        for (field, input) in [
+            ("source", json!({"kind":"custom","assetId":"foreign"})),
+            ("source", json!({"kind":"theme","assetId":"extra"})),
+            ("source", json!({"kind":"none","url":"ignored"})),
+            ("visibility", json!(1.01)),
+            ("visibility", json!(-0.1)),
+            ("visibility", json!("0.5")),
+            ("showOnNewSession", json!(1)),
+            ("showInSessions", Value::Null),
+            ("presentation", Value::Null),
+            ("presentation", json!("other")),
+            ("style", json!("unsupported")),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = input;
+            assert!(!valid_background(&invalid));
+            deny(
+                &rpc,
+                &store,
+                &user,
+                "users.prefs.set",
+                json!({"entries":{"ui.accent":"theme","ui.background":invalid}}),
+            )
+            .await;
+        }
+        assert!(!path.exists());
     }
 
     #[tokio::test]

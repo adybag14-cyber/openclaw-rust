@@ -21,7 +21,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "agents-models-skills", "system-info", "progress-card", "task-suggestions", "themes", "questions", "logs-chat", "cron", "config", "sessions", "sessions-goal", "sessions-catalog", "sessions-title", "sessions-row", "sessions-viewer-presence", "snapshot", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
+const statements = ["frames", "commands", "agents-models-skills", "system-info", "progress-card", "task-suggestions", "themes", "questions", "logs-chat", "cron", "config", "sessions", "sessions-goal", "sessions-catalog", "sessions-title", "sessions-row", "sessions-viewer-presence", "snapshot", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 // Older releases place TypeBox definitions and build-generated checks
 // in one source. Import only the original schema expressions. No generated
@@ -49,12 +49,32 @@ if(existsSync(resolve(schema,"presence-schemas.ts"))){
 statements.push('export { normalizeThemeDefinition, BUILTIN_THEMES, isThemeId } from "../theme.ts";');
 statements.push('export * as TaskRegistry from "../../../../src/gateway/task-suggestion-registry.ts";');
 statements.push('export { normalizeUiAppearancePreference } from "./ui-appearance-preferences.ts";');
+statements.push('export { normalizeBackgroundPreference } from "./background-preferences.ts";');
 statements.push('export {Value} from "typebox/value";');
 statements.push('export {calculateUsageCost} from "../../../llm-core/src/usage-cost.ts";');
 await build({ ...base, outfile:resolve(output,pin+".mjs"),
   stdin:{ loader:"ts", contents: statements.join("\n"), resolveDir:schema } });
 await build({ ...base, outfile:resolve(output,pin+"-client.mjs"),
   entryPoints:[resolve(packages,"gateway-client/src/client.ts")] });
+// Exercise the original compatibility-only handlers. Resolve the large
+// gateway-protocol barrel to its actual ErrorCodes/errorShape implementation;
+// do not substitute a local reducer, strings or mock implementation.
+const retired = resolve(repo,"src/gateway/server-methods/skills-retired.ts");
+if (existsSync(retired)) {
+  assert.equal(git("status","--porcelain","--","src/gateway/server-methods/skills-retired.ts"),
+    "", "dirty retired skills source");
+  await build({
+    ...base, outfile:resolve(output,pin+"-retired.mjs"), entryPoints:[retired],
+    plugins:[{
+      name:"original-error-exports",
+      setup(api) {
+        api.onResolve({filter:/packages\/gateway-protocol\/src\/index\.js$/}, args => {
+          if (resolve(args.importer) === retired) return { path:resolve(schema,"error-codes.ts") };
+        });
+      },
+    }],
+  });
+}
 // Optional independent reporting oracle; not needed in a packages-only checkout.
 const overview = resolve(repo,"src/shared/usage-overview.ts");
 if (existsSync(overview)) {

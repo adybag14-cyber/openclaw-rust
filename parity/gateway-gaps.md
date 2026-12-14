@@ -8,16 +8,51 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Separate feature discovery and migration compatibility
+
+The latest local discovery increment adds **two** methods, not nineteen.
+The 17 other names are [error-only upstream handlers](https://github.com/openclaw/openclaw/blob/15f856ab7c63f5817ca790b51c387292725127cb/src/gateway/server-methods/skills-retired.ts).
+The upstream registry is append-only: old clients ask the former Workshop
+proposal and curator routes and receive a migration message. Rust does not
+execute these actions or implement Workshop through those replies.
+
+| Snapshot | Matched core names | Matched public names | Unmatched names including retired | After removing 17 retired names |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 207 / 584 | 196 / 557 | 377 | 360 / 567 missing |
+| Dev 216226e | 207 / 587 | 196 / 560 | 380 | 363 / 570 missing |
+
+The last column excludes only the 17 **verified** retirements; it does not
+presume that every other declaration represents an independent feature.
+The release and dev public surfaces still have 344 and 347 unmatched names
+respectively after that adjustment. The runtime's original missing-name
+vector includes the 17; the separate `retirementReplies` field explains
+the gap. The domain checker exposes both literal tables and rejects overlap.
+The upstream handler table and scope-filtered SDK results are compared
+separately; a static match still cannot prove a behavioral result.
+
+- `commands.list` discovers the actual text-only `/stop` path for configured
+  local chat. The native provider surface is empty. There is no project,
+  skill, plugin, installation or dispatch path through discovery.
+- `users.background.get` reads a signed profile's inert theme/none setting.
+  Asset operations remain unsupported. A read does not create a profile,
+  and preference writes require an authorized writer. Any caller-supplied
+  image locator or unrecognized metadata is rejected, not normalized into
+  a resource reference or URL.
+- `cron.bind` remains an explicit gap. The upstream method needs a trusted
+  owner turn in the creator conversation and an internal management grant;
+  an ordinary admin socket or matching caller-supplied ID is not that
+  evidence. The existing local reminder history binding is distinct.
+
 ## Reproduce the surface audit
 
-From this repo with Node 22+ and upstream directories containing the original LF bytes of the three files listed in [the checker](../scripts/parity/audit-gateway-domains.mjs):
+From this repo with Node 22+ and upstream directories containing the original LF bytes of the four files listed in [the checker](../scripts/parity/audit-gateway-domains.mjs):
 
 ```sh
 node --test scripts/parity/gateway-registry.test.mjs scripts/parity/audit-gateway-domains.test.mjs
 node scripts/parity/audit-gateway-domains.mjs "$RELEASE_ROOT" "$DEVELOPMENT_ROOT" > gateway-audit.json
 ```
 
-The checker verifies Git blob IDs and reads the two upstream declaration tables as data, not executable code. It reports the exact current Rust source, per-family and per-method, including unsupported names, policy scope and visibility. To replay the *baseline* exactly, run that checker against a copy of the repo with the baseline `src/gateway.rs` (Git blob `92e26a4effd4042eb676f984a74cae946612b452`). The embedded runtime policy pin is not changed by the audit.
+The checker verifies Git blob IDs and reads the two upstream declaration tables as data, not executable code. It reports the exact current Rust source, per-family and per-method, including unsupported names, policy scope and visibility. To replay the *baseline* exactly, use the checker from [the original audit](https://github.com/adybag14-cyber/openclaw-rust/tree/d7b1b5f17bf3a3819132ed0ca71fccc1fbc6d6fa) against a copy of that revision containing the baseline `src/gateway.rs` (Git blob `92e26a4effd4042eb676f984a74cae946612b452`). The embedded runtime policy pin is not changed by the audit.
 
 | Baseline (matched / total) | Released | Development |
 | --- | ---: | ---: |

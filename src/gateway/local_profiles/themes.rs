@@ -244,7 +244,7 @@ fn definition(input: &Value) -> Checked<Value> {
 pub(super) fn is_appearance(key: &str) -> bool {
     matches!(
         key,
-        ID | MODE | "ui.accent" | "ui.fontUi" | "ui.fontChat" | "ui.tabIcon"
+        ID | MODE | super::BACKGROUND | "ui.accent" | "ui.fontUi" | "ui.fontChat" | "ui.tabIcon"
     ) || key.starts_with(PREFIX)
 }
 /// Keep the general preferences endpoint from becoming a palette-validation

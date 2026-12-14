@@ -206,7 +206,7 @@ fn source_receipt(store: &str, agent: &AgentEntry, row: &SessionEntry) -> String
     )
 }
 
-fn live(row: &SessionEntry, key: &str) -> bool {
+pub(super) fn live(row: &SessionEntry, key: &str) -> bool {
     let local = parse_session_key(key);
     row.key == key
         && !row.session_id.is_empty()

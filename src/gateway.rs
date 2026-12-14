@@ -871,6 +871,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "users.background.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "users.prefs.get",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -1417,6 +1423,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "commands.list",
+                    family: MethodFamily::Message,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "chat.tooltitles",
                     family: MethodFamily::Message,
                     requires_auth: true,
@@ -1948,6 +1960,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "chat.message.get",
     "chat.startup",
     "chat.metadata",
+    "commands.list",
     "chat.toolTitles",
     "chat.history",
     "send",
@@ -1986,6 +1999,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "themes.get",
     "themes.set",
     "themes.import",
+    "users.background.get",
     "users.prefs.get",
     "users.prefs.set",
     "cron.acknowledgeFailure",
@@ -2487,7 +2501,7 @@ impl RpcDispatcher {
             "cron.remove" => self.handle_cron_remove(req).await,
             "cron.run" => self.handle_cron_run(req).await,
             "cron.runs" => self.handle_cron_runs(req).await,
-            "cron.history" | "sessions.files.preview" => {
+            "commands.list" | "cron.history" | "sessions.files.preview" => {
                 RpcDispatchOutcome::bad_request("requires an authenticated v4 operator")
             }
             "channels.status" => self.handle_channels_status(req).await,
@@ -2590,7 +2604,7 @@ impl RpcDispatcher {
             "themes.get" => self.local_profile(req, None, None).await,
             "themes.set" => self.local_profile(req, None, None).await,
             "themes.import" => self.local_profile(req, None, None).await,
-            "users.prefs.get" => self.local_profile(req, None, None).await,
+            "users.background.get" | "users.prefs.get" => self.local_profile(req, None, None).await,
             "users.prefs.set" => self.local_profile(req, None, None).await,
             "cron.acknowledgefailure" => self.local_profile(req, None, None).await,
             "config.get" => self.config_view(req, true).await,
