@@ -16,6 +16,7 @@ const identity = {
   privateKeyPem: privateKey.export({type:"pkcs8",format:"pem"}),
 };
 let billedSession;
+let localAdmission;
 for (const [deviceIdentity, scope] of [
   [null, "operator.read"], [identity, "operator.read"], [identity, "operator.write"],
   [identity,"operator.admin"],
@@ -100,6 +101,31 @@ for (const [deviceIdentity, scope] of [
     // applying an import and resetting the derived index without altering chat.
     // No globally readable audit feed. A signed client may read the
     // metadata projections of its own local connection only.
+    const inspectRoute = "audit.run.inspect";
+    assert.equal(hello.features.methods.includes(inspectRoute), !!deviceIdentity);
+    const selector = { runId: "local-" + "0".repeat(64) };
+    if (deviceIdentity) {
+      const empty = await client.request(inspectRoute, selector);
+      assert.equal(empty.run.status, "unknown");
+      assert.deepEqual(empty.decisionDisplays, []);
+      assert.deepEqual(empty.coverage.missingEvidence, ["run.record", "identity.context"]);
+      assert(!Object.hasOwn(empty.run, "executionId"));
+      for (const malformed of [{}, {...selector,includeText:true}, {...selector,decisionLimit:0}]) {
+        await assert.rejects(client.request(inspectRoute, malformed));
+      }
+      if (scope === "operator.admin") {
+        assert(localAdmission);
+        const prior = await client.request(inspectRoute, { runId: localAdmission.runId });
+        assert.equal(prior.run.status, "unknown");
+        assert.deepEqual(prior.decisionDisplays, []);
+        const byExecution = await client.request(inspectRoute, { executionId: localAdmission.executionId });
+        assert.equal(byExecution.run.status, "unknown");
+        assert(!Object.hasOwn(byExecution.run, "runId"));
+        console.log("GatewayClient v4: private admission hidden across same-device reconnect OK");
+      }
+    } else {
+      await assert.rejects(client.request(inspectRoute, selector));
+    }
     for (const route of ["audit.list","audit.activity.list"]) {
       assert.equal(hello.features.methods.includes(route),!!deviceIdentity);
       if (deviceIdentity) {
@@ -113,6 +139,25 @@ for (const [deviceIdentity, scope] of [
     }
     console.log("GatewayClient v4: local audit admission and private boundaries OK");
     const usageAdmin=!!deviceIdentity&&scope==="operator.admin";
+    const storageRoute="sessions.storage.status";
+    assert(!hello.features.methods.includes("sessions.storage.run"));
+    assert.equal(hello.features.methods.includes(storageRoute),usageAdmin);
+    if (usageAdmin) {
+      await assert.rejects(client.request(storageRoute,{agentId:"main"}));
+      const counts=await client.request(storageRoute,{});
+      assert.deepEqual(counts.maintenance,{running:false,lastStartedAt:null,lastCompletedAt:null,
+        lastError:null,archivedTranscripts:0,externalizedTranscripts:0});
+      assert.equal(counts.agents.length,1);
+      const {hotTranscripts}=counts.agents[0];
+      assert(Number.isSafeInteger(hotTranscripts)&&hotTranscripts>0);
+      assert.deepEqual(counts.agents[0],{agentId:"main",storePath:"memory://session-registry",
+        hotTranscripts,coldTranscripts:0,databaseBytes:0,walBytes:0,archiveBytes:0,embeddedArchiveBytes:0});
+      assert.deepEqual(await client.request(storageRoute,{}),counts);
+      console.log("GatewayClient v4: signed administrator session storage census OK");
+    } else {
+      await assert.rejects(client.request(storageRoute,{}));
+      if(deviceIdentity) console.log("GatewayClient v4: denied session storage census",scope);
+    }
     for(const method of ["toolUsage.status","toolUsage.import","toolUsage.reset"]){
       assert.equal(hello.features.methods.includes(method),usageAdmin);
     }
@@ -239,6 +284,17 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual(await preview(html),{status:"ready",omitted:0,html});
       const documentEdit={...file,content:"Plain text",expectedHash:loaded.file.hash,expectedSource:loaded.source};
       await client.request("sessions.files.set",documentEdit);
+      const browse = search => client.request("sessions.files.list", {sessionKey:key,search});
+      const matches = await browse(" UsER.mD ");
+      assert.equal(matches.browser.search,"UsER.mD");
+      assert.deepEqual(matches.browser.entries.map(e=>[e.path,e.sessionKind]),[["USER.md","modified"]]);
+      assert(!Object.hasOwn(matches.browser,"truncated"));
+      const noMatch = await browse("missing.txt");
+      assert.deepEqual(noMatch.browser.entries,[]);
+      assert.deepEqual(noMatch.files,matches.files);
+      assert(noMatch.files.some(f=>f.path==="USER.md" && f.kind==="modified"));
+      assert(noMatch.files.every(f=>!("content" in f)));
+      console.log("GatewayClient v4: separate session activity and file browser search OK");
       await assert.rejects(preview(html));
       await assert.rejects(client.request("sessions.files.set",documentEdit));
       assert.deepEqual(await preview(documentEdit.content),{status:"unsupported",omitted:0,html:""});
@@ -716,7 +772,29 @@ for (const [deviceIdentity, scope] of [
       const pair = await client.request("audit.list",{...historyScope,runId:completion.runId});
       assert.deepEqual(pair.events.map(x=>x.eventId),[completion.eventId,accepted.eventId]);
       assert(!pair.events.some(x=>"schemaVersion" in x));
-      const raw = JSON.stringify([pair,completedPage,acceptedPage]);
+      const admission=await client.request("audit.run.inspect",{runId:completion.runId,decisionLimit:1});
+      assert.equal(admission.run.status,"known");
+      localAdmission = admission.run;
+      assert.equal(admission.run.runId,completion.runId);
+      assert.match(admission.run.executionId,/^local-execution-[a-f0-9]{64}$/u);
+      assert.equal(admission.identity.context.createdAt,accepted.occurredAt);
+      assert.equal(admission.coverage.state,"unattributed");
+      assert.equal(admission.identity.context.invoker.state,"unknown");
+      assert.equal(admission.decisionDisplays.length,1);
+      assert.equal(admission.decisionDisplays[0].decision.outcome,"not-applicable");
+      assert.equal(admission.decisionDisplays[0].provenance.producer,"run-admission");
+      assert.equal(admission.decisionDisplays[0].enforcement.policyCount,0);
+      assert.deepEqual(await client.request("audit.run.inspect",{executionId:admission.run.executionId}),admission);
+      await assert.rejects(client.request("audit.run.inspect",{runId:params.idempotencyKey}));
+      await assert.rejects(client.request("audit.run.inspect",{runId:completion.runId,executionId:admission.run.executionId}));
+      const otherRef="local-"+"0".repeat(64);
+      assert.notEqual(otherRef,completion.runId);
+      const absent=await client.request("audit.run.inspect",{runId:otherRef});
+      assert.equal(absent.run.status,"unknown");
+      assert.deepEqual(absent.decisionDisplays,[]);
+      assert(!Object.hasOwn(absent.run,"executionId"));
+      console.log("GatewayClient v4: actual local admission inspect by both selectors, no authorization claim OK");
+      const raw = JSON.stringify([pair,completedPage,acceptedPage,admission]);
       for (const secret of [key,created.sessionId,params.idempotencyKey,params.message,done.message.content]) {
         assert(!raw.includes(secret));
       }
@@ -828,7 +906,7 @@ const pinPeers=[];
 try {
   for (const [device,raw,caps,scope] of [
     [identity,pub,["personal-session-pins"],"operator.admin"],
-    [identity,pub,["personal-session-pins"],"operator.read"],
+    [identity,pub,["personal-session-pins","session-search-match-lines"],"operator.read"],
     [outsider,secondKey,["personal-session-pins"],"operator.admin"],
     [identity,pub,[],"operator.admin"],
     [null,pub,["personal-session-pins"],"operator.admin"],
@@ -855,6 +933,29 @@ try {
   assert.equal(pinned.entry.sessionId,sessionId);
   assert(!Object.hasOwn(pinned.entry,"pinnedAt"));
   assert.deepEqual(await byPin(reader),[key]);
+  const queryRoster=p=>p.peer.request("sessions.search",{
+    query:"LOOPBACK response",scope:{pinned:true},
+  });
+  const privatePage=await queryRoster(reader);
+  assert.deepEqual(privatePage.sessions.map(row=>row.key),[key]);
+  assert.equal(privatePage.sessions[0].sessionId,sessionId);
+  assert.equal(privatePage.sessions[0].pinned,true);
+  assert(!Object.hasOwn(privatePage.sessions[0],"pinnedAt"));
+  assert(privatePage.results.length>0);
+  assert(privatePage.results.every(result=>result.sessionKey===key));
+  assert(privatePage.results.every(result=>result.matchLines?.includes(0)));
+  const noCapability=await queryRoster(owner);
+  assert.deepEqual(noCapability.results.map(r=>r.messageId),privatePage.results.map(r=>r.messageId));
+  assert(noCapability.results.every(r=>!Object.hasOwn(r,"matchLines")));
+  const noScope=await reader.peer.request("sessions.search",{query:"loopback response",sessionKeys:[key]});
+  assert(noScope.results.length>0 && noScope.results.every(r=>!Object.hasOwn(r,"matchLines")));
+  console.log("GatewayClient v4: scoped negotiated source lines and unnegotiated omission OK");
+  for (const viewer of [legacy,foreign]) {
+    const page=await queryRoster(viewer);
+    assert.deepEqual(page.sessions,[]);
+    assert.deepEqual(page.results,[]);
+  }
+  await assert.rejects(queryRoster(anonymous),/signed profile/i);
   const described=(await reader.peer.request("sessions.describe",{key})).session;
   assert.equal(described.pinned,true);
   assert(!Object.hasOwn(described,"pinnedAt"));
@@ -892,6 +993,14 @@ try {
     assert(!Object.hasOwn(adopted,"pinnedAt"));
   }
   assert.deepEqual(await byPin(legacy),[key]);
+  const sharedPage=await queryRoster(legacy);
+  assert.deepEqual(sharedPage.sessions.map(row=>row.key),[key]);
+  assert.equal(sharedPage.sessions[0].sessionId,sessionId);
+  assert(sharedPage.results.length>0);
+  const privateAfterLegacy=await queryRoster(owner);
+  assert.deepEqual(privateAfterLegacy.sessions,[]);
+  assert.deepEqual(privateAfterLegacy.results,[]);
+  console.log("GatewayClient v4: matched transcript rows honor negotiated personal, hidden and shared pin scopes OK");
   assert.deepEqual(await byPin(owner),[]);
   console.log("GatewayClient v4: negotiated personal pins, same-device view, stale/edit guards and private notices OK");
 } finally {

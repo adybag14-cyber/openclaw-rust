@@ -72,6 +72,7 @@ const READ_METHODS: &[&str] = &[
     "tts.personas",
     "audit.list",
     "audit.activity.list",
+    "audit.run.inspect",
     "sessions.companion.ask",
     "sessions.companion.state",
     "sessions.catalog.list",
@@ -851,6 +852,7 @@ fn legacy_methods() -> Vec<&'static str> {
                 && name != "users.setavatar"
                 && !crate::gateway::local_chat::audit::handles(&name)
                 && !crate::gateway::catalog_reads::handles(&name)
+                && !crate::gateway::session_storage::handles(&name)
                 && !crate::gateway::tool_usage::handles(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
@@ -871,6 +873,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
     if matches!(auth, ResolvedGatewayAuth::None)
         && (gateway_catalog::retirement(name).is_some()
             || crate::gateway::catalog_reads::handles(name)
+            || crate::gateway::session_storage::handles(name)
             || crate::gateway::tool_usage::handles(name))
     {
         return true;
@@ -1585,16 +1588,17 @@ async fn handle_connection(
         } else {
             None
         };
-        let pins = if wire == Wire::V4 {
+        let (pins, search_lines) = if wire == Wire::V4 {
             match connect_req.params.get("caps") {
-                None => false,
-                Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
-                    values.iter().any(|cap| cap == session_pins::CAPABILITY)
-                }
+                None => (false, false),
+                Some(Value::Array(values)) if values.iter().all(Value::is_string) => (
+                    values.iter().any(|cap| cap == session_pins::CAPABILITY),
+                    values.iter().any(|cap| cap == "session-search-match-lines"),
+                ),
                 _ => return Err("invalid client capabilities"),
             }
         } else {
-            false
+            (false, false)
         };
         let params: ConnectParamsPayload =
             serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
@@ -1606,9 +1610,10 @@ async fn handle_connection(
             params.client,
             verified_key_id,
             pins,
+            search_lines,
         ))
     });
-    let (role, scopes, client, verified_key_id, pins) = match checked {
+    let (role, scopes, client, verified_key_id, pins, search_lines) = match checked {
         Ok(value) => value,
         Err(reason) => {
             let details = if reason.starts_with("protocol mismatch") {
@@ -1626,6 +1631,7 @@ async fn handle_connection(
     };
 
     let personal_pins = pins && role == "operator";
+    let search_lines = search_lines && verified_key_id.is_some() && role == "operator";
     let control_read_only = personal_pins
         && client.as_ref().and_then(|c| c.id.as_deref()) == Some("openclaw-control-ui")
         && !operator_scope_satisfied(&scopes, WRITE_SCOPE);
@@ -1765,7 +1771,8 @@ async fn handle_connection(
                     && (!questions::handles(&normalize_method(name)) || questions.is_some())
                     && (!crate::gateway::local_chat::audit::handles(name)
                         || (principal.is_some() && local_chat.is_some()))
-                    && (!crate::gateway::tool_usage::handles(name)
+                    && (!(crate::gateway::session_storage::handles(name)
+                        || crate::gateway::tool_usage::handles(name))
                         || principal.as_ref().is_some_and(|p| p.admin))
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
@@ -1989,6 +1996,7 @@ async fn handle_connection(
                             && matches!(
                                 method.as_str(),
                                 "sessions.list"
+                                    | "sessions.search"
                                     | "sessions.subscribe"
                                     | "sessions.describe"
                                     | "sessions.patch"
@@ -2140,6 +2148,20 @@ async fn handle_connection(
                                         .filter(|guard| guard.auth == settings.auth)
                                 })
                                 .await
+                        } else if crate::gateway::session_storage::handles(&method) {
+                            state
+                                .rpc
+                                .session_storage_status(
+                                    &req,
+                                    subscriptions.principal.as_ref(),
+                                    || {
+                                        live_settings
+                                            .try_lock()
+                                            .ok()
+                                            .filter(|guard| guard.auth == settings.auth)
+                                    },
+                                )
+                                .await
                         } else if crate::gateway::tool_usage::handles(&method) {
                             state
                                 .rpc
@@ -2237,6 +2259,25 @@ async fn handle_connection(
                                 .await
                         } else if wire == Wire::V4 && method == "sessions.list" {
                             state.rpc.list_with_pins(&req, &pins).await
+                        } else if wire == Wire::V4 && method == "sessions.search" {
+                            let page = state.rpc.search_page(&req, &pins, search_lines).await;
+                            // Membership can change while acquiring the transcript lock.
+                            // Never send a stale list, count or snippet after personal pin edits.
+                            if viewing_pins
+                                && req.params.get("scope").is_some()
+                                && matches!(page, RpcDispatchOutcome::Handled(_))
+                            {
+                                let current = session_pins::View::for_client(
+                                    state.profiles.as_ref(),
+                                    subscriptions.principal.as_ref(),
+                                    control_read_only,
+                                    &req.params,
+                                )
+                                .await;
+                                pins.validate_search_page(current, page)
+                            } else {
+                                page
+                            }
                         } else {
                             state.rpc.handle_request(&req).await
                         };
@@ -2250,6 +2291,7 @@ async fn handle_connection(
                             || crate::gateway::local_profiles::handles(&method)
                             || crate::gateway::local_chat::audit::handles(&method)
                             || crate::gateway::catalog_reads::handles(&method)
+                            || crate::gateway::session_storage::handles(&method)
                             || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
                             || session_card::handles(&method)
@@ -2260,6 +2302,7 @@ async fn handle_connection(
                                 "chat.predict"
                                     | "sessions.title.prepare"
                                     | "sessions.describe"
+                                    | "sessions.search"
                                     | "system.info"
                             ))
                             && live_settings.lock().await.auth != settings.auth
@@ -2569,7 +2612,8 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
     {
         return Some("requires signed local operator".into());
     }
-    if crate::gateway::tool_usage::handles(method)
+    if (crate::gateway::session_storage::handles(method)
+        || crate::gateway::tool_usage::handles(method))
         && (wire != Wire::V4 || role != "operator" || !has_scope(scopes, ADMIN_SCOPE))
     {
         return Some("requires signed v4 operator.admin scope".into());
@@ -3098,6 +3142,8 @@ mod tests {
             ("users.setAvatar", "operator.read"),
             ("audit.list", "operator.read"),
             ("audit.activity.list", "operator.read"),
+            ("audit.run.inspect", "operator.read"),
+            ("sessions.storage.status", "operator.admin"),
             ("toolUsage.status", "operator.admin"),
             ("toolUsage.import", "operator.admin"),
             ("toolUsage.reset", "operator.admin"),

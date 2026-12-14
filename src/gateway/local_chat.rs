@@ -1044,8 +1044,14 @@ pub(super) fn install(
             .chain(std::iter::once(&row))
             .cloned()
             .collect::<Vec<_>>();
-        persist_session_store_disk_state(path, &rows, &runtime.groups, &runtime.usage)
-            .map_err(|_| "cannot save local transcript")?;
+        persist_session_store_disk_state(
+            path,
+            &rows,
+            &runtime.groups,
+            &runtime.usage,
+            &runtime.installed,
+        )
+        .map_err(|_| "cannot save local transcript")?;
     }
     entries.insert(row.key.clone(), row);
     Ok(())

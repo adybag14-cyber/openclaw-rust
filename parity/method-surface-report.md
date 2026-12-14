@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 248
+- Rust method count: 250
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 248
-- Shared methods: 204
-- Coverage vs upstream: 36.43%
+- Rust method count: 250
+- Shared methods: 206
+- Coverage vs upstream: 36.79%
 
 ### Missing In Rust
 
@@ -30,7 +30,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `artifacts.list`
 - `attach.grant`
 - `attach.revoke`
-- `audit.run.inspect`
 - `backup.recordOutcome`
 - `backup.status`
 - `board.action`
@@ -252,7 +251,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.steerActive`
 - `sessions.steerTarget`
 - `sessions.storage.run`
-- `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
 - `skills.curator.pin`
@@ -428,9 +426,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 248
-- Shared methods: 215
-- Coverage vs upstream: 36.63%
+- Rust method count: 250
+- Shared methods: 217
+- Coverage vs upstream: 36.97%
 
 ### Missing In Rust
 
@@ -444,7 +442,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `assistant.media.get`
 - `attach.grant`
 - `attach.revoke`
-- `audit.run.inspect`
 - `backup.recordOutcome`
 - `backup.status`
 - `board.action`
@@ -678,7 +675,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.steerActive`
 - `sessions.steerTarget`
 - `sessions.storage.run`
-- `sessions.storage.status`
 - `sessions.trajectoryArchive.ack`
 - `sessions.trajectoryArchive.status`
 - `skills.curator.pin`

@@ -39,6 +39,8 @@ const groups = {
   "direct-fixture:": ["ModelsList","SessionsCreate"],
   "discovery-fixture:": ["ModelsList", "ModelsList", "ToolsCatalog", "ToolsEffective"],
   "session-fixture:": ["SessionsCreate", "SessionRowSchema", "SessionsSearch", "SessionsSearch"],
+  "session-search-roster-case:": ["SessionsSearch", "SessionsSearch", "SessionsSearch"],
+  "session-search-cap-case:": ["SessionsSearch", "SessionsSearch", "SessionsSearch"],
   "chat-fixture:": ["ChatMessageGet","ChatMessageGet","ChatHistoryCursor","ChatHistoryCursor","ChatHistoryCursor"],
   "typing-fixture:": ["SessionTyping","SessionTypingEventSchema","SessionTyping","SessionTypingEventSchema"],
   "reaction-fixture:": ["SessionReactionsSet","SessionReactionsList","SessionReactionsSet","SessionReactionEventSchema"],
@@ -50,10 +52,12 @@ const groups = {
   "document-preview-fixture:": ["SessionsFilesPreview","SessionsFilesPreview"],
   "cron-history-fixture:": Array(3).fill("CronHistory"),
   "cron-fixture:": ["CronScratchSet","CronScratchGet","CronScratchSet","CronScratchSet","CronScratchGet"],
+  "file-browser-fixture:": Array(8).fill("SessionsFilesList"),
   "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],
   "batch-fixture:": ["SessionsPatchMany","SessionRowSchema","SessionsPatchMany","SessionRowSchema"],
   "users-fixture:": ["UsersSelf","UsersSetDisplayName","UsersList","UsersPrefsSet","UsersPrefsSet","UsersPrefsGet","UsersPersonalFileGet","UsersPersonalFileSet","UsersPersonalFileGet"],
   "projects-fixture:": ["ProjectsRegister","ProjectsRegister","ProjectsRename","ProjectsList","ProjectsRemove"],
+  "session-census-fixture:": ["SessionsStorageStatus","SessionsStorageStatus","SessionsStorageStatus"],
   "local-avatar-fixture:": ["UsersSetAvatar","UsersSelf","UsersList"],
   "config-fixture:": ["ConfigSchemaResponseSchema","ConfigSchemaLookup","ConfigSchemaLookup"],
 };
@@ -94,6 +98,10 @@ for (const input of inputs) {
   assert(contracts.Value.Check(contracts.UsersSetAvatarParamsSchema,{profileId:avatar.profile.id,mime:"image/png",avatarBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}));
   assert.equal(avatar.avatarRevision,"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460-png");
   assert.deepEqual(avatar.profile,latest.profile);
+  assert(contracts.Value.Check(contracts.SessionsStorageParamsSchema,{}));
+  for (const input of [{run:true},{storePath:"local"},{agentId:"main"},null,[]]){
+    assert(!contracts.Value.Check(contracts.SessionsStorageParamsSchema,input));
+  }
   const storage=one("storage-metadata-example:");
   assert(contracts.Value.Check(contracts.StorageLocationsListParamsSchema,{}));
   assert(!contracts.Value.Check(contracts.StorageLocationsListParamsSchema,{probe:true}));
@@ -116,6 +124,13 @@ for (const input of inputs) {
     assert(contracts.Value.Check(result,page),"local audit projection");
   }
   console.log("Validated both local run audit requests and eight-event pages");
+  const inspections=one("local-run-inspection:");
+  assert.equal(inspections.length,4);
+  for(const [params,output] of inspections) {
+    assert(contracts.Value.Check(contracts.AuditRunInspectParamsSchema,params),"inspection selector");
+    assert(contracts.Value.Check(contracts.AuditRunInspectResultSchema,output),"inspection projection");
+  }
+  console.log("Validated local run/execution selectors and known/unknown admission views");
   const usageForms=one("usage-methods-fixture:");
   assert.equal(usageForms.length,3);
   const usageParams={"toolUsage.status":contracts.ToolUsageStatusParamsSchema,

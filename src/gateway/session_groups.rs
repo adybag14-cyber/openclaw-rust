@@ -370,6 +370,7 @@ pub(super) fn save(
             &rows.values().cloned().collect::<Vec<_>>(),
             groups,
             &state.usage,
+            &state.installed,
         )
         .map_err(|_| RpcDispatchOutcome::internal_error("could not save group catalog"))?;
     }

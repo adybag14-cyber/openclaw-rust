@@ -176,7 +176,7 @@ impl Observation {
     }
 }
 
-fn hex64(v: &str) -> bool {
+pub(super) fn hex64(v: &str) -> bool {
     v.len() == 64
         && v.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
@@ -634,6 +634,7 @@ impl RpcDispatcher {
                     &snapshot,
                     &runtime.groups,
                     &next,
+                    &runtime.installed,
                 )
                 .map_err(|_| unavailable())?;
             }

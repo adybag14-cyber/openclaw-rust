@@ -34,6 +34,7 @@ tests=(
   "gateway::session_batch::tests::"
   "gateway::session_catalog::tests::"
   "gateway::session_files::tests::"
+  "gateway::session_storage::tests::"
   "gateway::session_list::tests::"
   "gateway::session_streams::tests::"
   "gateway::session_branches::tests::"

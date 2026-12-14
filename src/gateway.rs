@@ -26,6 +26,7 @@ mod session_groups;
 mod session_list;
 mod session_ops;
 pub(crate) mod session_pins;
+pub(crate) mod session_storage;
 pub(crate) mod session_streams;
 mod speech_personas;
 pub(crate) mod tool_usage;
@@ -400,6 +401,12 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.storage.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
                     name: "toolusage.status",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -437,6 +444,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "audit.activity.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "audit.run.inspect",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1931,6 +1944,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "tts.personas",
     "audit.list",
     "audit.activity.list",
+    "audit.run.inspect",
+    "sessions.storage.status",
     "toolUsage.status",
     "toolUsage.import",
     "toolUsage.reset",
@@ -2486,11 +2501,13 @@ impl RpcDispatcher {
             // Reject locally rather than delegating to the fallback dispatcher.
             "storage.locations.list"
             | "tts.personas"
+            | "sessions.storage.status"
             | "toolusage.status"
             | "toolusage.import"
             | "toolusage.reset"
             | "audit.list"
-            | "audit.activity.list" => {
+            | "audit.activity.list"
+            | "audit.run.inspect" => {
                 RpcDispatchOutcome::bad_request("requires a signed v4 operator")
             }
             "system.info" => {
@@ -27251,8 +27268,10 @@ fn persist_session_store_disk_state(
     entries: &[SessionEntry],
     groups: &session_groups::Catalog,
     usage: &tool_usage::State,
+    installed: &session_storage::Installed,
 ) -> Result<(), SessionRegistryError> {
     if session_store_path_is_memory(path) {
+        installed.clear();
         return Ok(());
     }
     let mut values = entries.to_vec();
@@ -27272,7 +27291,9 @@ fn persist_session_store_disk_state(
     })?;
     crate::atomic_snapshot::replace(Path::new(path), payload.as_bytes()).map_err(|err| {
         SessionRegistryError::Invalid(format!("failed to install session snapshot: {err}"))
-    })
+    })?;
+    installed.published(payload.len(), entries);
+    Ok(())
 }
 
 fn channel_runtime_store_path_is_memory(path: &str) -> bool {
@@ -27594,6 +27615,7 @@ enum SessionRegistryError {
 #[derive(Debug, Clone)]
 struct SessionRuntimeState {
     store_path: String,
+    installed: session_storage::Installed,
     groups: session_groups::Catalog,
     usage: tool_usage::State,
 }
@@ -27678,6 +27700,7 @@ impl SessionRegistry {
             entries: Mutex::new(HashMap::new()),
             runtime: Mutex::new(SessionRuntimeState {
                 store_path: SESSION_STORE_PATH.to_owned(),
+                installed: session_storage::Installed::default(),
                 groups: session_groups::Catalog::default(),
                 usage: tool_usage::State::default(),
             }),
@@ -27715,7 +27738,13 @@ impl SessionRegistry {
         loaded.usage.validate()?;
         let mut entries_guard = self.entries.lock().await;
         // Publish path, catalog and rows together only after successful I/O.
-        persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups, &loaded.usage)?;
+        persist_session_store_disk_state(
+            &path,
+            &loaded.entries,
+            &loaded.groups,
+            &loaded.usage,
+            &runtime_guard.installed,
+        )?;
         runtime_guard.store_path = path;
         runtime_guard.groups = loaded.groups;
         runtime_guard.usage = loaded.usage;
@@ -27738,12 +27767,19 @@ impl SessionRegistry {
         }
         let entries = self.entries.lock().await;
         let rows = entries.values().cloned().collect::<Vec<_>>();
-        let _ = persist_session_store_disk_state(
+        if persist_session_store_disk_state(
             &runtime.store_path,
             &rows,
             &runtime.groups,
             &runtime.usage,
-        );
+            &runtime.installed,
+        )
+        .is_err()
+        {
+            // This path has already modified memory and cannot roll it
+            // back. Do not report a healthy snapshot until a later flush.
+            runtime.installed.clear();
+        }
     }
 
     async fn record_decision(&self, request: &ActionRequest, decision: &Decision) {

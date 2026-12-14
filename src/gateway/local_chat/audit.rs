@@ -3,6 +3,9 @@
 //! The public references are never the caller's idempotency key.
 use super::*;
 
+#[path = "audit_inspect.rs"]
+mod inspection;
+
 const MAX_SAFE: u64 = (1 << 53) - 1;
 const RETAIN: u64 = 30 * 24 * 60 * 60_000;
 
@@ -41,8 +44,10 @@ impl Counters {
             return None;
         }
         self.0.entry(owner.to_owned()).or_default();
+        let start = self.tick(owner, at)?;
         Some(Marks {
-            start: self.tick(owner, at)?,
+            start,
+            admission: inspection::Admission::register(owner, start.sequence),
             end: None,
             store: Sha256::digest(store.as_bytes()).into(),
         })
@@ -71,6 +76,7 @@ impl Counters {
 
 pub(super) struct Marks {
     start: Tick,
+    admission: inspection::Admission,
     end: Option<(Tick, Phase)>,
     store: [u8; 32],
 }
@@ -113,7 +119,7 @@ fn unavailable() -> RpcDispatchOutcome {
 pub(crate) fn handles(method: &str) -> bool {
     matches!(
         normalize(method).as_str(),
-        "audit.list" | "audit.activity.list"
+        "audit.list" | "audit.activity.list" | "audit.run.inspect"
     )
 }
 
@@ -233,6 +239,62 @@ impl Record {
     }
 }
 
+fn read_boundary(owner: &str, ledger: &Ledger, store: &str) -> ResultPage<[u8; 32]> {
+    if ledger.closed
+        || owner.is_empty()
+        || store.is_empty()
+        || (!ledger.audit.0.contains_key(owner)
+            && ledger.runs.values().any(|run| run.owner == owner))
+    {
+        return Err(unavailable());
+    }
+    Ok(Sha256::digest(store.as_bytes()).into())
+}
+
+fn visible<'a>(
+    run: &'a Run,
+    owner: &str,
+    boundary: &[u8; 32],
+    rows: &HashMap<String, SessionEntry>,
+) -> Option<&'a Marks> {
+    if run.owner != owner {
+        return None;
+    }
+    let marks = run.audit.as_ref()?;
+    if marks.store != *boundary {
+        return None;
+    }
+    let row = rows.get(&run.key)?;
+    (row.session_id == run.session_id && session_files::live(row, &run.key)).then_some(marks)
+}
+
+enum Selection {
+    List(Filter),
+    Inspect(inspection::Lookup),
+}
+
+impl Selection {
+    fn decode(req: &RpcRequestFrame) -> ResultPage<Self> {
+        match normalize(&req.method).as_str() {
+            "audit.run.inspect" => inspection::Lookup::decode(req).map(Self::Inspect),
+            _ => Filter::decode(req).map(Self::List),
+        }
+    }
+    fn at(
+        &self,
+        owner: &str,
+        ledger: &Ledger,
+        store: &str,
+        rows: &HashMap<String, SessionEntry>,
+        now: u64,
+    ) -> ResultPage<Value> {
+        match self {
+            Self::List(f) => f.at(owner, ledger, store, rows, now),
+            Self::Inspect(query) => query.at(owner, ledger, store, rows, now),
+        }
+    }
+}
+
 impl Filter {
     #[cfg(test)]
     fn page(
@@ -252,26 +314,14 @@ impl Filter {
         rows: &HashMap<String, SessionEntry>,
         now: u64,
     ) -> ResultPage<Value> {
-        if ledger.closed || owner.is_empty() || store.is_empty() {
-            return Err(unavailable());
-        }
-        if !ledger.audit.0.contains_key(owner) && ledger.runs.values().any(|run| run.owner == owner)
-        {
-            return Err(unavailable());
-        }
-        let boundary: [u8; 32] = Sha256::digest(store.as_bytes()).into();
+        let boundary = read_boundary(owner, ledger, store)?;
         let mut records = Vec::new();
         let first = self.first.max(now.saturating_sub(RETAIN));
-        for run in ledger.runs.values().filter(|r| r.owner == owner) {
-            let Some(marks) = &run.audit else { continue };
-            if marks.store != boundary
-                || self.session_key.as_ref().is_some_and(|key| *key != run.key)
-            {
+        for run in ledger.runs.values() {
+            let Some(marks) = visible(run, owner, &boundary, rows) else {
                 continue;
-            }
-            if !rows.get(&run.key).is_some_and(|row| {
-                row.session_id == run.session_id && session_files::live(row, &run.key)
-            }) {
+            };
+            if self.session_key.as_ref().is_some_and(|key| *key != run.key) {
                 continue;
             }
             let reference = opaque(owner, marks.start.sequence);
@@ -331,7 +381,7 @@ impl LocalChat {
         if !signed {
             return invalid();
         }
-        let filter = match Filter::decode(req) {
+        let filter = match Selection::decode(req) {
             Ok(f) => f,
             Err(error) => return error,
         };
@@ -557,10 +607,130 @@ mod tests {
         assert!(!collect(&json!({"agents":{"ownership":{}}})));
         assert!(!collect(&json!({"gateway":{"roles":{"definitions":{}}}})));
     }
+    #[test]
+    fn inspection_binds_both_views_to_the_same_real_admission() {
+        let mut ledger = Ledger::default();
+        let row = row();
+        let mut rows = HashMap::from([(row.key.clone(), row.clone())]);
+        let id = "caller-secret-never-the-handle";
+        begin(&mut ledger, &row, OWNER, id, 131);
+        let page = view("audit.activity.list", json!({}))
+            .page(OWNER, &ledger, STORE, &rows)
+            .unwrap();
+        let run_id = page["events"][0]["runId"].clone();
+        let run = json!({"runId":run_id,"decisionLimit":1,"executionLimit":1});
+        let query = |p: Value| Selection::decode(&frame("audit.run.inspect", p)).unwrap();
+        let select = query(run.clone());
+        let known = select.at(OWNER, &ledger, STORE, &rows, 168).unwrap();
+        let execution_id = known["run"]["executionId"].clone();
+        let exact = json!({"executionId":execution_id,"decisionLimit":100});
+        let exact_select = query(exact.clone());
+        let context = &known["identity"]["context"];
+        assert_eq!(known["run"]["status"], "known");
+        assert_eq!(known["run"]["runId"], run_id);
+        assert_eq!(context["createdAt"], 131);
+        assert_ne!(context["contextId"], execution_id);
+        assert_eq!(known["coverage"]["state"], "unattributed");
+        assert_eq!(
+            known["decisionDisplays"][0]["decision"]["outcome"],
+            "not-applicable"
+        );
+        assert_eq!(
+            known["decisionDisplays"][0]["enforcement"]["policyCount"],
+            0
+        );
+        assert!(known.get("decisions").is_none());
+        for secret in [id, OWNER, SESSION, STORE, &row.session_id] {
+            assert!(!known.to_string().contains(secret));
+        }
+        finish(&mut ledger, id, Status::Failed, 192, true);
+        let detail = exact_select.at(OWNER, &ledger, STORE, &rows, 204).unwrap();
+        assert_eq!(known, detail);
+        let absent = select
+            .at("other-owner", &ledger, STORE, &rows, 198)
+            .unwrap();
+        let absent_exact = exact_select
+            .at("other-owner", &ledger, STORE, &rows, 198)
+            .unwrap();
+        assert_eq!(absent["run"]["status"], "unknown");
+        assert_eq!(absent_exact["run"]["status"], "unknown");
+        assert_eq!(absent["decisionDisplays"], json!([]));
+        assert!(absent["run"].get("executionId").is_none());
+        assert!(absent_exact["run"].get("runId").is_none());
+        for (owner, store, now) in [
+            (OWNER, "changed", 198),
+            (OWNER, STORE, 130),
+            (OWNER, STORE, 132 + RETAIN),
+        ] {
+            assert_eq!(
+                select.at(owner, &ledger, store, &rows, now).unwrap(),
+                absent
+            );
+            assert_eq!(
+                exact_select.at(owner, &ledger, store, &rows, now).unwrap(),
+                absent_exact
+            );
+        }
+        assert_eq!(
+            select
+                .at(OWNER, &ledger, STORE, &rows, 131 + RETAIN)
+                .unwrap(),
+            known
+        );
+        rows.get_mut(SESSION).unwrap().session_id.push('x');
+        assert_eq!(
+            select.at(OWNER, &ledger, STORE, &rows, 198).unwrap(),
+            absent
+        );
+        rows.insert(SESSION.to_owned(), row);
+        rows.get_mut(SESSION).unwrap().spawned_by = Some("nonlocal".to_owned());
+        assert_eq!(
+            exact_select.at(OWNER, &ledger, STORE, &rows, 198).unwrap(),
+            absent_exact
+        );
+        ledger.audit.disconnect(OWNER);
+        assert!(select.at(OWNER, &ledger, STORE, &rows, 198).is_err());
+        println!(
+            "local-run-inspection:{}",
+            json!([
+                [run, known],
+                [exact, detail],
+                [run, absent],
+                [exact, absent_exact]
+            ])
+        );
+    }
+
+    #[test]
+    fn inspection_only_accepts_issued_reference_formats_and_local_single_pages() {
+        let run = opaque(OWNER, 1);
+        let admission = inspection::Admission::register(OWNER, 1);
+        let id = admission.execution_id();
+        for bad in [
+            json!({}),
+            json!({"runId":run,"executionId":id}),
+            json!({"runId":null}),
+            json!({"runId":"raw idempotency key"}),
+            json!({"executionId":run}),
+            json!({"runId":id}),
+            json!({"runId":run,"owner":"x"}),
+            json!({"executionId":id,"executionLimit":1}),
+            json!({"runId":run,"executionLimit":0}),
+            json!({"runId":run,"executionLimit":51}),
+            json!({"runId":run,"decisionLimit":0}),
+            json!({"executionId":id,"decisionLimit":101}),
+            json!({"runId":run,"decisionCursor":"1"}),
+            json!({"runId":run,"executionCursor":"1"}),
+            json!({"runId":run,"decisionLimit":false}),
+        ] {
+            assert!(Selection::decode(&frame("audit.run.inspect", bad)).is_err());
+        }
+    }
+
     #[tokio::test]
-    async fn connectionless_dispatch_rejects_both_private_projections() {
+    async fn connectionless_dispatch_rejects_private_projections() {
         let rpc = RpcDispatcher::new();
-        for method in ["audit.list", "audit.activity.list"] {
+        for method in ["audit.list", "audit.activity.list", "audit.run.inspect"] {
             let req = frame(method, json!({}));
             assert!(matches!(
                 rpc.handle_request(&req).await,
