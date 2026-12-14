@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Highlights
+- Choose and import local profile palettes; validate appearance values and send private preference change notices after an atomic save.
+- Create, dismiss and inspect private task suggestions. Explicit administrator acceptance can admit one ordinary turn to the same local session; no worktree or cloud execution.
 - Ask, wait for, list and resolve ordinary private questions over signed protocol-4 connections. Reuse the same socket during a wait; keep secret input and resource-binding requests unsupported.
 - Archive and resume idle, generation-bound local conversations. Keep archive visibility distinct from access. Report viewer declarations only to the same signed device.
 - Author private text skills through bounded, resumable ZIP upload and integrity-checked commit. Never extract paths, activate or install a bundle.

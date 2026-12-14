@@ -6,13 +6,14 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 struct Seen {
     connected: u64,
     activity: Option<u64>,
     watched: Vec<String>,
     updates: watch::Sender<u64>,
+    notices: broadcast::Sender<Arc<Value>>,
 }
 type Devices = BTreeMap<String, BTreeMap<String, Seen>>;
 #[derive(Clone, Default)]
@@ -38,6 +39,7 @@ impl Registry {
                 activity: None,
                 watched: vec![],
                 updates: watch::channel(0).0,
+                notices: broadcast::channel(32).0,
             },
         );
         Some(Peer {
@@ -47,6 +49,59 @@ impl Registry {
         })
     }
 }
+// Same signed device only. No preference values go over this channel;
+// a receiver that cannot keep up reconnects to fetch a current snapshot.
+impl Registry {
+    pub(super) fn preferences_changed(&self, owner: &str, keys: Vec<&str>) {
+        if !keys.is_empty() {
+            self.notify(
+                owner,
+                "users.prefs.changed",
+                json!({"profileId":owner,"keys":keys}),
+            );
+        }
+    }
+    fn notify(&self, owner: &str, name: &str, payload: Value) {
+        let Ok(record) = self.0.lock() else {
+            return;
+        };
+        let Some(peers) = record.get(owner) else {
+            return;
+        };
+        let frame = Arc::new(json!({"type":"event","event":name,"payload":payload}));
+        for seen in peers.values() {
+            let _ = seen.notices.send(frame.clone());
+        }
+    }
+}
+impl Peer {
+    pub(super) fn profile(&self) -> &str {
+        &self.owner
+    }
+    pub(super) fn task_notice(&self, payload: Value) {
+        self.registry
+            .notify(&self.owner, "task.suggestion", payload);
+    }
+    pub(crate) fn watch_notices(&self) -> Option<broadcast::Receiver<Arc<Value>>> {
+        let record = self.registry.0.lock().ok()?;
+        Some(
+            record
+                .get(&self.owner)?
+                .get(&self.connection)?
+                .notices
+                .subscribe(),
+        )
+    }
+}
+pub(crate) async fn next_notice(
+    rx: &mut Option<broadcast::Receiver<Arc<Value>>>,
+) -> Option<Arc<Value>> {
+    match rx {
+        Some(queue) => queue.recv().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
 impl Drop for Peer {
     fn drop(&mut self) {
         let Ok(mut record) = self.registry.0.lock() else {

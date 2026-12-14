@@ -7,10 +7,10 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 185 / 584 | 174 / 557 |
-| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 185 / 587 | 174 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 193 / 584 | 182 / 557 |
+| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 193 / 587 | 182 / 560 |
 
-These are exact-name intersections with 218 registered local routes, up from
+These are exact-name intersections with 226 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
@@ -18,7 +18,7 @@ unadvertised methods from the public list. Earlier snapshots used a different
 surface. Do not interpret a changed denominator as removed Rust handlers.
 Compared with the previous 27bc906 snapshot, ae9d98c changes no core
 names, scope, introduction or visibility fields in the extracted registry.
-This pass adds five overlapping routes. **402** core names and **386**
+This pass adds thirteen overlapping routes. **394** core names and **378**
 advertised names at the main pin still have no local counterpart.
 The two figures overlap and must not be added together.
 
@@ -107,7 +107,72 @@ not be accessible by group or other users. Link paths are refused.
   not enter the ordinary agent workspace.
 - The file holds at most 64 device profiles and 4 MiB total. A new device
   key creates a different identity. This is not a migration of an upstream
-  account database. Cross-device sync and preference notifications are absent.
+  account database. Cross-device sync is not supported.
+
+### Local themes and preference events
+
+When redistributing binaries, include the [upstream MIT notice](manifest/openclaw-LICENSE.txt)
+for the embedded theme definitions. The parity runtime image installs it
+under /usr/share/doc/openclaw-agent-rs/.
+
+When signed local profiles are enabled, `themes.list` and `themes.get`
+return the eleven upstream built-in descriptors and this profile's
+imported palettes. `themes.set` and `themes.import` require
+`operator.write` or administrator scope. Use an unqualified local ID
+when importing and `user/<id>` to select it. For example, set
+`{"id":"knot","mode":"dark","appearance":{"accent":"#34a7eb"}}`.
+Pass `null` to clear an override. Profile defaults are Claw and system
+mode. Unsupported explicit modes are rejected; a switch to a
+single-mode palette can move an incompatible retained mode.
+
+The Rust gateway stores normalized, inert definitions (4 KiB each) in
+the same atomic device-profile store as preferences. It does not
+execute plugins, parse arbitrary CSS, fetch artwork, discover additional
+themes, configure a system-wide theme or render a UI. Existing profile
+limits still apply. Generic preference writes cannot author definitions
+or bypass the writer requirement for appearance changes. Successful
+changes publish `users.prefs.changed` with the affected keys, never
+their values, only to active readers of the same signed profile.
+Re-fetch preferences after reconnect. No-op or failed writes do not
+produce false notifications.
+
+The descriptor catalogue and token rules derive from OpenClaw's MIT
+licensed `packages/gateway-protocol/src/theme*.ts`. See
+[upstream attribution](manifest/openclaw-LICENSE.txt). The replay
+checks actual returned metadata against the bundled `BUILTIN_THEMES`,
+normalizes a palette through upstream code, and compares accepted and
+rejected token and ID cases. On these pins the theme results themselves
+are TypeScript-only, not covered by a result TypeBox schema.
+
+### Local task suggestions
+
+`taskSuggestions.create`, `list`, `dismiss`, and `accept` are distinct
+from the existing per-message `session.suggestions.*` API. They use a
+volatile, signed-device inbox. Listing requires read scope, creation
+and dismissal require write, and accepting requires admin and explicitly
+configured **loopback** chat. The source must be an existing unarchived
+main-agent chat. An absolute cwd is descriptive metadata only; this
+gateway does not open it or create a process. No worktree, cloud
+profile, project launch, script execution, or channel delivery is
+supported. The default upstream worktree mode is deliberately rejected.
+
+Acceptance requires `{"taskId":"...","mode":"session"}`. The prompt
+is submitted through ordinary local chat admission against the same
+session ID and store. Only an idle session and a valid text turn of
+at most 12,000 characters are eligible; this path never interrupts an
+existing turn. A rejected admission stays pending. The receipt means
+the turn was admitted, not that the provider completed it. Concurrent
+and repeated accepts of a retained task return its original key
+without another turn. The terminal chat event belongs to the submitting
+connection. Inspect normal session history after reconnect.
+
+The queue retains at most 100 records and 2 MiB of serialized
+suggestions across devices. It evicts the caller's oldest dismissed,
+then accepted, then pending items, not another profile's work. If the
+remaining space belongs to other devices it refuses the request.
+`task.suggestion` creation and resolution notices are private to that
+profile. A stale source or generation is discarded on the next
+operation. Suggestions do not survive server restart.
 
 ### Find a local conversation again
 
@@ -621,7 +686,26 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/build-scoreboard.ps1
 ```
 
+### December 14 themes and task suggestions
+
+The Windows GNU Rust 1.83.0 test executables passed **540 default** and
+**544 SQLite** tests. Each excludes two opt-ins. We ran the real upstream
+GatewayClient opt-in separately on both profiles and both pinned revisions;
+no live-provider test was run. The admin scenario submits two concurrent
+accept requests, checks that only one is admitted and inspects the one
+additional prompt received by the loopback HTTP model fixture.
+
+For each profile a 119-test subset produced 13 wire samples plus 144 RPC
+result/event samples. For both trusted checkouts the harness also compared
+39 appearance preferences, five theme requests, all 11 bundled themes,
+37 token values, 15 IDs, and the results of 103 insertions including three
+retained queues from the upstream task-suggestion registry. These are
+protocol fixtures and bounded local behavior checks, **not** feature
+parity with every plugin, channel, destination or storage backend.
+
 ### December 14 question checkpoint
+
+This earlier measurement refers to [f5d3f5a](https://github.com/adybag14-cyber/openclaw-rust/commit/f5d3f5a71c6995bc349bee937e8d91c2620647ea), before themes and task suggestions.
 
 Using Windows GNU Rust 1.83.0, the SQLite test executable passed 537 tests.
 Two opt-ins were excluded from that run. The real upstream gateway-client

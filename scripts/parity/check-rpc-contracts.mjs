@@ -8,6 +8,11 @@ const [, , log, ...inputs] = process.argv;
 assert(log && inputs.length, "usage: node check-rpc-contracts.mjs LOG SCHEMA.mjs ...");
 const lines = readFileSync(log,"utf8").split(/\r?\n/u);
 const groups = {
+  "theme-prefs-fixture:": ["UsersPrefsChangedEventSchema","UsersPrefsGet"],
+  "task-queue-fixture:": ["TaskSuggestionsCreate","TaskSuggestionEventSchema","TaskSuggestionsCreate",
+    "TaskSuggestionsList","TaskSuggestionsList","TaskSuggestionsDismiss","TaskSuggestionsDismiss","TaskSuggestionEventSchema",
+    "TaskSuggestionsDismiss","TaskSuggestionsList","TaskSuggestionEventSchema"],
+  "task-accept-fixture:": ["TaskSuggestionsCreate","TaskSuggestionsAccept","TaskSuggestionsAccept","TaskSuggestionEventSchema","TaskSuggestionsDismiss"],
   "questions-fixture:": ["QuestionRequest","QuestionRequestedEventSchema","QuestionList","QuestionResolve","QuestionResolvedEventSchema","QuestionWaitAnswer","QuestionGet"],
   "question-time-fixture:": ["QuestionWaitAnswer","QuestionResolvedEventSchema","QuestionResolve"],
   "viewer-fixture:": ["SessionsViewerPresenceSet","EventFrameSchema","PresenceEntrySchema","SessionsViewerPresenceSet","SessionsViewerPresenceSet"],
@@ -54,6 +59,75 @@ for (const input of inputs) {
     }
   }
   console.log("Validated",count,"RPC result samples against",input);
+
+  // Theme responses are TS-only on these pins. Validate the actual request
+  // schemas and compare the returned content to independent upstream code.
+  const one=marker=>{
+    const found=lines.filter(line=>line.includes(marker));
+    assert.equal(found.length,1,marker);
+    return JSON.parse(found[0].split(marker)[1]);
+  };
+  const {requests: actions,results}=one("themes-fixture:");
+  assert.equal(actions.length,5);
+  for (const [i,name] of ["List","Set","Import","Get","Set"].entries()){
+    const schema=contracts["Themes"+name+"ParamsSchema"];
+    assert(schema && contracts.Value.Check(schema,actions[i]),"theme request: "+name);
+  }
+  const [catalog,selected,imported,inspected,restored]=results;
+  assert.deepEqual(catalog.themes,contracts.BUILTIN_THEMES);
+  assert.deepEqual(catalog.theme,contracts.BUILTIN_THEMES.find(t=>t.id==="claw"));
+  assert.deepEqual(selected.theme,contracts.BUILTIN_THEMES.find(t=>t.id==="knot"));
+  const normalized=contracts.normalizeThemeDefinition(actions[2].definition);
+  assert.deepEqual(imported.definition,normalized);
+  assert.deepEqual(inspected.definition,normalized);
+  assert.deepEqual(restored.current,catalog.current);
+  const fixture=one("theme-palette-fixture:");
+  assert.deepEqual(contracts.normalizeThemeDefinition(fixture.input),fixture.normalized);
+  assert(fixture.cases.length>=36);
+  for(const [key,value,expected] of fixture.cases){
+    const input=structuredClone(fixture.input);
+    input.dark[key]=value;
+    let outcome;
+    try {contracts.normalizeThemeDefinition(input);outcome=true;} catch {outcome=false;}
+    assert.equal(outcome,expected,"theme token: "+key+"="+value);
+  }
+  const ids=one("theme-ids-fixture:");
+  assert(ids.length>=15);
+  for(const [id,expected] of ids) assert.equal(contracts.isThemeId(id),expected,"theme id: "+id);
+  const preferences=one("theme-preferences-fixture:");
+  assert(preferences.length>=39);
+  for(const [key,value,expected] of preferences) {
+    assert.deepEqual(contracts.normalizeUiAppearancePreference(key,value) ?? null,expected,key+": "+value);
+  }
+  console.log("Validated",preferences.length,"appearance preferences");
+  console.log("Validated 5 theme requests,",catalog.themes.length,"builtins,",fixture.cases.length,"tokens and",ids.length,"ids");
+
+  // Use the real upstream in-memory task registry, not a local copy of
+  // eviction policy. Random IDs and wall-clock stamps are deliberately
+  // ignored here and exercised via the response schemas above instead.
+  const retention=one("task-retention-fixture:");
+  assert.equal(retention.length,3);
+  const reg=contracts.TaskRegistry;
+  const idsForTasks=[];
+  const createTask=i=>{
+    const row=reg.createTaskSuggestion({
+      title:" Item "+i+" ",prompt:"x".repeat(40),tldr:" Test ",cwd:"/sandbox",
+      sessionKey:"agent:main:main",agentId:"main"
+    });
+    assert.equal(row.status,"created");
+    idsForTasks.push(row.suggestion.id);
+    return row;
+  };
+  for(let i=0;i<100;i++)createTask(i);
+  assert.equal(reg.beginTaskSuggestionAcceptance(idsForTasks[7]).status,"claimed");
+  reg.completeTaskSuggestionAcceptance(idsForTasks[7],"agent:main:main");
+  assert.equal(reg.dismissTaskSuggestion(idsForTasks[9]),true);
+  for(let i=100;i<103;i++){
+    const row=createTask(i);
+    assert.deepEqual(row.evictedPendingSuggestions.map(s=>s.id),i===102?[idsForTasks[0]]:[]);
+    assert.deepEqual(reg.listTaskSuggestions({}).map(r=>r.title),retention[i-100]);
+  }
+  console.log("Matched 103 task insertions and three retained queues against the upstream registry");
   // Skill library results are TypeScript-only. Independently check
   // parameter schemas and the tree-v1 digest, not a nonexistent result schema.
   const skillLines=lines.filter(line=>line.includes("library-fixture:"));

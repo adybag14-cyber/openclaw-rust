@@ -1,5 +1,7 @@
 # OpenClaw Rust Rewrite Feature Audit
 
+> December 14, 2026: add scoped local theme management, preference notices and task suggestions. Only explicit session acceptance is supported; no worktrees, cloud workers or external actions.
+>
 > December 14, 2026: five ordinary question RPCs now have a verified-device inbox and concurrent waits. Secret and delegated requests remain unsupported.
 >
 > Historical checklist. See [modern gateway validation](parity/modern-gateway.md) for the current upstream comparison.

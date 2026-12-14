@@ -21,7 +21,7 @@ const aliases = Object.fromEntries(
     .map(key => ["@openclaw/" + key, resolve(packages, key, "src")]));
 const base = { bundle:true, platform:"node", format:"esm", nodePaths:[modules], alias:aliases };
 const schema = resolve(packages,"gateway-protocol/src/schema");
-const statements = ["frames", "questions", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-title", "sessions-row", "sessions-viewer-presence", "snapshot", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
+const statements = ["frames", "task-suggestions", "themes", "questions", "logs-chat", "cron", "config", "sessions", "sessions-catalog", "sessions-title", "sessions-row", "sessions-viewer-presence", "snapshot", "agents-workspace", "sessions-reactions", "sessions-suggestions", "model-catalog", "tools-catalog", "projects", "users"].map(file =>
   "export * from " + JSON.stringify("./" + file + ".ts") + ";");
 // Older releases place TypeBox definitions and build-generated checks
 // in one source. Import only the original schema expressions. No generated
@@ -46,6 +46,9 @@ if(existsSync(resolve(schema,"presence-schemas.ts"))){
   statements.push('import { NonEmptyString } from "./primitives.js";');
   statements.push(presence.slice(start,end));
 }
+statements.push('export { normalizeThemeDefinition, BUILTIN_THEMES, isThemeId } from "../theme.ts";');
+statements.push('export * as TaskRegistry from "../../../../src/gateway/task-suggestion-registry.ts";');
+statements.push('export { normalizeUiAppearancePreference } from "./ui-appearance-preferences.ts";');
 statements.push('export {Value} from "typebox/value";');
 statements.push('export {calculateUsageCost} from "../../../llm-core/src/usage-cost.ts";');
 await build({ ...base, outfile:resolve(output,pin+".mjs"),

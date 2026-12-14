@@ -1,6 +1,7 @@
 //! A signed local operator gets a device-local profile. This is deliberately
 //! not an email identity, SSO account, role grant, or owner impersonation.
 mod library;
+mod themes;
 use super::*;
 use session_feedback::Principal;
 use sha2::{Digest, Sha256};
@@ -19,6 +20,10 @@ pub(crate) fn handles(method: &str) -> bool {
         "users.self"
             | "users.list"
             | "users.setdisplayname"
+            | "themes.list"
+            | "themes.get"
+            | "themes.set"
+            | "themes.import"
             | "users.prefs.get"
             | "users.prefs.set"
             | "users.personalfile.get"
@@ -222,6 +227,7 @@ impl Store {
             if !next.valid() {
                 return Err(invalid());
             }
+            let online = self.online.clone();
             let path = self.path.clone();
             tokio::task::spawn_blocking(move || {
                 let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
@@ -234,6 +240,24 @@ impl Store {
                     _ => return Err(unavailable()),
                 }
                 crate::atomic_snapshot::replace(&path, &bytes).map_err(|_| unavailable())?;
+                // Publish only after the atomic write, while still holding the
+                // transaction lock. No false events on conflict or no-op.
+                let before = current.profiles.get(&id).map(|p| &p.prefs);
+                let after = &next.profiles[&id].prefs;
+                let mut changed = after
+                    .iter()
+                    .filter(|(k, v)| before.and_then(|prefs| prefs.get(*k)) != Some(*v))
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>();
+                if let Some(old) = before {
+                    changed.extend(
+                        old.keys()
+                            .filter(|k| !after.contains_key(*k))
+                            .map(String::as_str),
+                    );
+                }
+                changed.sort_unstable();
+                online.preferences_changed(&id, changed);
                 *current = next;
                 Ok(())
             })
@@ -255,6 +279,7 @@ enum Action {
     Acknowledge(String, u64, bool),
     Stale,
     Library(library::Request),
+    Theme(themes::Request),
 }
 
 fn only(p: &Value, keys: &[&str]) -> Checked<()> {
@@ -272,6 +297,7 @@ impl Action {
         let p = &req.params;
         let method = normalize(&req.method);
         let action = match method.as_str() {
+            m if m.starts_with("themes.") => Self::Theme(themes::Request::parse(m, p)?),
             m if m.starts_with("skills.library.") => Self::Library(library::Request::parse(m, p)?),
             "users.self" => {
                 only(p, &[])?;
@@ -322,7 +348,10 @@ impl Action {
                     }
                     Ok(values)
                 };
-                let changed = entries(&p["entries"])?;
+                let mut changed = entries(&p["entries"])?;
+                for (key, value) in &mut changed {
+                    themes::normalize_pref(key, value)?;
+                }
                 if changed.keys().any(|key| {
                     matches!(
                         key.as_str(),
@@ -411,6 +440,7 @@ impl Action {
         let profile = disk.profiles.get_mut(id).ok_or_else(unavailable)?;
         let now = now_ms().max(profile.updated_at);
         Ok(match self {
+            Self::Theme(request) => request.run(&mut profile.prefs, actor.writer || admin)?,
             Self::Library(request) => request.run(profile, id, actor.writer || admin)?,
             Self::SelfView => json!({"profile":profile.public(id)}),
             Self::Display(profile_id, name) => {
@@ -429,6 +459,11 @@ impl Action {
                 json!({"status":"ok","entries":entries})
             }
             Self::Set(values, expected) => {
+                if !actor.writer && !admin && values.keys().any(|key| themes::is_appearance(key)) {
+                    return Err(RpcDispatchOutcome::bad_request(
+                        "appearance changes require operator.write",
+                    ));
+                }
                 if expected
                     .iter()
                     .any(|(key, v)| profile.prefs.get(key).unwrap_or(&Value::Null) != v)
@@ -534,6 +569,151 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn themes_and_change_notices_are_private_durable_and_transactional() {
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let a = device("a");
+        let mut outsider = device("b");
+        outsider.admin = true;
+        let mut reader = device("a");
+        reader.writer = false;
+        let primary = store.online(&a, "first").await.unwrap();
+        let same = store.online(&a, "second").await.unwrap();
+        let other = store.online(&outsider, "visitor").await.unwrap();
+        let mut notices = primary.watch_notices().unwrap();
+        let mut duplicate = same.watch_notices().unwrap();
+        let private = other.watch_notices().unwrap();
+        let initial = call(&rpc, &store, &reader, "themes.list", json!({})).await;
+        assert_eq!(
+            initial["current"],
+            json!({"id":"claw","mode":"system","scope":"profile","overrides":{}})
+        );
+        assert_eq!(initial["themes"].as_array().unwrap().len(), 11);
+        let profile = call(&rpc, &store, &a, "users.self", json!({})).await;
+        let id = profile["profile"]["id"].clone();
+        let start = json!({"id":"knot","mode":"light","appearance":{"accent":"#A9A9F2","fontUi":"system","fontChat":"geist"}});
+        let upload = json!({"id":"night","definition":themes::sample(),"apply":true});
+        for (actor, method, params) in [
+            (&reader, "themes.set", start.clone()),
+            (&reader, "themes.import", upload.clone()),
+            (
+                &reader,
+                "users.prefs.set",
+                json!({"entries":{"ui.theme":"dash"}}),
+            ),
+            (
+                &a,
+                "themes.import",
+                json!({"id":"night","mode":"dark","definition":themes::sample()}),
+            ),
+            (&a, "themes.set", json!({"id":"missing"})),
+            (&a, "themes.set", json!({"mode":"black"})),
+            (&a, "themes.set", json!({"appearance":{"fontUi":"system"}})),
+            (
+                &a,
+                "themes.set",
+                json!({"id":"dash","appearance":{"accent":"#fff"}}),
+            ),
+            (
+                &a,
+                "users.prefs.set",
+                json!({"entries":{"ui.themeDefinition.night":themes::sample()}}),
+            ),
+            (
+                &a,
+                "users.prefs.set",
+                json!({"entries":{"ui.fontChat":"bad"}}),
+            ),
+            (
+                &a,
+                "themes.import",
+                json!({"id":"night","definition":themes::sample(),"apply":true,"mode":"light"}),
+            ),
+        ] {
+            assert!(
+                !matches!(
+                    rpc.local_profile(&frame(method, params), Some(&store), Some(actor))
+                        .await,
+                    RpcDispatchOutcome::Handled(_)
+                ),
+                "{method}"
+            );
+        }
+        assert!(notices.is_empty());
+        let saved = call(&rpc, &store, &a, "themes.set", start.clone()).await;
+        let notice = notices.try_recv().unwrap();
+        assert_eq!(
+            *notice,
+            json!({"type":"event","event":"users.prefs.changed","payload":{"profileId":id,
+          "keys":["ui.accent","ui.fontChat","ui.fontUi","ui.theme","ui.themeMode"]}})
+        );
+        assert_eq!(duplicate.try_recv().unwrap(), notice);
+        assert_eq!(
+            call(&rpc, &store, &a, "themes.set", start.clone()).await,
+            saved
+        );
+        assert!(notices.is_empty());
+        let imported = call(&rpc, &store, &a, "themes.import", upload.clone()).await;
+        assert_eq!(imported["current"]["effectiveMode"], "dark");
+        assert_eq!(imported["current"]["mode"], "dark");
+        assert_eq!(imported["theme"]["id"], "user/night");
+        assert_eq!(imported["application"], "saved");
+        assert_eq!(
+            notices.try_recv().unwrap()["payload"]["keys"],
+            json!(["ui.theme", "ui.themeDefinition.night", "ui.themeMode"])
+        );
+        let inspect = json!({"id":"user/night"});
+        assert_eq!(
+            call(&rpc, &store, &outsider, "themes.list", json!({})).await,
+            initial
+        );
+        assert!(!matches!(
+            rpc.local_profile(
+                &frame("themes.get", inspect.clone()),
+                Some(&store),
+                Some(&outsider)
+            )
+            .await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        assert!(private.is_empty());
+        let conflict = call(
+            &rpc,
+            &store,
+            &a,
+            "users.prefs.set",
+            json!({"entries":{"ui.theme":"miami"},"expectedEntries":{"ui.theme":"other"}}),
+        )
+        .await;
+        assert_eq!(conflict["status"], "conflict");
+        assert!(notices.is_empty());
+        let reopened = Store::open(&path).unwrap();
+        let inspected = call(&rpc, &reopened, &reader, "themes.get", inspect.clone()).await;
+        assert_eq!(inspected["definition"], imported["definition"]);
+        let full = call(&rpc, &reopened, &reader, "users.prefs.get", json!({})).await;
+        assert_eq!(full["entries"]["ui.accent"], "#a9a9f2");
+        let reset = json!({"id":null,"mode":null,"appearance":{"accent":null}});
+        let restored = call(&rpc, &reopened, &a, "themes.set", reset.clone()).await;
+        assert_eq!(restored["current"], initial["current"]);
+        assert!(!matches!(
+            rpc.local_profile(
+                &frame("themes.set", json!({"id":"rose"})),
+                Some(&store),
+                Some(&a)
+            )
+            .await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        assert!(notices.is_empty()); // Disk changed, commit failed: no event.
+        println!("theme-prefs-fixture:{}", json!([notice["payload"], full]));
+        println!(
+            "themes-fixture:{}",
+            json!({"requests":[{},start,upload,inspect,reset],"results":[initial,saved,imported,inspected,restored]})
+        );
+        std::fs::remove_file(path).unwrap();
+    }
     #[tokio::test]
     async fn profile_data_belongs_to_one_proven_device_not_to_the_transport_or_an_admin() {
         let path = file();

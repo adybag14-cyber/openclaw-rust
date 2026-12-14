@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::gateway::local_chat::companion;
+use crate::gateway::local_chat::{companion, tasks};
 use crate::gateway::questions;
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
@@ -151,6 +151,9 @@ const READ_METHODS: &[&str] = &[
     "users.setdisplayname",
     "users.personalfile.get",
     "users.personalfile.set",
+    "tasksuggestions.list",
+    "themes.list",
+    "themes.get",
     "users.prefs.get",
     "users.prefs.set",
     "cron.acknowledgefailure",
@@ -166,6 +169,10 @@ const WRITE_METHODS: &[&str] = &[
     "sessions.catalog.archive",
     "chat.tooltitles",
     "skills.library.save",
+    "tasksuggestions.create",
+    "tasksuggestions.dismiss",
+    "themes.set",
+    "themes.import",
     "skills.library.mutate",
     "skills.library.upload",
     "session.reactions.set",
@@ -276,6 +283,7 @@ struct ConnectedClient {
 
 struct ServerState {
     questions: questions::Hub,
+    tasks: tasks::Hub,
     profiles: Option<crate::gateway::local_profiles::Store>,
     local_chat: Option<Arc<crate::gateway::local_chat::LocalChat>>,
     started: std::time::Instant,
@@ -423,6 +431,7 @@ impl GatewayServer {
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
             questions: questions::Hub::default(),
+            tasks: tasks::Hub::default(),
             profiles,
             local_chat,
             started: std::time::Instant::now(),
@@ -835,6 +844,14 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "skills.library.upload"
                 | "users.personalfile.get"
                 | "users.personalfile.set"
+                | "tasksuggestions.list"
+                | "tasksuggestions.create"
+                | "tasksuggestions.dismiss"
+                | "tasksuggestions.accept"
+                | "themes.list"
+                | "themes.get"
+                | "themes.set"
+                | "themes.import"
                 | "users.prefs.get"
                 | "users.prefs.set"
                 | "cron.acknowledgefailure"
@@ -1567,6 +1584,10 @@ async fn handle_connection(
         }
         _ => None,
     };
+    let mut profile_notices = online
+        .as_ref()
+        .filter(|_| operator_scope_satisfied(&scopes, READ_SCOPE))
+        .and_then(|peer| peer.watch_notices());
     let mut questions = match principal.as_ref() {
         Some(actor)
             if wire == Wire::V4
@@ -1621,6 +1642,9 @@ async fn handle_connection(
                         *name,
                         "presence.activity" | "presence.query" | "sessions.viewers.set"
                     ) || online.is_some())
+                    && (!tasks::handles(&normalize_method(name))
+                        || (online.is_some()
+                            && (*name != "taskSuggestions.accept" || local_chat.is_some())))
                     && (!questions::handles(&normalize_method(name)) || questions.is_some())
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
@@ -1634,6 +1658,10 @@ async fn handle_connection(
             .into_iter()
             .filter(|event| has_event_scope(event, &role, &scopes))
             .collect();
+        if profile_notices.is_some() {
+            events.push("users.prefs.changed".to_owned());
+            events.push("task.suggestion".to_owned());
+        }
         if questions.is_some() {
             events.extend([
                 "question.requested".to_owned(),
@@ -1692,6 +1720,12 @@ async fn handle_connection(
     'connection: loop {
         let inbound = tokio::select! {
             next=read.next()=>match next{Some(frame)=>frame,None=>break},
+            notice=crate::gateway::presence::next_notice(&mut profile_notices)=>{
+                let Some(frame)=notice else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
             update=questions::next(&mut questions)=>{
                 let Some(frame)=update else{break};
                 if live_settings.lock().await.auth!=settings.auth{break;}
@@ -1819,6 +1853,21 @@ async fn handle_connection(
                                     online.as_ref().zip(state.profiles.as_ref()),
                                 )
                                 .await
+                        } else if tasks::handles(&method) {
+                            let caller = online.as_ref().zip(subscriptions.principal.as_ref()).map(
+                                |(peer, principal)| tasks::Caller {
+                                    peer,
+                                    principal,
+                                    chat: local_chat,
+                                    connection: &conn_id,
+                                    out: &out_tx,
+                                },
+                            );
+                            let Some(reply) = state.tasks.dispatch(&state.rpc, &req, caller).await
+                            else {
+                                continue;
+                            };
+                            reply
                         } else if questions::handles(&method) {
                             let Some(reply) = state
                                 .questions
@@ -1874,7 +1923,9 @@ async fn handle_connection(
                         } else {
                             state.rpc.handle_request(&req).await
                         };
-                        if (questions::handles(&method)
+                        if (crate::gateway::local_profiles::handles(&method)
+                            || tasks::handles(&method)
+                            || questions::handles(&method)
                             || companion::handles(&method)
                             || matches!(method.as_str(), "chat.predict" | "sessions.title.prepare"))
                             && live_settings.lock().await.auth != settings.auth
@@ -2750,6 +2801,14 @@ mod tests {
             "skills.library.upload",
             "users.personalFile.get",
             "users.personalFile.set",
+            "tasksuggestions.list",
+            "tasksuggestions.create",
+            "tasksuggestions.dismiss",
+            "tasksuggestions.accept",
+            "themes.list",
+            "themes.get",
+            "themes.set",
+            "themes.import",
             "users.prefs.get",
             "users.prefs.set",
             "cron.acknowledgeFailure",
@@ -3187,6 +3246,7 @@ mod tests {
                 "SDK integration test",
                 "What's next?",
                 "A separate view",
+                "Accepted task outcome",
             ] {
                 inputs.push(
                     crate::gateway::local_chat::tests::fixture(
@@ -3234,6 +3294,9 @@ mod tests {
         assert_eq!(input[1]["messages"][1]["content"], "Name the session");
         assert_eq!(input[2]["messages"][2]["content"], "SDK loopback response");
         assert_eq!(input[3]["messages"][2]["content"], "Summarize");
+        assert_eq!(input.len(), 5);
+        assert_eq!(input[4]["messages"][2]["content"], "Follow up once");
+        assert!(input[4].get("tools").is_none());
         assert!(input[3]["messages"][1]["content"]
             .as_str()
             .unwrap()

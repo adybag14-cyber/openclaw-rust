@@ -26,9 +26,15 @@ for (const [deviceIdentity, scope] of [
   const watching = Promise.withResolvers();
   const changed = Promise.withResolvers();
   const reacted = Promise.withResolvers();
+  const taskNotice = Promise.withResolvers();
+  const followUp = Promise.withResolvers();
+  const paletteEdit = Promise.withResolvers();
   const proposed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
+      if(event.event==="chat" && event.payload?.runId?.startsWith("task-suggestion:")) followUp.resolve(event.payload);
+      if(event.event==="task.suggestion" && event.payload?.action==="created") taskNotice.resolve(event.payload);
+      if(event.event==="users.prefs.changed" && event.payload?.keys?.includes("ui.themeDefinition.sdk-night")) paletteEdit.resolve(event.payload);
       if (event.event === "presence" && event.payload?.presence?.some(row=>row.watchedSessions?.includes("agent:main:main"))) {
         watching.resolve(event);
       }
@@ -95,7 +101,22 @@ for (const [deviceIdentity, scope] of [
       const tail=await client.request("sessions.usage.logs",{key,limit:1});
       assert.deepEqual(tail.logs,[previews.logs.at(-1)]);
       await assert.rejects(client.request("sessions.usage.logs",{key,agentId:"other"}),/not found/i);
-      console.log("GatewayClient v4: admin usage and unmetered local session OK");
+      assert(hello.features.methods.includes("taskSuggestions.accept"));
+      const fill=await client.request("taskSuggestions.create",{
+        title:"Follow up",prompt:"Follow up once",tldr:"loopback",
+        cwd:process.platform==="win32"?"C:\\sandbox":"/sandbox",sessionKey:key,
+      });
+      const pick={taskId:fill.taskId,mode:"session"};
+      await assert.rejects(client.request("taskSuggestions.accept",{taskId:fill.taskId}));
+      const replies=await Promise.all([client.request("taskSuggestions.accept",pick),client.request("taskSuggestions.accept",pick)]);
+      for(const reply of replies) assert.deepEqual(reply,{taskId:fill.taskId,key});
+      const answer=await Promise.race([followUp.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("task reply missing")),3000).unref())]);
+      assert.equal(answer.state,"final");
+      assert.equal(answer.runId,"task-suggestion:"+fill.taskId);
+      assert.equal(answer.message.content,"Accepted task outcome");
+      const after=await client.request("sessions.usage.logs",{key,agentId:"main"});
+      assert.deepEqual(after.logs.map(turn=>turn.content),["SDK loopback question","SDK loopback response","Follow up once","Accepted task outcome"]);
+      console.log("GatewayClient v4: admin usage, one admitted turn for two task accepts OK");
       continue;
     }
     const gateway=await client.request("gateway.identity.get",{});
@@ -186,6 +207,29 @@ for (const [deviceIdentity, scope] of [
       const deviceId=mine.people[0].activity.deviceId;
       const details=await client.request("presence.query",{action:"device",deviceId});
       assert(details.devices[0].connections.some(x=>x.id===hello.server.connId));
+      assert(hello.features.events.includes("users.prefs.changed"));
+      const listing=await client.request("themes.list",{});
+      assert(listing.themes.some(t=>t.id==="knot" && t.source==="builtin"));
+      assert.equal(listing.current.id,"claw");
+      if(scope==="operator.write"){
+        const palette=Object.fromEntries(["background","foreground","card","card-foreground","popover","popover-foreground",
+          "primary","primary-foreground","secondary","secondary-foreground","muted","muted-foreground","accent",
+          "accent-foreground","destructive","destructive-foreground","border","input","ring"].map(k=>[k,"#405060"]));
+        const sample={id:"sdk-night",apply:true,mode:"dark",definition:{name:"SDK",description:"A test only",dark:palette}};
+        const imported=await client.request("themes.import",sample);
+        assert.equal(imported.current.id,"user/sdk-night");
+        const event=await Promise.race([paletteEdit.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("no private palette notice")),1500).unref())]);
+        assert.equal(event.profileId,profile.id);
+        assert.deepEqual(event.keys,["ui.theme","ui.themeDefinition.sdk-night","ui.themeMode"]);
+        assert.deepEqual((await client.request("themes.get",{id:"user/sdk-night"})).definition,sample.definition);
+        await assert.rejects(client.request("themes.set",{mode:"light"}));
+        const applied=await client.request("themes.set",{id:null,mode:null,appearance:{accent:"#B8AB03"}});
+        assert.equal(applied.current.id,"claw");
+        assert.equal((await client.request("users.prefs.get",{keys:["ui.accent"]})).entries["ui.accent"],"#b8ab03");
+      }else{
+        await assert.rejects(client.request("themes.set",{id:"knot"}),/operator.write/i);
+        await assert.rejects(client.request("users.prefs.set",{entries:{"ui.theme":"knot"}}),/operator.write/i);
+      }
       const key="ui.localSdk";
       if (scope==="operator.read") {
         const saved=await client.request("users.prefs.set",{entries:{[key]:true},expectedEntries:{[key]:null}});
@@ -198,6 +242,10 @@ for (const [deviceIdentity, scope] of [
         assert.equal(pref.entries[key],true);
       }
     } else {
+      assert(!hello.features.events.includes("task.suggestion"));
+      await assert.rejects(client.request("taskSuggestions.list",{}));
+      assert(!hello.features.events.includes("users.prefs.changed"));
+      await assert.rejects(client.request("themes.list",{}));
       await assert.rejects(client.request("users.self",{}),/signed/i);
     }
     assert(!hello.features.methods.includes("sessions.get")); // core but hidden
@@ -302,6 +350,21 @@ for (const [deviceIdentity, scope] of [
       assert.equal(resolved.sessionId,created.sessionId);
       assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
       assert.deepEqual((await client.request("sessions.catalog.read",locator)).items,[]);
+
+      assert(hello.features.events.includes("task.suggestion"));
+      const advice={title:" Next ",prompt:" Continue this draft ",tldr:" Draft only ",
+        cwd:process.platform==="win32"?"C:\\sandbox":"/sandbox",sessionKey:key};
+      const proposedTask=await client.request("taskSuggestions.create",advice);
+      assert.equal(proposedTask.suggestion.title,"Next");
+      assert.equal(proposedTask.suggestion.prompt,"Continue this draft");
+      const createdTask=await Promise.race([taskNotice.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("task event missing")),1500).unref())]);
+      assert.equal(createdTask.suggestion.id,proposedTask.taskId);
+      assert.deepEqual((await client.request("taskSuggestions.list",{sessionKey:key})).suggestions,[proposedTask.suggestion]);
+      await assert.rejects(client.request("taskSuggestions.accept",{taskId:proposedTask.taskId,mode:"session"}),/scope|admin/i);
+      const taskRef={taskId:proposedTask.taskId};
+      assert.deepEqual(await client.request("taskSuggestions.dismiss",taskRef),{...taskRef,dismissed:true});
+      assert.deepEqual(await client.request("taskSuggestions.dismiss",taskRef),{...taskRef,dismissed:false});
+      assert.deepEqual((await client.request("taskSuggestions.list",{})).suggestions,[]);
       assert.equal((await client.request("sessions.create", draft)).key,key);
       assert.equal((await client.request("sessions.describe",{ key })).session.displayName,draft.displayName);
       assert.deepEqual((await client.request("sessions.get",{ key })).messages,[]);

@@ -3,6 +3,7 @@
 //! event always comes from a real response. No ambient credentials, tools,
 //! redirects, proxy discovery, channel delivery or external model selection.
 pub(crate) mod companion;
+pub(crate) mod tasks;
 use super::*;
 use crate::config::LocalChatConfig;
 use crate::gateway_wire::Wire;
@@ -392,6 +393,14 @@ impl LocalChat {
             "sessions.abort" | "chat.abort" => self.stop(req).await.map(|payload| (payload, None)),
             _ => Err("unsupported local chat method"),
         };
+        self.acknowledge(req, result, out).await;
+    }
+    async fn acknowledge(
+        self: &Arc<Self>,
+        req: &RpcRequestFrame,
+        result: Result<(Value, Option<Job>), &'static str>,
+        out: &mpsc::Sender<Message>,
+    ) {
         let (frame, job) = match result {
             Ok((payload, job)) => (Wire::V4.success(&req.id, payload), job),
             Err(err) => (Wire::V4.error(&req.id, 400, err, None), None),
@@ -433,6 +442,14 @@ impl LocalChat {
         &self,
         req: &RpcRequestFrame,
         owner: &str,
+    ) -> Result<(Value, Option<Job>), &'static str> {
+        self.admit_bound(req, owner, None).await
+    }
+    async fn admit_bound(
+        &self,
+        req: &RpcRequestFrame,
+        owner: &str,
+        store: Option<&str>,
     ) -> Result<(Value, Option<Job>), &'static str> {
         let session_send = req.method.eq_ignore_ascii_case("sessions.send");
         let p = if session_send {
@@ -502,6 +519,9 @@ impl LocalChat {
             return Err("local chat is shutting down");
         }
         if let Some(prior) = ledger.runs.get(&run_id) {
+            if store.is_some() {
+                return Err("task suggestion turn already exists");
+            }
             if prior.key != key || prior.fingerprint != fingerprint {
                 return Err("conflicting idempotency key");
             }
@@ -532,6 +552,9 @@ impl LocalChat {
         let mut entries = registry.entries.lock().await;
         if entries.get(&key).is_some_and(|row| row.sidebar.archived()) {
             return Err("resume the archived session before sending a new turn");
+        }
+        if store.is_some_and(|path| path != runtime.store_path) {
+            return Err("task suggestion store changed");
         }
         if session_send && key != "agent:main:main" && !entries.contains_key(&key) {
             return Err("session not found");

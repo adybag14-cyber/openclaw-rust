@@ -19,7 +19,7 @@ counts exact names only; branches, plugins, providers and payload behavior need 
 
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
-- The December comparison matches 185 of 587 core names and 174 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
+- The December comparison matches 193 of 587 core names and 182 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)

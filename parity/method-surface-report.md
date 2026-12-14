@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40
-- Rust method count: 218
+- Rust method count: 226
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 218
-- Shared methods: 174
-- Coverage vs upstream: 31.07%
+- Rust method count: 226
+- Shared methods: 182
+- Coverage vs upstream: 32.5%
 
 ### Missing In Rust
 
@@ -314,10 +314,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `talk.voice.complete`
 - `talk.voice.get`
 - `talk.voice.set`
-- `taskSuggestions.accept`
-- `taskSuggestions.create`
-- `taskSuggestions.dismiss`
-- `taskSuggestions.list`
 - `templates.add.apply`
 - `templates.add.plan`
 - `templates.add.status`
@@ -337,10 +333,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `terminal.open`
 - `terminal.resize`
 - `terminal.upload`
-- `themes.get`
-- `themes.import`
-- `themes.list`
-- `themes.set`
 - `tools.github.authorize.cancel`
 - `tools.github.authorize.poll`
 - `tools.github.authorize.start`
@@ -458,9 +450,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 218
-- Shared methods: 185
-- Coverage vs upstream: 31.52%
+- Rust method count: 226
+- Shared methods: 193
+- Coverage vs upstream: 32.88%
 
 ### Missing In Rust
 
@@ -770,10 +762,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `talk.voice.complete`
 - `talk.voice.get`
 - `talk.voice.set`
-- `taskSuggestions.accept`
-- `taskSuggestions.create`
-- `taskSuggestions.dismiss`
-- `taskSuggestions.list`
 - `templates.add.apply`
 - `templates.add.plan`
 - `templates.add.status`
@@ -793,10 +781,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `terminal.open`
 - `terminal.resize`
 - `terminal.upload`
-- `themes.get`
-- `themes.import`
-- `themes.list`
-- `themes.set`
 - `tools.github.authorize.cancel`
 - `tools.github.authorize.poll`
 - `tools.github.authorize.start`
