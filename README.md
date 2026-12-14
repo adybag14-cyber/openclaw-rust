@@ -24,7 +24,8 @@ The generated [RPC report](parity/method-surface-report.md) only counts names.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
 - Read the current main conversation from an explicitly bound local reminder, preview a small authored document, or search your own signed skill library. These are bounded reads, not public marketplace access or task execution.
 - Discover the text command supported by local chat and retrieve an asset-free background preference. Custom image uploads and native provider commands remain unavailable.
-- Rust matches 207 of 584 core names (196 of 557 advertised) at v2026.12.11 and 207 of 587 (196 of 560 advertised) at development snapshot `216226e`. The 17 error-only retirement replies do not count as matches. The older embedded snapshot has the same method-policy rows as that development pin. See [usage and accounting limits](parity/openai-direct.md).
+- Read metadata for accepted local-chat turns on your own signed connection. Signed administrators can inspect, preview, import or reset a derived index of measured core tool completions. [Scope, examples and privacy limits](parity/modern-gateway.md#local-activity-and-offline-tool-usage).
+- Rust matches 212 of 584 core names (201 of 557 advertised) at v2026.12.11 and 212 of 587 (201 of 560 advertised) at development snapshot `216226e`. The 17 error-only retirement replies do not count as matches. This is a name inventory, not a measure of functional parity. See [usage and accounting limits](parity/openai-direct.md).
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)

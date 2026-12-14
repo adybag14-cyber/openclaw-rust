@@ -8,9 +8,37 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Local activity and offline tool-usage increment
+
+This revision adds two read-only activity projections and three
+administrator-only accounting methods. They are narrower than a durable
+audit database or an agent-wide SQL tool catalog. Both upstream inputs
+are pinned: [v2026.12.11](https://github.com/openclaw/openclaw/tree/15f856ab7c63f5817ca790b51c387292725127cb)
+and [development 216226e](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2).
+
+| Snapshot | Matched core names | Matched advertised | Unmatched core | Excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| Release | 212 / 584 | 201 / 557 | 372 | 355 / 567 |
+| Development | 212 / 587 | 201 / 560 | 375 | 358 / 570 |
+
+245 Rust operations include 11 matching non-advertised names and 33
+local-only names. The last column removes 17 known retirement replies
+from both numerator and denominator. It is still a count of names, not
+a functional percentage or an estimate of implementation time.
+
+| Surface | Local behavior and evidence | Not established |
+| --- | --- | --- |
+| `audit.list`, `audit.activity.list` | An accepted local turn records a start and one terminal outcome. Signed readers see only their own connection, only metadata and only runs still tied to a live local session. An inert lifecycle fixture compares eight events in both shapes with both pinned TypeScript mappers. | Durable SQL logs, other connections, shared agents, tool or channel audit feeds, compliance-grade retention. |
+| `toolUsage.import` | A signed administrator can preview or apply an incremental scan. Repeated coverage, unknown source text and inherited observations do not add credit. A paired event fixture distinguishes an ordinary send from a runtime completion with identical visible content. | Cold storage, other agents, arbitrary plugins, live model ranking, inherited activity outside the retained store. |
+| `toolUsage.status`, `toolUsage.reset` | Only confirmed local measurements contribute. Scores match both upstream scalar helpers on an exact half-life and 32 split-window examples in two orders. Reset clears the derived index and leaves retained history unchanged, including after a reopen. | General SQL or catalog equivalence, tool activation, credential handling or provider access. |
+
+See [usage, privacy limits and test inputs](modern-gateway.md#local-activity-and-offline-tool-usage)
+for reproducible examples. The earlier discovery and local-read results
+below describe their original revisions.
+
 ## Separate feature discovery and migration compatibility
 
-The latest local discovery increment adds **two** methods, not nineteen.
+The discovery increment added **two** methods, not nineteen.
 The 17 other names are [error-only upstream handlers](https://github.com/openclaw/openclaw/blob/15f856ab7c63f5817ca790b51c387292725127cb/src/gateway/server-methods/skills-retired.ts).
 The upstream registry is append-only: old clients ask the former Workshop
 proposal and curator routes and receive a migration message. Rust does not

@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 240
+- Rust method count: 245
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 240
-- Shared methods: 196
-- Coverage vs upstream: 35%
+- Rust method count: 245
+- Shared methods: 201
+- Coverage vs upstream: 35.89%
 
 ### Missing In Rust
 
@@ -30,8 +30,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `artifacts.list`
 - `attach.grant`
 - `attach.revoke`
-- `audit.activity.list`
-- `audit.list`
 - `audit.run.inspect`
 - `backup.recordOutcome`
 - `backup.status`
@@ -326,9 +324,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `tools.github.configure`
 - `tools.github.status`
 - `tools.invoke`
-- `toolUsage.import`
-- `toolUsage.reset`
-- `toolUsage.status`
 - `transcripts.export`
 - `transcripts.get`
 - `transcripts.list`
@@ -436,9 +431,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 240
-- Shared methods: 207
-- Coverage vs upstream: 35.26%
+- Rust method count: 245
+- Shared methods: 212
+- Coverage vs upstream: 36.12%
 
 ### Missing In Rust
 
@@ -452,8 +447,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `assistant.media.get`
 - `attach.grant`
 - `attach.revoke`
-- `audit.activity.list`
-- `audit.list`
 - `audit.run.inspect`
 - `backup.recordOutcome`
 - `backup.status`
@@ -762,9 +755,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `tools.github.search`
 - `tools.github.status`
 - `tools.invoke`
-- `toolUsage.import`
-- `toolUsage.reset`
-- `toolUsage.status`
 - `transcripts.export`
 - `transcripts.get`
 - `transcripts.list`

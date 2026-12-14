@@ -352,7 +352,7 @@ impl RpcDispatcher {
         let mut next = rows.clone();
         let mut groups = state.groups.clone();
         let answer = groups.apply(op, &mut next, admin)?;
-        save(&state.store_path, &next, &groups)?;
+        save(&state, &next, &groups)?;
         state.groups = groups;
         *rows = next;
         Ok(answer)
@@ -360,13 +360,18 @@ impl RpcDispatcher {
 }
 
 pub(super) fn save(
-    path: &str,
+    state: &SessionRuntimeState,
     rows: &HashMap<String, SessionEntry>,
     groups: &Catalog,
 ) -> ResultOf<()> {
-    if !session_store_path_is_memory(path) {
-        persist_session_store_disk_state(path, &rows.values().cloned().collect::<Vec<_>>(), groups)
-            .map_err(|_| RpcDispatchOutcome::internal_error("could not save group catalog"))?;
+    if !session_store_path_is_memory(&state.store_path) {
+        persist_session_store_disk_state(
+            &state.store_path,
+            &rows.values().cloned().collect::<Vec<_>>(),
+            groups,
+            &state.usage,
+        )
+        .map_err(|_| RpcDispatchOutcome::internal_error("could not save group catalog"))?;
     }
     Ok(())
 }

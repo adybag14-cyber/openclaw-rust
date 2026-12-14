@@ -2,6 +2,7 @@
 //! chat-completions server. Unlike the legacy local receipt path, the final
 //! event always comes from a real response. No ambient credentials, tools,
 //! redirects, proxy discovery, channel delivery or external model selection.
+pub(crate) mod audit;
 pub(crate) mod companion;
 pub(crate) mod goals;
 pub(crate) mod tasks;
@@ -28,6 +29,7 @@ pub(crate) struct LocalChat {
 
 #[derive(Default)]
 struct Ledger {
+    audit: audit::Counters,
     closed: bool,
     runs: HashMap<String, Run>,
     order: VecDeque<String>,
@@ -43,6 +45,7 @@ fn digest_tip(store: &str, prompt: &str, reply: &str) -> [u8; 32] {
 }
 
 struct Run {
+    audit: Option<audit::Marks>,
     tip_digest: Option<[u8; 32]>,
     key: String,
     session_id: String,
@@ -741,9 +744,19 @@ impl LocalChat {
             }
         }
         ledger.order.push_back(run_id.clone());
+        // If settings are changing, keep the turn but decline new metadata.
+        let audit = self
+            .rpc
+            .config
+            .state
+            .try_lock()
+            .ok()
+            .filter(|cfg| audit::collect(&cfg.config))
+            .and_then(|_config| ledger.audit.start(owner, &runtime.store_path, now_ms()));
         ledger.runs.insert(
             run_id.clone(),
             Run {
+                audit,
                 key: key.clone(),
                 session_id: session_id.clone(),
                 tip_digest: None,
@@ -842,6 +855,7 @@ impl LocalChat {
 
     pub(crate) async fn disconnected(&self, owner: &str) {
         let mut ledger = self.ledger.lock().await;
+        ledger.audit.disconnect(owner);
         for run in ledger
             .runs
             .values_mut()
@@ -920,8 +934,9 @@ impl LocalChat {
 
     async fn finish(&self, job: &Job, result: Result<String, &'static str>) -> Value {
         let mut ledger = self.ledger.lock().await;
-        let run = ledger
-            .runs
+        let timed_out = matches!(result, Err("local model timed out"));
+        let Ledger { runs, audit, .. } = &mut *ledger;
+        let run = runs
             .get_mut(&job.run_id)
             .expect("active runs are never pruned");
         run.cancel = None;
@@ -956,6 +971,7 @@ impl LocalChat {
                 }
             }
         }
+        audit.finish(run, now_ms(), timed_out);
         json!({"type":"event","event":"chat","payload":payload})
     }
 
@@ -998,6 +1014,7 @@ impl LocalChat {
 fn append(row: &mut SessionEntry, id: &str, source: &str, text: String) {
     row.updated_at_ms = now_ms();
     row.push_history(SessionHistoryEvent {
+        usage: None,
         at_ms: row.updated_at_ms,
         kind: SessionHistoryKind::Send,
         request_id: Some(id.to_owned()),
@@ -1027,7 +1044,7 @@ pub(super) fn install(
             .chain(std::iter::once(&row))
             .cloned()
             .collect::<Vec<_>>();
-        persist_session_store_disk_state(path, &rows, &runtime.groups)
+        persist_session_store_disk_state(path, &rows, &runtime.groups, &runtime.usage)
             .map_err(|_| "cannot save local transcript")?;
     }
     entries.insert(row.key.clone(), row);
@@ -1543,6 +1560,44 @@ pub(crate) mod tests {
             "final"
         );
         assert_eq!(chat.admit(&req, "owner").await.unwrap().0["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn signed_audit_is_local_current_read_only_and_idempotent() {
+        let chat = service();
+        let who = "fixture-owner";
+        let turn = input("private-label");
+        let job = chat.admit(&turn, who).await.unwrap().1.unwrap();
+        let req = composer_request("audit.activity.list", json!({"sessionKey":"main"}));
+        let query = |owner: &'static str| chat.audit(&req, owner, true, || Some(()));
+        fn rows(response: RpcDispatchOutcome) -> Value {
+            match response {
+                RpcDispatchOutcome::Handled(data) => data["events"].clone(),
+                other => panic!("missing local result: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            chat.audit(&req, who, false, || Some(())).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert!(matches!(
+            chat.audit(&req, who, true, || None::<()>).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert_eq!(rows(query(who).await)[0]["status"], "started");
+        assert_eq!(rows(query("different").await), json!([]));
+        assert_eq!(
+            chat.finish(&job, Ok("private-answer".into())).await["payload"]["state"],
+            "final"
+        );
+        assert!(chat.admit(&turn, who).await.unwrap().1.is_none());
+        let done = rows(query(who).await);
+        assert_eq!(done.as_array().unwrap().len(), 2);
+        assert_eq!(done[0]["status"], "succeeded");
+        assert_eq!(done[1]["status"], "started");
+        assert!(!done.to_string().contains("private-"));
+        chat.disconnected(who).await;
+        assert!(matches!(query(who).await, RpcDispatchOutcome::Error { .. }));
     }
 
     #[tokio::test]

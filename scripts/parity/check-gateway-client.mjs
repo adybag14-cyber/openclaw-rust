@@ -96,6 +96,44 @@ for (const [deviceIdentity, scope] of [
     if(snapshotPin) console.log("retired-skills-fixture:"+JSON.stringify({
       pin:snapshotPin,scope,signed:!!deviceIdentity,replies,
     }));
+    // Read and simulation only here. A Rust temporary-store test covers
+    // applying an import and resetting the derived index without altering chat.
+    // No globally readable audit feed. A signed client may read the
+    // metadata projections of its own local connection only.
+    for (const route of ["audit.list","audit.activity.list"]) {
+      assert.equal(hello.features.methods.includes(route),!!deviceIdentity);
+      if (deviceIdentity) {
+        assert.deepEqual(await client.request(route,{kind:"agent_run",limit:1}),{events:[]});
+        await assert.rejects(client.request(route,{agentId:"other"}));
+        await assert.rejects(client.request(route,{includeText:true}));
+        await assert.rejects(client.request(route,{cursor:"0"}));
+      } else {
+        await assert.rejects(client.request(route,{}));
+      }
+    }
+    console.log("GatewayClient v4: local audit admission and private boundaries OK");
+    const usageAdmin=!!deviceIdentity&&scope==="operator.admin";
+    for(const method of ["toolUsage.status","toolUsage.import","toolUsage.reset"]){
+      assert.equal(hello.features.methods.includes(method),usageAdmin);
+    }
+    if(usageAdmin){
+      await assert.rejects(client.request("toolUsage.import",{dryRun:true,sinceDays:0}));
+      await assert.rejects(client.request("toolUsage.status",{agentId:"unknown"}));
+      const prior=await client.request("toolUsage.status",{limit:1});
+      const simulation=await client.request("toolUsage.import",{dryRun:true,sinceDays:1});
+      assert.equal(simulation.applied,false);
+      assert.equal(simulation.lastImportAt,prior.lastImportAt);
+      const after=await client.request("toolUsage.status",{});
+      assert.equal(after.lastImportAt,prior.lastImportAt);
+      assert.equal(after.rowCount,prior.rowCount);
+      assert.equal(after.enabled,false);
+      assert.equal(after.halfLifeDays,14);
+      assert.equal(after.retentionDays,90);
+      console.log("GatewayClient v4: signed administrator offline usage simulation OK");
+    }else{
+      await assert.rejects(client.request("toolUsage.status",{}));
+      await assert.rejects(client.request("toolUsage.import",{dryRun:true}));
+    }
     assert(hello.features.methods.includes("commands.list"));
     const textCatalog=await client.request("commands.list",{scope:"text",includeArgs:true});
     assert.deepEqual(textCatalog.commands.map(c=>c.name),["stop"]);
@@ -606,6 +644,36 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual(await client.request("sessions.companion.reset",sideSource),{ok:true});
       assert.deepEqual((await sideState()).exchanges,[]);
       assert.equal((await client.request("chat.send",params)).status,"ok");
+      // Query the real accepted and completed turn above. A list of method
+      // names or an empty response would not prove that dispatch records it.
+      const historyScope = {sessionKey:key, kind:"agent_run"};
+      const completedPage = await client.request("audit.activity.list", {...historyScope,limit:1});
+      assert.equal(completedPage.events.length,1);
+      const completion = completedPage.events[0];
+      assert.equal(completion.schemaVersion,1);
+      assert.equal(completion.status,"succeeded");
+      assert.equal(completion.redaction,"metadata_only");
+      assert.equal(completion.eventType,"agent_run");
+      assert.match(completion.runId,/^local-[a-f0-9]{64}$/u);
+      assert.equal(completedPage.nextCursor,String(completion.sequence));
+      const acceptedPage = await client.request("audit.activity.list", {
+        ...historyScope,limit:1,cursor:completedPage.nextCursor,
+      });
+      assert.equal(acceptedPage.events.length,1);
+      const accepted = acceptedPage.events[0];
+      assert.equal(accepted.status,"started");
+      assert.equal(accepted.runId,completion.runId);
+      assert(accepted.sequence<completion.sequence);
+      assert(!("nextCursor" in acceptedPage));
+      const pair = await client.request("audit.list",{...historyScope,runId:completion.runId});
+      assert.deepEqual(pair.events.map(x=>x.eventId),[completion.eventId,accepted.eventId]);
+      assert(!pair.events.some(x=>"schemaVersion" in x));
+      const raw = JSON.stringify([pair,completedPage,acceptedPage]);
+      for (const secret of [key,created.sessionId,params.idempotencyKey,params.message,done.message.content]) {
+        assert(!raw.includes(secret));
+      }
+      assert.deepEqual((await client.request("audit.list",{...historyScope,runId:params.idempotencyKey})).events,[]);
+      console.log("GatewayClient v4: actual accepted/finished metadata, cursor, idempotency and redaction OK");
       const recent=await client.request("sessions.get",{key});
       assert.equal(recent.messages.length,2);
       assert.equal(recent.messages[1].content,done.message.content);

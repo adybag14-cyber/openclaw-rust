@@ -68,6 +68,8 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "audit.list",
+    "audit.activity.list",
     "sessions.companion.ask",
     "sessions.companion.state",
     "sessions.catalog.list",
@@ -843,6 +845,8 @@ fn legacy_methods() -> Vec<&'static str> {
                     | "commands.list"
                     | "users.background.get"
             ) && !crate::gateway::local_profiles::is_discovery(&name)
+                && !crate::gateway::local_chat::audit::handles(&name)
+                && !crate::gateway::tool_usage::handles(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
                 && !tasks::handles(&name)
@@ -855,7 +859,14 @@ fn legacy_methods() -> Vec<&'static str> {
 // A local connection is not a credential. Never expose retained text
 // through an anonymous operator or HTTP control request.
 fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
-    if matches!(auth, ResolvedGatewayAuth::None) && gateway_catalog::retirement(name).is_some() {
+    if matches!(auth, ResolvedGatewayAuth::None) && crate::gateway::local_chat::audit::handles(name)
+    {
+        return true;
+    }
+    if matches!(auth, ResolvedGatewayAuth::None)
+        && (gateway_catalog::retirement(name).is_some()
+            || crate::gateway::tool_usage::handles(name))
+    {
         return true;
     }
     matches!(auth, ResolvedGatewayAuth::None)
@@ -1745,6 +1756,10 @@ async fn handle_connection(
                         || (online.is_some()
                             && (*name != "taskSuggestions.accept" || local_chat.is_some())))
                     && (!questions::handles(&normalize_method(name)) || questions.is_some())
+                    && (!crate::gateway::local_chat::audit::handles(name)
+                        || (principal.is_some() && local_chat.is_some()))
+                    && (!crate::gateway::tool_usage::handles(name)
+                        || principal.as_ref().is_some_and(|p| p.admin))
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
@@ -2085,6 +2100,38 @@ async fn handle_connection(
                                 continue;
                             };
                             reply
+                        } else if crate::gateway::local_chat::audit::handles(&method) {
+                            match local_chat {
+                                Some(chat) => {
+                                    chat.audit(
+                                        &req,
+                                        &conn_id,
+                                        subscriptions.principal.is_some(),
+                                        || {
+                                            live_settings
+                                                .try_lock()
+                                                .ok()
+                                                .filter(|guard| guard.auth == settings.auth)
+                                        },
+                                    )
+                                    .await
+                                }
+                                None => RpcDispatchOutcome::Error {
+                                    code: 503,
+                                    message: "local audit not available".into(),
+                                    details: None,
+                                },
+                            }
+                        } else if crate::gateway::tool_usage::handles(&method) {
+                            state
+                                .rpc
+                                .tool_usage(&req, subscriptions.principal.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|guard| guard.auth == settings.auth)
+                                })
+                                .await
                         } else if crate::gateway::local_profiles::handles(&method) {
                             state
                                 .rpc
@@ -2160,6 +2207,8 @@ async fn handle_connection(
                         if (editing_pins
                             || viewing_pins
                             || crate::gateway::local_profiles::handles(&method)
+                            || crate::gateway::local_chat::audit::handles(&method)
+                            || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
                             || session_card::handles(&method)
                             || questions::handles(&method)
@@ -2472,6 +2521,16 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
+    if crate::gateway::local_chat::audit::handles(method)
+        && (wire != Wire::V4 || role != "operator")
+    {
+        return Some("requires signed local operator".into());
+    }
+    if crate::gateway::tool_usage::handles(method)
+        && (wire != Wire::V4 || role != "operator" || !has_scope(scopes, ADMIN_SCOPE))
+    {
+        return Some("requires signed v4 operator.admin scope".into());
+    }
     if wire != Wire::V4 && gateway_catalog::retirement(method).is_some() {
         return Some("retirement guidance requires an authenticated v4 gateway".into());
     }
@@ -2979,6 +3038,48 @@ mod tests {
                 )
                 .is_none());
             }
+        }
+    }
+
+    #[test]
+    fn local_activity_requires_v4_and_the_assigned_policy() {
+        use super::{
+            check_method, gateway_catalog, legacy_methods, normalize_method, private_data_denied,
+            ResolvedGatewayAuth, Wire,
+        };
+        let legacy = legacy_methods();
+        for (spelling, required) in [
+            ("audit.list", "operator.read"),
+            ("audit.activity.list", "operator.read"),
+            ("toolUsage.status", "operator.admin"),
+            ("toolUsage.import", "operator.admin"),
+            ("toolUsage.reset", "operator.admin"),
+        ] {
+            let name = normalize_method(spelling);
+            let allowed = |wire, role, scope: &str| {
+                check_method(wire, &name, role, &[scope.to_owned()]).is_none()
+            };
+            assert_eq!(gateway_catalog::policy(spelling), Some((required, true)));
+            assert!(!legacy.contains(&spelling));
+            assert!(private_data_denied(&ResolvedGatewayAuth::None, spelling));
+            assert!(private_data_denied(
+                &ResolvedGatewayAuth::None,
+                &format!(" {} ", spelling.to_ascii_uppercase())
+            ));
+            assert_eq!(
+                allowed(Wire::V4, "operator", "operator.read"),
+                required == "operator.read"
+            );
+            assert_eq!(
+                allowed(Wire::V4, "operator", "operator.write"),
+                required == "operator.read"
+            );
+            assert!(allowed(Wire::V4, "operator", "operator.admin"));
+            assert!(!allowed(Wire::V4, "operator", "operator.questions"));
+            assert!(!allowed(Wire::V4, "operator", "operator.sessions.read"));
+            assert!(!allowed(Wire::V4, "node", "operator.admin"));
+            assert!(!allowed(Wire::Legacy, "operator", "operator.admin"));
+            assert!(check_method(Wire::V4, &name, "operator", &[]).is_some());
         }
     }
 

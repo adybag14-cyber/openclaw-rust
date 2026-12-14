@@ -95,6 +95,25 @@ for (const input of inputs) {
     assert(contracts.Value.Check(contracts.CommandsListParamsSchema,request));
   }
   console.log("Validated three local command discovery requests");
+  const audit=one("local-audit-projections:");
+  for (const [params,result,page] of [
+    [contracts.AuditListParamsSchema,contracts.AuditListResultSchema,audit.legacy],
+    [contracts.AuditActivityListParamsSchema,contracts.AuditActivityListResultSchema,audit.activity],
+  ]) {
+    assert(contracts.Value.Check(params,audit.params),"local audit parameters");
+    assert.equal(page.events.length,8);
+    assert(contracts.Value.Check(result,page),"local audit projection");
+  }
+  console.log("Validated both local run audit requests and eight-event pages");
+  const usageForms=one("usage-methods-fixture:");
+  assert.equal(usageForms.length,3);
+  const usageParams={"toolUsage.status":contracts.ToolUsageStatusParamsSchema,
+    "toolUsage.import":contracts.ToolUsageImportParamsSchema,"toolUsage.reset":contracts.ToolUsageResetParamsSchema};
+  assert.deepEqual(usageForms.map(item=>item.method).sort(),Object.keys(usageParams).sort());
+  for(const {method,params} of usageForms){
+    assert(contracts.Value.Check(usageParams[method],params),method);
+  }
+  console.log("Validated three offline tool usage requests");
   const previews=one("document-preview-inputs:");
   assert.equal(previews.length,2);
   for(const request of previews) {

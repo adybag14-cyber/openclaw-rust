@@ -365,7 +365,7 @@ impl RpcDispatcher {
             }
         }
         if commit {
-            save(&state.store_path, &next, &groups)?;
+            save(&state, &next, &groups)?;
             state.groups = groups;
             *rows = next;
         }

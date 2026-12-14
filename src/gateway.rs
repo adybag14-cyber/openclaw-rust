@@ -26,6 +26,7 @@ mod session_list;
 mod session_ops;
 pub(crate) mod session_pins;
 pub(crate) mod session_streams;
+pub(crate) mod tool_usage;
 mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -392,6 +393,36 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "tools.effective",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "toolusage.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "toolusage.reset",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "toolusage.import",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "audit.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "audit.activity.list",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1876,6 +1907,11 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "models.list",
     "tools.effective",
     "tools.catalog",
+    "audit.list",
+    "audit.activity.list",
+    "toolUsage.status",
+    "toolUsage.import",
+    "toolUsage.reset",
     "agents.list",
     "agents.create",
     "agents.update",
@@ -2423,6 +2459,15 @@ impl RpcDispatcher {
             "usage.cost" => self.handle_usage_cost(req).await,
             "last-heartbeat" | "heartbeat" => self.handle_last_heartbeat().await,
             "set-heartbeats" => self.handle_set_heartbeats(req).await,
+            // No authenticated connection or scope snapshot on this path.
+            // Reject locally rather than delegating to the fallback dispatcher.
+            "toolusage.status"
+            | "toolusage.import"
+            | "toolusage.reset"
+            | "audit.list"
+            | "audit.activity.list" => {
+                RpcDispatchOutcome::bad_request("requires a signed v4 operator")
+            }
             "system.info" => {
                 RpcDispatchOutcome::bad_request("requires an authenticated v4 operator")
             }
@@ -11243,21 +11288,27 @@ impl RpcDispatcher {
                 });
                 let _ = self
                     .sessions
-                    .record_send(SessionSend {
-                        session_key: session_key.clone(),
-                        request_id: Some(run_id.clone()),
-                        message: Some(truncate_text(
-                            &tool_payload_text,
-                            AGENT_TOOL_OUTPUT_MAX_CHARS,
+                    .record_observation(
+                        SessionSend {
+                            session_key: session_key.clone(),
+                            request_id: Some(run_id.clone()),
+                            message: Some(truncate_text(
+                                &tool_payload_text,
+                                AGENT_TOOL_OUTPUT_MAX_CHARS,
+                            )),
+                            command: None,
+                            source: format!("agent.tool.{tool_name}"),
+                            channel: Some("webchat".to_owned()),
+                            to: None,
+                            account_id: None,
+                            thread_id: None,
+                            reply_back: None,
+                        },
+                        Some(tool_usage::Observation::completed(
+                            &format!("{run_id}:{step}:{tool_index}"),
+                            &tool_payload,
                         )),
-                        command: None,
-                        source: format!("agent.tool.{tool_name}"),
-                        channel: Some("webchat".to_owned()),
-                        to: None,
-                        account_id: None,
-                        thread_id: None,
-                        reply_back: None,
-                    })
+                    )
                     .await;
                 messages.push(json!({
                     "role": "tool",
@@ -27173,6 +27224,7 @@ fn persist_session_store_disk_state(
     path: &str,
     entries: &[SessionEntry],
     groups: &session_groups::Catalog,
+    usage: &tool_usage::State,
 ) -> Result<(), SessionRegistryError> {
     if session_store_path_is_memory(path) {
         return Ok(());
@@ -27187,6 +27239,7 @@ fn persist_session_store_disk_state(
         version: 1,
         entries: values,
         groups: groups.clone(),
+        usage: usage.clone(),
     };
     let payload = serde_json::to_string_pretty(&snapshot).map_err(|err| {
         SessionRegistryError::Invalid(format!("failed serializing session store: {err}"))
@@ -27516,12 +27569,18 @@ enum SessionRegistryError {
 struct SessionRuntimeState {
     store_path: String,
     groups: session_groups::Catalog,
+    usage: tool_usage::State,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct SessionStoreDiskState {
     version: u32,
+    #[serde(
+        rename = "toolUsage",
+        skip_serializing_if = "tool_usage::State::is_empty"
+    )]
+    usage: tool_usage::State,
     #[serde(skip_serializing_if = "session_groups::Catalog::is_empty")]
     groups: session_groups::Catalog,
     entries: Vec<SessionEntry>,
@@ -27532,6 +27591,7 @@ impl Default for SessionStoreDiskState {
         Self {
             version: 1,
             groups: session_groups::Catalog::default(),
+            usage: tool_usage::State::default(),
             entries: Vec::new(),
         }
     }
@@ -27593,6 +27653,7 @@ impl SessionRegistry {
             runtime: Mutex::new(SessionRuntimeState {
                 store_path: SESSION_STORE_PATH.to_owned(),
                 groups: session_groups::Catalog::default(),
+                usage: tool_usage::State::default(),
             }),
         }
     }
@@ -27625,11 +27686,13 @@ impl SessionRegistry {
             ));
         }
         loaded.groups.validate(&loaded.entries)?;
+        loaded.usage.validate()?;
         let mut entries_guard = self.entries.lock().await;
         // Publish path, catalog and rows together only after successful I/O.
-        persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups)?;
+        persist_session_store_disk_state(&path, &loaded.entries, &loaded.groups, &loaded.usage)?;
         runtime_guard.store_path = path;
         runtime_guard.groups = loaded.groups;
+        runtime_guard.usage = loaded.usage;
         self.events.changed("store", None);
         *entries_guard = loaded
             .entries
@@ -27649,7 +27712,12 @@ impl SessionRegistry {
         }
         let entries = self.entries.lock().await;
         let rows = entries.values().cloned().collect::<Vec<_>>();
-        let _ = persist_session_store_disk_state(&runtime.store_path, &rows, &runtime.groups);
+        let _ = persist_session_store_disk_state(
+            &runtime.store_path,
+            &rows,
+            &runtime.groups,
+            &runtime.usage,
+        );
     }
 
     async fn record_decision(&self, request: &ActionRequest, decision: &Decision) {
@@ -27689,6 +27757,7 @@ impl SessionRegistry {
             entry.last_thread_id = delivery_hints.thread_id.clone();
         }
         entry.push_history(SessionHistoryEvent {
+            usage: None,
             at_ms: now,
             kind: SessionHistoryKind::Decision,
             request_id: Some(request.id.clone()),
@@ -27712,6 +27781,14 @@ impl SessionRegistry {
     }
 
     async fn record_send(&self, send: SessionSend) -> (SessionView, SessionHistoryRecord) {
+        self.record_observation(send, None).await
+    }
+
+    async fn record_observation(
+        &self,
+        send: SessionSend,
+        observation: Option<tool_usage::Observation>,
+    ) -> (SessionView, SessionHistoryRecord) {
         let SessionSend {
             session_key,
             request_id,
@@ -27744,6 +27821,7 @@ impl SessionRegistry {
         }
 
         let event = SessionHistoryEvent {
+            usage: observation.map(|fact| fact.bind(entry)),
             at_ms: now,
             kind: SessionHistoryKind::Send,
             request_id,
@@ -28657,6 +28735,8 @@ enum SessionHistoryKind {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SessionHistoryEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<tool_usage::Observation>,
     at_ms: u64,
     kind: SessionHistoryKind,
     request_id: Option<String>,

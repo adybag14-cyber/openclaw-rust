@@ -1,6 +1,117 @@
 # OpenClaw v4 gateway interoperability
 
-## Local discovery and migration compatibility
+## Local activity and offline tool usage
+
+This revision registers **245** local operations. It matches **212** core
+names on both fixed snapshots (201 advertised). Of the remaining 372
+release and 375 development names, 17 have separately verified retirement
+responses, not working operations. [The gap ledger](gateway-gaps.md)
+separates local functionality from that name inventory.
+
+### Offline tool-usage reports
+
+This gateway supports `toolUsage.status`, `toolUsage.import` and
+`toolUsage.reset` for a signed, authenticated v4 administrator on the local
+`main` agent. Use the existing single-owner session store. Configured
+ownership, role maps and live prompt ranking are not supported. These
+methods neither invoke tools nor give callers access to tools.
+
+1. Read `toolUsage.status` with `{"limit":10}` for a ranked summary.
+   A real local session key can be included; a ranked prompt snapshot
+   is never invented. The `enabled` flag describes live ranking, not the
+   availability of offline reports.
+2. Preview `toolUsage.import` with `{"sinceDays":14,"dryRun":true}`.
+   Review the counts of successful and excluded events. Use the same
+   request with `dryRun:false` to commit that import. Imports count
+   only the still-visible, uncovered portion of the requested interval,
+   not an all-time total. A repeat covering no new events adds no score.
+3. `toolUsage.reset` with `{}` clears scores and imported intervals,
+   not chat history. It changes the index generation. Reimporting still
+   present events after a reset is intentional.
+
+Only runtime-bound completion markers can contribute. The old store format
+remains readable, but text-only histories do not retrospectively prove an
+execution succeeded. Keep a private backup if switching versions: an
+older writer can drop optional measurement fields on the next save.
+Missing, inherited, cancelled, pending, failed, unknown and wrapper
+events do not add to the score. The report uses core
+tool identities only. It does not label plugin, MCP, provider-native or
+arbitrary command activity as a measured local core operation.
+
+The numeric oracle runs only the pinned upstream decay and merge helpers
+(14-day half-life, 90-day retention). It does not run an upstream tool or
+session importer. To compare with either fixed pin, use the LF checkout
+from the bundle procedure and the same Rust test log as the schema tests:
+
+```sh
+node scripts/parity/check-tool-usage.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/agents/tool-usage.ts" "$OUT/node_modules/esbuild"
+```
+
+This is not full parity with upstream's SQL index or catalog. There is no
+background live-ranking writer, cold-store loader, external plugin
+inventory, automatic command activation or access to another agent's
+history. The imported history is bounded; results cannot reconstruct a
+deleted or truncated session. No raw result text is returned.
+
+### Connection-local activity reports
+
+The v4 `audit.list` and `audit.activity.list` routes share a bounded
+view of the signed reader's own local-chat connection. They present
+accepted turns in reverse sequence order. A completed request contributes
+one start and one terminal event. Cancelling a turn records the result
+of cancellation, not a fictitious success. Replaying the idempotency
+key of an already accepted turn does not create new events.
+
+For example, send `{"agentId":"main","kind":"agent_run","limit":10}`
+to either method. If the response includes `nextCursor`, pass it as
+`cursor` to the same method on the same connection. `after` and `before`
+are inclusive Unix-millisecond bounds. Use the returned opaque `runId`,
+not the raw request identifier, to filter a run.
+
+The response omits message bodies, provider output, account identities,
+device IDs and local paths. Activity reports add the v1 event type to
+the same metadata projection. They do not expose tool or channel logs.
+A session reset, archive or store change can remove a run from this
+view. Disconnection ends access. The report is bounded by retained runs
+and by a 30-day upper age limit; it is **not** a durable or complete
+security log. Turning off `logging.audit.enabled` suppresses new
+observations rather than clearing history.
+
+To check the two shapes against the pinned upstream projections, reuse
+the LF sources, test log and bundled esbuild dependency:
+
+```sh
+node scripts/parity/check-local-audit.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/audit.ts" "$OUT/node_modules/esbuild"
+```
+
+Only the reviewed projection functions execute. This comparison verifies
+field conversion, not upstream event storage, cross-user access, retention
+policies, live channels or supervisor-level auditing.
+
+### Verification of local reports
+
+| Native Windows GNU (1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 609 / 0 / 2 | `fbd22dd53e0ae461abcbc89a6075bf543ae6f15a0ba5f5f80b35fa5b2452310a` |
+| SQLite feature | 613 / 0 / 2 | `d2854456d82d54fbd2e2e3ac44c600fbb53a48fc7f1457f37fe322e51fb6d837` |
+
+The base runs do not include the two opt-in tests. The upstream v4
+client ran separately on both profiles against each of the two fixed
+pins. Each pin/profile checked 13 wire samples and 188 RPC fixtures plus
+session access, actual paginated start/finish metadata, idempotent
+retry, result redaction, role denial and the import preview. The signed
+mock turn uses a local loopback fixture. No new tool is invoked to
+produce a usage sample and no external account is needed.
+
+Both executables were rebuilt from the verified package source. Each
+passed the local authenticated CLI smoke and the compiled inventory
+check. Windows process cleanup is not a Linux shutdown test. Both
+profiles passed strict all-target Clippy and format checks. CP1 now
+selects both nested Rust suites explicitly and verifies nonempty results.
+
+## Previous local discovery and migration compatibility
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
@@ -8,7 +119,7 @@
 | Development, 2026-12-14 | [216226e](https://github.com/openclaw/openclaw/tree/216226e6e0f95893b2c12eade065994e766de7d2) | 207 / 587 | 196 / 560 |
 
 Only two local routes were added; **17** deliberately retired handlers
-remain separate from the 240 registered operations. They can report
+remained separate from the 240 operations at that revision. They can report
 compatibility errors to authorized clients but cannot execute actions.
 See the [gap ledger](gateway-gaps.md) for the workload without them.
 
