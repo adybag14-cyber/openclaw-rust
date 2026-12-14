@@ -134,6 +134,52 @@ for (const [deviceIdentity, scope] of [
       await assert.rejects(client.request("toolUsage.status",{}));
       await assert.rejects(client.request("toolUsage.import",{dryRun:true}));
     }
+    const personas = "tts.personas";
+    assert.equal(hello.features.methods.includes(personas), !!deviceIdentity);
+    if (deviceIdentity) {
+      assert.deepEqual(await client.request(personas, {}), {active:null, personas:[]});
+      await assert.rejects(client.request(personas, {provider:"invalid"}));
+      console.log("GatewayClient v4: read-only speech persona catalog OK");
+    } else {
+      await assert.rejects(client.request(personas, {}));
+    }
+    // Exercise every signed identity before the administrator's early exit.
+    if (deviceIdentity) {
+      assert(hello.features.methods.includes("users.setAvatar"));
+      const { profile } = await client.request("users.self", {});
+      const icon = {
+        profileId: profile.id,
+        avatarBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        mime: "image/png",
+      };
+      if (scope !== "operator.read") {
+        assert.equal(profile.avatarMime, icon.mime);
+        assert.equal(profile.hasAvatar, true);
+      }
+      const applied = await client.request("users.setAvatar", icon);
+      assert.equal(applied.avatarRevision, "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460-png");
+      assert.equal(applied.profile.id, profile.id);
+      assert.equal(applied.profile.avatarMime, icon.mime);
+      assert.equal(applied.profile.hasAvatar, true);
+      assert(!JSON.stringify(applied).includes(icon.avatarBase64));
+      assert.deepEqual(await client.request("users.setAvatar", icon), applied);
+      await assert.rejects(client.request("users.setAvatar", { ...icon, avatarBase64: "invalid" }));
+      const other = profile.id === "0".repeat(64) ? "1".repeat(64) : "0".repeat(64);
+      await assert.rejects(client.request("users.setAvatar", { ...icon, profileId: other }));
+      assert.equal((await client.request("users.self", {})).profile.avatarMime, icon.mime);
+      console.log("GatewayClient v4: own-profile PNG revision, identity and replay OK", scope);
+    }
+    const storageInventory = "storage.locations.list";
+    assert.equal(hello.features.methods.includes(storageInventory),!!deviceIdentity);
+    if(deviceIdentity) {
+      // The loopback client fixture starts with the empty in-memory store.
+      assert.deepEqual(await client.request(storageInventory,{}),{locations:[]});
+      await assert.rejects(client.request(storageInventory,{probe:true}));
+      assert(!hello.features.methods.includes("storage.locations.probe"));
+      console.log("GatewayClient v4: signed metadata-only storage inventory OK");
+    } else {
+      await assert.rejects(client.request(storageInventory,{}));
+    }
     assert(hello.features.methods.includes("commands.list"));
     const textCatalog=await client.request("commands.list",{scope:"text",includeArgs:true});
     assert.deepEqual(textCatalog.commands.map(c=>c.name),["stop"]);
@@ -467,6 +513,8 @@ for (const [deviceIdentity, scope] of [
       assert(!hello.features.events.includes("task.suggestion"));
       await assert.rejects(client.request("taskSuggestions.list",{}));
       assert(!hello.features.events.includes("users.prefs.changed"));
+      assert(!hello.features.methods.includes("users.setAvatar"));
+      await assert.rejects(client.request("users.setAvatar",{}));
       assert(!hello.features.methods.includes("users.background.get"));
       await assert.rejects(client.request("users.background.get",{}));
       await assert.rejects(client.request("themes.list",{}));

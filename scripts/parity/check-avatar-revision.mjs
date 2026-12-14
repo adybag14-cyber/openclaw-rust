@@ -1,0 +1,31 @@
+// Verify the upstream avatar-revision spelling only. The SQL, image
+// persistence and remote identity systems are deliberately not loaded.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+const [, , log, source, builder]=process.argv;
+assert(log && source,"usage: check-avatar-revision.mjs TEST_LOG UPSTREAM/src/state/user-profiles-internal.ts [ESBUILD]");
+const raw = readFileSync(source);
+const id = createHash("sha1").update("blob " + raw.length + "\0").update(raw).digest("hex");
+assert(["338498944cc9e91ec19eef7f33ecb780f92ddcfa","7bddb3b7b6545184872f65fced96bb4068a31e88"].includes(id),"unexpected user profile source");
+const text=raw.toString("utf8");
+const start=text.indexOf("export function formatUserProfileAvatarEtag(");
+assert(start>0);
+const formatter=text.slice(start,text.indexOf("\n}",start)+2);
+assert.equal(formatter,"export function formatUserProfileAvatarEtag(sha256: string, mime: UserProfileAvatarMime): string {\n  return `\"${sha256}-${mime.slice(\"image/\".length)}\"`;\n}");
+const { transformSync }=createRequire(import.meta.url)(builder ? resolve(builder) : "esbuild");
+const js=transformSync(formatter,{loader:"ts",format:"esm"}).code;
+const { formatUserProfileAvatarEtag }=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const label="local-avatar-fixture:";
+const lines=readFileSync(log,"utf8").split(/\r?\n/u).filter(v=>v.includes(label));
+assert.equal(lines.length,1);
+const [result,profile]=JSON.parse(lines[0].split(label)[1]);
+const pixel=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+const digest=createHash("sha256").update(pixel).digest("hex");
+assert.equal(result.profile.avatarMime,"image/png");
+assert.equal(result.profile.hasAvatar,true);
+assert.deepEqual(result.profile,profile.profile);
+assert.equal(formatUserProfileAvatarEtag(digest,"image/png"),JSON.stringify(result.avatarRevision));
+console.log("Own-profile PNG revision matches upstream ETag formatter:",id);

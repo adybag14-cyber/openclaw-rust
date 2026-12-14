@@ -1,8 +1,102 @@
 # OpenClaw v4 gateway interoperability
 
+## Local avatar and read-only catalogs
+
+Use a signed v4 operator on a single-owner instance. A signed reader
+can change **their own** avatar, even without the general write scope.
+The new methods are absent from unsigned discovery. Labels are visible
+to authorised clients; keep private data out of those labels.
+
+### Change the picture on this device
+
+1. Read `users.self` and use the ID from your current profile.
+2. Call `users.setAvatar` with exactly `profileId`, `mime` set to
+   `image/png`, and `avatarBase64` (the PNG bytes in standard base64,
+   without a data URL prefix). The device must already have the profile.
+3. Use the returned `profile` and `avatarRevision`. The revision is
+   the SHA-256 of the decoded PNG in hexadecimal followed by `-png`.
+   Repeating identical content keeps the same revision. The response
+   contains metadata, not the image or an address for downloading it.
+
+This is a narrow image format: 1–512 pixels per side, at most 512 KiB
+decoded, 8-bit non-interlaced grayscale, grayscale with alpha, RGB or
+RGBA. Re-export without optional metadata or a palette if needed. CRCs,
+compressed data length, scanline lengths and row filter tags are
+checked before committing. No URL, SVG, file path or system image
+decoder is accepted. The current identity and stored state are
+rechecked before publication. A different profile ID is rejected.
+
+**Storage and compatibility.** The local profile file is not encrypted.
+A profile saved with the new avatar field cannot be read by older
+versions that reject unknown fields. Back up the existing profile
+before using this feature if you need to roll back. This does not
+synchronise images with remote accounts or expose an HTTP asset route.
+
+### Inspect configuration without starting a provider
+
+* `storage.locations.list` takes `{}` and returns `locations`, ordered
+  by name. Each item contains only `name`, `provider` and `encrypted`.
+  The boolean reports configured encryption intent, not whether a
+  passphrase works. The local projection accepts at most 256 entries.
+  There is no filesystem or network probe, secret lookup or disclosure
+  of a storage destination.
+* `tts.personas` takes `{}` and returns `active` and `personas`.
+  The active ID is the configured default if present in the list,
+  otherwise null. At most 128 personas and 32 provider entries per
+  persona are supported. IDs are normalised, including the `edge` to
+  `microsoft` provider alias. Labels, descriptions, provider names and
+  fallback policy can be returned, but not provider settings. This is
+  not a voice service query. A preferences-file override, ambiguous
+  aliases or unsupported metadata cannot be projected as a partial
+  inventory.
+
+Both methods use a current local configuration snapshot. A changed
+authority, shared ownership or custom role definitions prevent a
+response. They neither execute tools nor activate plugins.
+
+### Reproduce the scoped checks
+
+Use the pinned LF checkout and native test log described below. With
+the same esbuild module as the contract harness, run for **each** pin:
+
+```sh
+node scripts/parity/check-avatar-revision.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/state/user-profiles-internal.ts" "$OUT/node_modules/esbuild"
+node scripts/parity/check-storage-catalog.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/storage/locations.ts" "$OUT/node_modules/esbuild"
+node scripts/parity/check-tts-personas.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/tts/tts-settings.ts" "$OUT/node_modules/esbuild"
+```
+
+These compare the upstream ETag formatter, location ordering and
+encryption flags, and four speech configuration projections. They do
+not execute the upstream database, secret store or speech runtime.
+The signed upstream client exercised a valid avatar, identical replay,
+invalid input and foreign-profile rejection, and empty catalog reads,
+with read, write and administrator scopes on both pins. Populated and
+malformed catalogs are tested with isolated fixtures.
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 618 / 0 / 2 | `db18d1a136b1326fec94c5af12c2da5e471e021b50c566cad0921907454de85a` |
+| SQLite feature | 622 / 0 / 2 | `0e05c54108fee2c281db13f9128f8f145575388fe172b46ea75bad5f6a97220d` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 59 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 191 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+The compiled compatibility command uses its embedded manifest
+(`ae9d98c`), not the source of the two SDK builds. The separate
+[gap ledger](gateway-gaps.md) compares the signed release and the
+development snapshot and records what is still missing.
+
 ## Local activity and offline tool usage
 
-This revision registers **245** local operations. It matches **212** core
+The activity revision registered **245** operations and matched **212** core
 names on both fixed snapshots (201 advertised). Of the remaining 372
 release and 375 development names, 17 have separately verified retirement
 responses, not working operations. [The gap ledger](gateway-gaps.md)

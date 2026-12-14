@@ -1,3 +1,4 @@
+pub(crate) mod catalog_reads;
 mod chat_reads;
 mod config_commit;
 mod config_lookup;
@@ -26,6 +27,7 @@ mod session_list;
 mod session_ops;
 pub(crate) mod session_pins;
 pub(crate) mod session_streams;
+mod speech_personas;
 pub(crate) mod tool_usage;
 mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -416,6 +418,18 @@ impl MethodRegistry {
                     min_role: "owner",
                 },
                 MethodSpec {
+                    name: "storage.locations.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "tts.personas",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "audit.list",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -783,6 +797,12 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "users.setdisplayname",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "users.setavatar",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1907,6 +1927,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "models.list",
     "tools.effective",
     "tools.catalog",
+    "storage.locations.list",
+    "tts.personas",
     "audit.list",
     "audit.activity.list",
     "toolUsage.status",
@@ -2016,6 +2038,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "presence.query",
     "users.self",
     "users.setDisplayName",
+    "users.setAvatar",
     "users.personalFile.get",
     "users.personalFile.set",
     "question.request",
@@ -2461,7 +2484,9 @@ impl RpcDispatcher {
             "set-heartbeats" => self.handle_set_heartbeats(req).await,
             // No authenticated connection or scope snapshot on this path.
             // Reject locally rather than delegating to the fallback dispatcher.
-            "toolusage.status"
+            "storage.locations.list"
+            | "tts.personas"
+            | "toolusage.status"
             | "toolusage.import"
             | "toolusage.reset"
             | "audit.list"
@@ -2614,6 +2639,7 @@ impl RpcDispatcher {
             "presence.query" => self.handle_client_info(req, None).await,
             "users.self" => self.local_profile(req, None, None).await,
             "users.setdisplayname" => self.local_profile(req, None, None).await,
+            "users.setavatar" => self.local_profile(req, None, None).await,
             "users.personalfile.get" => self.local_profile(req, None, None).await,
             "users.personalfile.set" => self.local_profile(req, None, None).await,
             "question.request" => questions::unavailable(),

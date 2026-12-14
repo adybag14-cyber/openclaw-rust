@@ -68,6 +68,8 @@ const PAIRING_METHODS: &[&str] = &[
     "node.rename",
 ];
 const READ_METHODS: &[&str] = &[
+    "storage.locations.list",
+    "tts.personas",
     "audit.list",
     "audit.activity.list",
     "sessions.companion.ask",
@@ -168,6 +170,7 @@ const READ_METHODS: &[&str] = &[
     "users.list",
     "users.self",
     "users.setdisplayname",
+    "users.setavatar",
     "users.personalfile.get",
     "users.personalfile.set",
     "progresscard.get",
@@ -845,7 +848,9 @@ fn legacy_methods() -> Vec<&'static str> {
                     | "commands.list"
                     | "users.background.get"
             ) && !crate::gateway::local_profiles::is_discovery(&name)
+                && name != "users.setavatar"
                 && !crate::gateway::local_chat::audit::handles(&name)
+                && !crate::gateway::catalog_reads::handles(&name)
                 && !crate::gateway::tool_usage::handles(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
@@ -865,6 +870,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
     }
     if matches!(auth, ResolvedGatewayAuth::None)
         && (gateway_catalog::retirement(name).is_some()
+            || crate::gateway::catalog_reads::handles(name)
             || crate::gateway::tool_usage::handles(name))
     {
         return true;
@@ -897,6 +903,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "users.list"
                 | "users.self"
                 | "users.setdisplayname"
+                | "users.setavatar"
                 | "gateway.identity.get"
                 | "presence.activity"
                 | "sessions.viewers.set"
@@ -1763,6 +1770,7 @@ async fn handle_connection(
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
+                    && (!crate::gateway::catalog_reads::handles(name) || principal.is_some())
                     && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
                     && check_method(wire, &normalize_method(name), &role, &scopes).is_none()
@@ -2122,6 +2130,16 @@ async fn handle_connection(
                                     details: None,
                                 },
                             }
+                        } else if crate::gateway::catalog_reads::handles(&method) {
+                            state
+                                .rpc
+                                .catalog_read(&req, subscriptions.principal.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|guard| guard.auth == settings.auth)
+                                })
+                                .await
                         } else if crate::gateway::tool_usage::handles(&method) {
                             state
                                 .rpc
@@ -2132,6 +2150,29 @@ async fn handle_connection(
                                         .filter(|guard| guard.auth == settings.auth)
                                 })
                                 .await
+                        } else if method == "users.setavatar" {
+                            if let Some((store, actor)) = state
+                                .profiles
+                                .as_ref()
+                                .zip(subscriptions.principal.as_ref())
+                            {
+                                let guard = live_settings.clone();
+                                let expected = settings.auth.clone();
+                                let socket = out_tx.clone();
+                                store
+                                    .update_avatar(&req.params, actor, move || {
+                                        guard.try_lock_owned().ok().filter(|current| {
+                                            current.auth == expected && !socket.is_closed()
+                                        })
+                                    })
+                                    .await
+                            } else {
+                                RpcDispatchOutcome::Error {
+                                    code: 403,
+                                    message: "profile image requires a signed local profile".into(),
+                                    details: None,
+                                }
+                            }
                         } else if crate::gateway::local_profiles::handles(&method) {
                             state
                                 .rpc
@@ -2208,6 +2249,7 @@ async fn handle_connection(
                             || viewing_pins
                             || crate::gateway::local_profiles::handles(&method)
                             || crate::gateway::local_chat::audit::handles(&method)
+                            || crate::gateway::catalog_reads::handles(&method)
                             || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
                             || session_card::handles(&method)
@@ -2521,7 +2563,8 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 }
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
-    if crate::gateway::local_chat::audit::handles(method)
+    if (crate::gateway::local_chat::audit::handles(method)
+        || crate::gateway::catalog_reads::handles(method))
         && (wire != Wire::V4 || role != "operator")
     {
         return Some("requires signed local operator".into());
@@ -2534,7 +2577,8 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
     if wire != Wire::V4 && gateway_catalog::retirement(method).is_some() {
         return Some("retirement guidance requires an authenticated v4 gateway".into());
     }
-    if (crate::gateway::local_profiles::is_discovery(method) || method == "users.background.get")
+    if (crate::gateway::local_profiles::is_discovery(method)
+        || matches!(method, "users.background.get" | "users.setavatar"))
         && wire != Wire::V4
     {
         return Some("personal discovery requires a signed v4 operator".to_owned());
@@ -3049,6 +3093,9 @@ mod tests {
         };
         let legacy = legacy_methods();
         for (spelling, required) in [
+            ("storage.locations.list", "operator.read"),
+            ("tts.personas", "operator.read"),
+            ("users.setAvatar", "operator.read"),
             ("audit.list", "operator.read"),
             ("audit.activity.list", "operator.read"),
             ("toolUsage.status", "operator.admin"),
@@ -3295,6 +3342,7 @@ mod tests {
             "users.list",
             "users.self",
             "users.setDisplayName",
+            "users.setAvatar",
             "presence.activity",
             "sessions.viewers.set",
             "presence.query",

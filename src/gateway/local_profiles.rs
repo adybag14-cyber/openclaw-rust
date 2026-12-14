@@ -1,5 +1,6 @@
 //! A signed local operator gets a device-local profile. This is deliberately
 //! not an email identity, SSO account, role grant, or owner impersonation.
+mod avatar;
 mod library;
 mod themes;
 use super::*;
@@ -11,7 +12,7 @@ use std::io::{ErrorKind, Read};
 
 const BACKGROUND: &str = "ui.background";
 
-// The local profile has no image store or HTTP asset grant. Never accept a
+// A profile avatar is not a background asset or HTTP grant. Never accept a
 // remote locator, CSS or a custom source through the generic preferences API.
 fn valid_background(value: &Value) -> bool {
     let Some(row) = value.as_object() else {
@@ -66,6 +67,7 @@ pub(crate) fn handles(method: &str) -> bool {
             "users.self"
                 | "users.list"
                 | "users.setdisplayname"
+                | "users.setavatar"
                 | "themes.list"
                 | "themes.get"
                 | "themes.set"
@@ -124,6 +126,8 @@ struct Profile {
     updated_at: u64,
     prefs: Entries,
     personal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avatar: Option<avatar::Avatar>,
     #[serde(default)]
     library: library::Library,
     #[serde(default, skip_serializing_if = "library::Uploads::is_empty")]
@@ -139,6 +143,7 @@ impl Profile {
             updated_at: now,
             prefs: Entries::new(),
             personal: None,
+            avatar: None,
             library: library::Library::default(),
             uploads: library::Uploads::default(),
         }
@@ -146,6 +151,7 @@ impl Profile {
     fn valid(&self) -> bool {
         self.display_name.as_deref().is_none_or(valid_name)
             && self.personal.as_deref().is_none_or(valid_note)
+            && self.avatar.as_ref().is_none_or(avatar::Avatar::valid)
             && self.library.valid()
             && self.uploads.valid()
             && self.prefs.len() <= 128
@@ -155,7 +161,7 @@ impl Profile {
                 .all(|(key, v)| valid_pref(key, v) && !v.is_null())
     }
     fn public(&self, id: &str) -> Value {
-        json!({"id":id,"displayName":self.display_name,"avatarMime":null,"mergedInto":null,"createdAt":self.created_at,"updatedAt":self.updated_at,"emails":[],"githubIdentity":null,"hasAvatar":false})
+        json!({"id":id,"displayName":self.display_name,"avatarMime":self.avatar.as_ref().map(|_|avatar::MIME),"mergedInto":null,"createdAt":self.created_at,"updatedAt":self.updated_at,"emails":[],"githubIdentity":null,"hasAvatar":self.avatar.is_some()})
     }
     fn file(&self, id: &str) -> Value {
         json!({"agentId":DEFAULT_AGENT_ID,"profileId":id,"content":self.personal.as_deref().unwrap_or_default(),
@@ -231,6 +237,14 @@ impl Store {
             anyhow::anyhow!("invalid, nonprivate, or unsupported device profile store")
         })?;
         let disk = if let Some(existing) = current {
+            if existing
+                .profiles
+                .values()
+                .filter_map(|p| p.avatar.as_ref())
+                .any(|img| !img.valid_payload())
+            {
+                anyhow::bail!("invalid local profile image");
+            }
             existing
         } else {
             let mut seed = [0; 32];
@@ -732,6 +746,92 @@ mod tests {
             RpcDispatchOutcome::Handled(v) => v,
             bad => panic!("unexpected reply {bad:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn only_my_current_signed_profile_can_change_its_avatar() {
+        let path = file();
+        let rpc = RpcDispatcher::new();
+        let store = Store::open(&path).unwrap();
+        let mut reader = device("a");
+        reader.writer = false;
+        let mut other = device("b");
+        other.admin = true;
+        let before = call(&rpc, &store, &reader, "users.self", json!({})).await;
+        assert_eq!(before["profile"]["hasAvatar"], false);
+        let mine = before["profile"]["id"].clone();
+        let outsider = call(&rpc, &store, &other, "users.self", json!({})).await;
+        let stale = Store::open(&path).unwrap();
+        let png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let request = json!({"profileId":mine,"mime":"image/png","avatarBase64":png});
+        const SET: &str = "users.setAvatar";
+        let prior = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            rpc.handle_request(&frame(SET, request.clone())).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert!(matches!(
+            rpc.local_profile(&frame(SET, request.clone()), Some(&store), None)
+                .await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert!(matches!(
+            store.update_avatar(&request, &other, || Some(())).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert!(matches!(
+            store.update_avatar(&request, &reader, || None::<()>).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        for rejected in [
+            json!({"mime":"image/jpeg","avatarBase64":png,"profileId":mine}),
+            json!({"mime":"image/png","avatarBase64":"not-an-image","profileId":mine}),
+            json!({"mime":"image/png","avatarBase64":png,"profileId":outsider["profile"]["id"]}),
+            json!({"mime":"image/png","avatarBase64":png,"profileId":mine,"src":"remote"}),
+        ] {
+            assert!(matches!(
+                store.update_avatar(&rejected, &reader, || Some(())).await,
+                RpcDispatchOutcome::Error { .. }
+            ));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), prior);
+        let RpcDispatchOutcome::Handled(first) =
+            store.update_avatar(&request, &reader, || Some(())).await
+        else {
+            panic!("local PNG refused")
+        };
+        assert_eq!(
+            first["avatarRevision"],
+            "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460-png"
+        );
+        assert_eq!(first["profile"]["avatarMime"], "image/png");
+        assert_eq!(first["profile"]["hasAvatar"], true);
+        assert_eq!(first["profile"]["id"], mine);
+        assert!(!first.to_string().contains(png));
+        let saved = std::fs::read(&path).unwrap();
+        assert!(
+            matches!(store.update_avatar(&request,&reader,||Some(())).await,RpcDispatchOutcome::Handled(v) if v==first)
+        );
+        assert!(matches!(
+            stale.update_avatar(&request, &reader, || Some(())).await,
+            RpcDispatchOutcome::Error { .. }
+        ));
+        assert_eq!(saved, std::fs::read(&path).unwrap());
+        let reopened = Store::open(&path).unwrap();
+        let current = call(&rpc, &reopened, &reader, "users.self", json!({})).await;
+        assert_eq!(current["profile"], first["profile"]);
+        assert_eq!(
+            call(&rpc, &reopened, &other, "users.self", json!({})).await,
+            outsider
+        );
+        let roster = call(&rpc, &reopened, &other, "users.list", json!({})).await;
+        assert!(!roster.to_string().contains(png));
+        println!("local-avatar-fixture:{}", json!([first, current, roster]));
+        let mut edited: Value = serde_json::from_slice(&saved).unwrap();
+        edited["profiles"][mine.as_str().unwrap()]["avatar"]["revision"] = json!("invalid");
+        std::fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert!(Store::open(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
