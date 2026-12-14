@@ -8,6 +8,29 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Update reporting, local previews and speech preferences
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 220 / 584 | 209 / 557 | 364 | 347 / 567 |
+| Development `216226e` | 220 / 587 | 209 / 560 | 367 | 350 / 570 |
+
+Of 253 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+| Method | Behavior checked | Remaining boundary |
+| --- | --- | --- |
+| `update.run` | Correct refusal on an unmanaged installation; no success or restart claim. | No managed checkout, package updates, process signals, external handoff or restart. |
+| `update.status` | Signed administrator reads a cached result. Five results matched the upstream status projection and exported schema. | No live refresh, installer, update source or run scheduler. |
+| `controlUi.sessionPreview` | A signed client reads an actual local conversation card. Ten input cases and six projections matched both pinned helpers. | No shared sessions, provider or additional asset access. |
+| `tts.setPersona` / `tts.personas` | Thirteen choices and reads matched the upstream handler with an in-memory preferences record. | No preferences file, synthesis change, voice or provider verification. |
+
+These are three new names and two corrections to existing paths.
+See [local settings and session cards](modern-gateway.md#local-settings-and-session-cards).
+The ledgers below describe earlier checkpoints.
+
 ## Session reads and activity evidence
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

@@ -139,6 +139,17 @@ for (const [deviceIdentity, scope] of [
     }
     console.log("GatewayClient v4: local audit admission and private boundaries OK");
     const usageAdmin=!!deviceIdentity&&scope==="operator.admin";
+    assert.equal(hello.features.methods.includes("update.status"),usageAdmin);
+    if(usageAdmin){
+      const blank={sentinel:null,updateAvailable:null};
+      assert.deepEqual(await client.request("update.status",{}),blank);
+      assert.deepEqual(await client.request("update.status",{refreshCheckout:false}),blank);
+      await assert.rejects(client.request("update.status",{refreshCheckout:true}));
+      await assert.rejects(client.request("update.status",{unknown:true}));
+      console.log("GatewayClient v4: signed administrator local cached update status OK");
+    }else{
+      await assert.rejects(client.request("update.status",{}));
+    }
     const storageRoute="sessions.storage.status";
     assert(!hello.features.methods.includes("sessions.storage.run"));
     assert.equal(hello.features.methods.includes(storageRoute),usageAdmin);
@@ -178,6 +189,30 @@ for (const [deviceIdentity, scope] of [
     }else{
       await assert.rejects(client.request("toolUsage.status",{}));
       await assert.rejects(client.request("toolUsage.import",{dryRun:true}));
+    }
+    const hover="controlUi.sessionPreview";
+    assert.equal(hello.features.methods.includes(hover),!!deviceIdentity);
+    if (deviceIdentity) {
+      for (const params of [{},{sessionKey:" "},{sessionKey:"main",secret:"x"}]) {
+        await assert.rejects(client.request(hover,params));
+      }
+      for (const key of ["agent:another:main","agent:main:cron:missing","unrecognized"]) {
+        assert.deepEqual(await client.request(hover,{sessionKey:key}),{status:"unavailable"});
+      }
+      console.log("GatewayClient v4: signed direct-session hover boundary OK");
+    } else {
+      await assert.rejects(client.request(hover,{sessionKey:"main"}));
+    }
+    const choosePersona = "tts.setPersona";
+    const writableSpeech = !!deviceIdentity && ["operator.write", "operator.admin"].includes(scope);
+    assert.equal(hello.features.methods.includes(choosePersona), writableSpeech);
+    if (writableSpeech) {
+      await assert.rejects(client.request(choosePersona, { persona: "missing" }));
+      await assert.rejects(client.request(choosePersona, { persona: "off", extra: 1 }));
+      assert.deepEqual(await client.request(choosePersona, { persona: "  OFF  " }), { persona: null });
+      console.log("GatewayClient v4: signed writer local voice preference clear OK");
+    } else {
+      await assert.rejects(client.request(choosePersona, { persona: null }));
     }
     const personas = "tts.personas";
     assert.equal(hello.features.methods.includes(personas), !!deviceIdentity);
@@ -676,6 +711,7 @@ for (const [deviceIdentity, scope] of [
       assert(!hidden.sessions.some(row=>row.key===key));
       const bin=await client.request("sessions.list",{rowMode:"sidebar",archived:true,search:draft.displayName});
       assert(bin.sessions.some(row=>row.key===key&&row.archiveReason==="manual"));
+      assert.deepEqual(await client.request(hover,{sessionKey:key}),{status:"unavailable"});
       assert.equal((await client.request("sessions.catalog.continue",locator)).sessionKey,key);
       const resolved=await client.request("sessions.catalog.resolve",locator);
       assert.equal(resolved.sessionId,created.sessionId);
@@ -803,6 +839,14 @@ for (const [deviceIdentity, scope] of [
       const recent=await client.request("sessions.get",{key});
       assert.equal(recent.messages.length,2);
       assert.equal(recent.messages[1].content,done.message.content);
+      const compact=await client.request(hover,{sessionKey:" "+key+" "});
+      assert.equal(compact.status,"ok");
+      assert.equal(compact.sessionKey,key);
+      assert.equal(compact.agentId,"main");
+      assert.equal(compact.title,draft.displayName);
+      assert.equal(compact.lastMessagePreview,done.message.content);
+      assert(!("sessionId" in compact || "history" in compact || "goal" in compact));
+      console.log("GatewayClient v4: actual two-turn hover projection OK");
       const found=await client.request("sessions.search",{query:"loopback response",sessionKeys:[key]});
       assert.equal(found.results[0].messageId,recent.messages[1].id);
       assert.equal((await client.request("sessions.abort",{key})).status,"no-active-run");

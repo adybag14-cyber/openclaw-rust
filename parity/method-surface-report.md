@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 250
+- Rust method count: 253
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 250
-- Shared methods: 206
-- Coverage vs upstream: 36.79%
+- Rust method count: 253
+- Shared methods: 209
+- Coverage vs upstream: 37.32%
 
 ### Missing In Rust
 
@@ -59,7 +59,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `controlUi.githubDetail`
 - `controlUi.githubPreview`
 - `controlUi.linkPreview`
-- `controlUi.sessionPreview`
 - `controlUi.sessionPullRequests.checks`
 - `controlUi.sessionPullRequests.subscribe`
 - `conversations.list`
@@ -326,7 +325,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
-- `tts.setPersona`
 - `tts.speak`
 - `ui.command`
 - `ui.command.result`
@@ -335,7 +333,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `update.report`
 - `update.runs.get`
 - `update.runs.list`
-- `update.status`
 - `users.authConnect.answer`
 - `users.authConnect.cancel`
 - `users.authConnect.catalog`
@@ -426,9 +423,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 250
-- Shared methods: 217
-- Coverage vs upstream: 36.97%
+- Rust method count: 253
+- Shared methods: 220
+- Coverage vs upstream: 37.48%
 
 ### Missing In Rust
 
@@ -472,7 +469,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `controlUi.githubDetail`
 - `controlUi.githubPreview`
 - `controlUi.linkPreview`
-- `controlUi.sessionPreview`
 - `controlUi.sessionPullRequests.checks`
 - `controlUi.sessionPullRequests.subscribe`
 - `conversations.list`
@@ -752,7 +748,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
-- `tts.setPersona`
 - `tts.speak`
 - `ui.command`
 - `ui.command.result`
@@ -762,7 +757,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `update.report`
 - `update.runs.get`
 - `update.runs.list`
-- `update.status`
 - `users.authConnect.answer`
 - `users.authConnect.cancel`
 - `users.authConnect.catalog`
