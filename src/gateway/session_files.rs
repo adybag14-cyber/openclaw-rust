@@ -92,7 +92,7 @@ fn decode(req: &RpcRequestFrame) -> Checked<(String, Operation)> {
             }
             Ok((
                 session(&p.session_key, p.agent_id.as_deref())?,
-                Operation::List(p.search.unwrap_or_default().trim().to_lowercase()),
+                Operation::List(p.search.unwrap_or_default()),
             ))
         }
         "sessions.files.preview" => {
@@ -166,23 +166,41 @@ fn file_record(file: &AgentFileState, path: &str, session: &str, include: bool) 
 }
 
 fn view(agent: &AgentEntry, key: &str, id: &str, query: &str) -> Value {
+    // Search only narrows the browser. A session's modified files still drive
+    // its separate activity panel even if there are no matching names.
+    // JS trims BOM, but not the Unicode next-line separator (U+0085).
+    let query =
+        query.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    // The local allowlist is ASCII, already NFC. Preserve the original query
+    // in the response, and do not change document identifiers.
+    let folded = query.to_lowercase().replace('ς', "σ");
     let mut rows = agent
         .files
         .iter()
-        .filter(|(name, _)| is_allowed_agent_file_name(name) && name.to_lowercase().contains(query))
+        .filter(|(name, _)| is_allowed_agent_file_name(name))
         .collect::<Vec<_>>();
-    rows.sort_unstable_by_key(|(name, _)| (name.to_lowercase(), *name));
+    // Reproduce lowercase-first for memory.md and MEMORY.md, the only two
+    // case variants of an allowed file. This is not general ICU collation.
+    rows.sort_unstable_by_key(|(name, _)| (name.to_ascii_lowercase(), std::cmp::Reverse(*name)));
     let mut modified = Vec::new();
     let mut entries = Vec::new();
     for (name, file) in rows {
-        let mut entry = json!({"name":name,"path":name,"kind":"file","size":file.content.len(),"updatedAtMs":file.updated_at_ms});
-        if file.last_writer.as_deref() == Some(id) {
-            entry["sessionKind"] = json!("modified");
+        let written = file.last_writer.as_deref() == Some(id);
+        if written {
             modified.push(file_record(file, name, id, false));
+        }
+        if !name.to_ascii_lowercase().contains(&folded) {
+            continue;
+        }
+        let mut entry = json!({"name":name,"path":name,"kind":"file","size":file.content.len(),"updatedAtMs":file.updated_at_ms});
+        if written {
+            entry["sessionKind"] = json!("modified");
         }
         entries.push(entry);
     }
-    let mut browser = json!({"path":"","entries":entries,"truncated":false});
+    // There are at most nine names, below both upstream list and search
+    // caps. Like the upstream browser, omit truncated on a complete result.
+    let mut browser = json!({"path":"","entries":entries});
     if !query.is_empty() {
         browser["search"] = json!(query);
     }
@@ -414,6 +432,69 @@ mod tests {
         )
         .await;
         r
+    }
+
+    #[test]
+    fn activity_is_independent_of_browser_search_and_never_exposes_other_writes() {
+        let mut agent = default_agent_entry("main");
+        for (name, text, session) in [
+            ("USER.md", "café", Some("ours")),
+            ("MEMORY.md", "aa", None),
+            ("memory.md", "b", Some("other")),
+            ("AGENTS.md", "ccc", None),
+            ("not-listed", "private", Some("ours")),
+        ] {
+            agent.files.insert(
+                name.to_owned(),
+                AgentFileState {
+                    content: text.to_owned(),
+                    last_writer: session.map(str::to_owned),
+                    updated_at_ms: 1_800_000_000_000,
+                },
+            );
+        }
+        let cases = [
+            "",
+            "  MeMoRY  ",
+            "\u{feff}UseR.md\u{a0}",
+            "No Such File",
+            "   ",
+            ".mD",
+            "\u{3c2}",
+            "\u{85}USER.md",
+        ];
+        let results = cases.map(|term| view(&agent, "main", "ours", term));
+        for result in &results {
+            assert_eq!(result["files"].as_array().unwrap().len(), 1);
+            assert_eq!(result["files"][0]["path"], "USER.md");
+            assert!(result["files"][0].get("content").is_none());
+            assert!(result["browser"].get("truncated").is_none());
+            let encoded = result.to_string();
+            for hidden in ["café", "not-listed", "private", "ours", "other"] {
+                assert!(!encoded.contains(hidden));
+            }
+        }
+        let pair = &results[1]["browser"];
+        assert_eq!(pair["search"], "MeMoRY");
+        assert_eq!(pair["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(pair["entries"][0]["name"], "memory.md");
+        assert_eq!(pair["entries"][1]["name"], "MEMORY.md");
+        assert!(pair["entries"][0].get("sessionKind").is_none());
+        assert_eq!(results[2]["browser"]["search"], "UseR.md");
+        assert_eq!(
+            results[2]["browser"]["entries"][0]["sessionKind"],
+            "modified"
+        );
+        assert_eq!(results[3]["browser"]["entries"], json!([]));
+        assert_eq!(results[0], results[4]);
+        assert_eq!(
+            results[5]["browser"]["entries"],
+            results[0]["browser"]["entries"]
+        );
+        assert_eq!(results[6]["browser"]["entries"], json!([]));
+        assert_eq!(results[7]["browser"]["entries"], json!([]));
+        assert_eq!(results[7]["browser"]["search"], "\u{85}USER.md");
+        println!("file-browser-fixture:{}", json!(results));
     }
 
     #[tokio::test]

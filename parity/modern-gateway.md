@@ -1,5 +1,131 @@
 # OpenClaw v4 gateway interoperability
 
+## Local session activity and inspection
+
+Two existing reads now keep their separate views in sync, and two new
+methods report information the local service can actually establish.
+These are single-owner paths. They do not unlock the host filesystem,
+other devices, external audit databases or active maintenance.
+
+### Search without hiding edits
+
+On a live local chat, call `sessions.files.list` with a `sessionKey`
+and, optionally, `search`. After the session edits `USER.md`, a search
+for `"  No match  "` returns an empty `browser.entries` but keeps that
+change in `files`. Before this fix, the search could hide the edit.
+The browser echoes the trimmed search **without changing its case**.
+A complete list omits `truncated`. When both are present, `memory.md`
+sorts before `MEMORY.md`; they are still different documents.
+
+Only the nine eligible in-memory bootstrap names can appear. Relevance
+comes from the matching local writer receipt, not the current query or
+a claim that every read was logged. A session reset changes the binding.
+There is no recursive traversal, host-path fallback or generic locale
+collation. The eight upstream cases compare the browser result and
+the independent touched-file name/kind selection against a synthetic
+directory. The string normalizer trims a byte-order mark but keeps
+U+0085. The tests simulate the directory, path resolution and
+metadata for edited files. They do not read any user files.
+
+### Find a message in pinned conversations
+
+On a signed v4 connection, negotiate `personal-session-pins` and
+`session-search-match-lines`. After pinning a conversation with that
+device, call `sessions.search` with an input such as:
+
+```json
+{"query":"loopback response","scope":{"pinned":true},"limit":5}
+```
+
+The prefix of a conversation may have been trimmed as older messages
+left the local window. Search cannot recover that history. It uses
+the same roster and personal pins as the session list, so an unpinned
+result cannot leak in from another filter. Do not combine `scope`
+with `sessionKeys` or `agentId`. A plain search still accepts those
+older filters. Without the match-line capability no line references
+are added.
+
+The query accepts up to 4,096 UTF-16 code units. The default limit
+is 10 and the maximum is 25. At most 2,000 eligible sessions are
+considered. Each inspected message costs its UTF-8 size times the
+number of search terms against an 8 MiB work budget. Treat
+`truncated: true` as an incomplete result, not evidence that no
+other conversations match.
+
+### Inspect a local admission
+
+Use the `runId` returned by the local chat turn on the same signed
+connection. Pass `{ "runId": "..." }` to `audit.run.inspect`; then
+pass `{ "executionId": "..." }` with the returned execution ID.
+Choose one selector per request. Supplying both is invalid. A new
+connection does not inherit these receipts.
+
+The result is an admission record. It is **not** proof of who made
+the request, an approval or a policy decision. This path labels
+coverage `unattributed` and says which evidence is missing. Neither
+chat text nor the caller can supply the admission stamp.
+
+### Check the local session store
+
+A signed administrator can call `sessions.storage.status` with `{}`.
+One row describes the default local agent. `hotTranscripts` counts
+distinct retained, nonempty windows, not messages. In memory,
+`databaseBytes` is zero. For an installed JSON store, the byte count
+and inventory come from the same successful snapshot. The store
+identifier is a logical URI, never the underlying host path.
+
+This service has no cold archive or maintenance process. Their
+counters remain zero. The optional SQLite feature is a separate
+state backend, not the cold session library. The upstream SQLite
+comparison uses an isolated control database, not a user database.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 630 / 0 / 2 | `8d8c78f86415dd9ef53fe66a76a2050d0c89b7976d1808c050242ad256cb1e15` |
+| SQLite feature | 634 / 0 / 2 | `83faf60ca9408755ba9304247fbdec36312aa4617f409701010ad0964f95a872` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 60 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 208 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+### Repeat the scoped comparisons
+
+Use the two pinned checkouts described below, each with original LF
+source. Repeat for each native profile. Supply the output of the full
+serial `cargo test --locked -- --test-threads=1 --nocapture` run,
+not a truncated console transcript. These commands use the same
+esbuild installation as the schema checks. Use a Node version with
+`node:sqlite` for the isolated cold-store control.
+
+```sh
+builder="$OUT/node_modules/esbuild"
+node scripts/parity/check-transcript-search.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/config/sessions/session-transcript-search-policy.ts" \
+  "$UPSTREAM/packages/normalization-core/src/utf16-slice.ts" "$builder"
+node scripts/parity/check-run-inspection.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/audit/execution-identity-context.ts" \
+  "$UPSTREAM/src/audit/execution-decision-receipts.ts" "$builder"
+node scripts/parity/check-session-storage.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/config/sessions/session-cold-storage-inventory.ts" \
+  "$UPSTREAM/src/gateway/session-cold-storage-maintenance.ts" "$builder"
+node scripts/parity/check-file-browser.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/workspace-files.ts" \
+  "$UPSTREAM/src/gateway/server-methods/workspace-fs.ts" \
+  "$UPSTREAM/src/shared/search-case.ts" \
+  "$UPSTREAM/packages/normalization-core/src/string-coerce.ts" "$builder"
+```
+
+Run these scripts only on reviewed source. Each comparison is limited
+to the selected upstream logic and synthetic controls, not a live
+upstream Gateway. Both pinned clients also connected directly to the
+local Rust loopback server in the separate v4 tests described below.
+
 ## Local avatar and read-only catalogs
 
 Use a signed v4 operator on a single-owner instance. A signed reader

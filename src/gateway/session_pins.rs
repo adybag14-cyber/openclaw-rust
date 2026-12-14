@@ -51,7 +51,7 @@ pub(super) fn edit(entries: Option<&[Value]>, keys: &[String], pinned: bool) -> 
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) enum View {
     #[default]
     Legacy,
@@ -118,6 +118,24 @@ pub(crate) fn edits(method: &str, params: &Value) -> bool {
 }
 
 impl View {
+    /// A capability or rail-order change invalidates the entire scoped response.
+    /// Keep even count and truncation metadata out of the retry response.
+    pub(crate) fn validate_search_page(
+        &self,
+        current: Self,
+        page: RpcDispatchOutcome,
+    ) -> RpcDispatchOutcome {
+        if self == &current {
+            page
+        } else {
+            RpcDispatchOutcome::Error {
+                code: 409,
+                message: "session scope changed; retry search".into(),
+                details: None,
+            }
+        }
+    }
+
     pub(crate) async fn for_client(
         store: Option<&local_profiles::Store>,
         principal: Option<&session_feedback::Principal>,

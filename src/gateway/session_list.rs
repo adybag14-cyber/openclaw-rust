@@ -131,6 +131,91 @@ impl Filter {
     }
 }
 
+/// Only the intersection of the upstream search scope and our supported
+/// session-list filters is valid. In particular a transcript request cannot
+/// opt into previews, choose another viewer, set a page or supply a revision.
+pub(super) struct SearchRoster {
+    filter: Filter,
+    query: String,
+}
+
+impl SearchRoster {
+    pub(super) fn parse(
+        scope: &Value,
+        pins: &session_pins::View,
+    ) -> Result<Self, RpcDispatchOutcome> {
+        let members = scope.as_object().ok_or_else(invalid)?;
+        if members.iter().any(|(key, value)| {
+            value.is_null()
+                || !matches!(
+                    key.as_str(),
+                    "agentId"
+                        | "label"
+                        | "activeMinutes"
+                        | "includeGlobal"
+                        | "includeUnknown"
+                        | "excludeCron"
+                        | "excludeSubagents"
+                        | "excludeSystem"
+                        | "search"
+                        | "group"
+                        | "archived"
+                        | "spawnedBy"
+                        | "sortBy"
+                        | "pinned"
+                )
+        }) {
+            return Err(invalid());
+        }
+        let filter: Filter = serde_json::from_value(scope.clone()).map_err(|_| invalid())?;
+        if !filter.validate() {
+            return Err(invalid());
+        }
+        if filter.pinned.is_some() && !pins.may_filter() {
+            return Err(RpcDispatchOutcome::Error {
+                code: 403,
+                message: "personal pin filters require a signed profile".into(),
+                details: None,
+            });
+        }
+        let query = filter
+            .search
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        Ok(Self { filter, query })
+    }
+
+    pub(super) fn includes(
+        &self,
+        entry: &SessionEntry,
+        pins: &session_pins::View,
+        now: u64,
+    ) -> bool {
+        // Keep the original stricter parent/key guards for legacy imports
+        // whose stored kind predates cron/subagent classification.
+        self.filter.includes(entry, now, &self.query)
+            && !(self.filter.exclude_subagents
+                && (entry.spawned_by.is_some() || entry.key.contains(":subagent:")))
+            && !(self.filter.exclude_cron
+                && (entry.key.starts_with("cron:") || entry.key.contains(":cron:")))
+            && self
+                .filter
+                .pinned
+                .is_none_or(|want| want == (pins.rank(entry, now) > 0))
+    }
+
+    pub(super) fn order(
+        &self,
+        entry: &SessionEntry,
+        pins: &session_pins::View,
+        now: u64,
+    ) -> (u64, u64) {
+        rank(entry, self.filter.sort_by.as_deref(), pins, now)
+    }
+}
+
 // The local store has retained send events rather than independently
 // persisted lifecycle timestamps. Policy checks and sidebar edits do not
 // manufacture a user interaction.

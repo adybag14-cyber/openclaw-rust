@@ -8,6 +8,36 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Session reads and activity evidence
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 217 / 584 | 206 / 557 | 367 | 350 / 567 |
+| Development `216226e` | 217 / 587 | 206 / 560 | 370 | 353 / 570 |
+
+Of 250 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+The audit family now has all three names, but local admission records
+do not provide full audit coverage. At the release pin 64 of 128 method
+families still have no matching name; at the development pin, 65 of 129.
+
+This increment introduced two exact names in existing families. It also
+corrected two existing methods; those fixes do not raise the name count.
+
+| Method | What was checked | What this does not establish |
+| --- | --- | --- |
+| `sessions.files.list` | The same modified file remains in the activity panel after a no-match search. Eight inert directory cases matched the pinned result selection and ordering. | Recursive host browsing, Git worktrees, broad path handling, third-party edits or complete read activity. |
+| `sessions.search` | The same signed client compared filtered and unfiltered local results. Seven UTF-16 snippets and five line windows matched the upstream helpers. | General external transcript search, all ranking policies, or a benchmark of a large index. |
+| `audit.run.inspect` | Both selectors located the same local chat admission. A new connection did not inherit it. Display and missing-record projections matched both pins. | A global audit database, attribution of a person, or a claim that a decision record exists. |
+| `sessions.storage.status` | A signed administrator read local usage counts. Four inventories, idle-owner state and an isolated SQL control were compared. | A live upstream cold database, remote agent stores, cleanup, or retention enforcement. |
+
+See [examples, test inputs and boundaries](modern-gateway.md#local-session-activity-and-inspection).
+The numbers below describe earlier checkpoints.
+
+
 ## Local avatar and read-only catalogs
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

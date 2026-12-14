@@ -361,8 +361,14 @@ impl SessionRegistry {
                 .chain(std::iter::once(&entry))
                 .cloned()
                 .collect::<Vec<_>>();
-            if persist_session_store_disk_state(&runtime.store_path, &rows, &groups, &runtime.usage)
-                .is_err()
+            if persist_session_store_disk_state(
+                &runtime.store_path,
+                &rows,
+                &groups,
+                &runtime.usage,
+                &runtime.installed,
+            )
+            .is_err()
             {
                 return RpcDispatchOutcome::internal_error("could not persist new session");
             }
@@ -381,71 +387,216 @@ struct Search {
     limit: Option<usize>,
     agent_id: Option<String>,
     session_keys: Option<Vec<String>>,
-    scope: Option<SearchScope>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SearchScope {
-    agent_id: Option<String>,
-    label: Option<String>,
-    active_minutes: Option<u64>,
-    exclude_subagents: Option<bool>,
-    exclude_cron: Option<bool>,
-    include_global: Option<bool>,
-    include_unknown: Option<bool>,
+    scope: Option<Value>,
 }
 
 fn folded(text: &str) -> String {
     text.nfkc().flat_map(char::to_lowercase).collect()
 }
 
-// Store a literal, Unicode-safe excerpt. Avoid slicing original text with
-// offsets from the folded query: normalization may expand a single scalar.
-fn excerpt(text: &str, query: &str) -> Option<(String, u64)> {
-    let haystack = folded(text);
-    let index = haystack.find(query)?;
-    let count = haystack.matches(query).take(100).count() as u64;
-    if text.chars().count() <= 240 {
-        return Some((text.to_owned(), count));
+// Match JavaScript's trim/split policy. The length limit is UTF-16 units,
+// not the number of bytes, scalar values, or normalized output characters.
+fn search_space(c: char) -> bool {
+    c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace())
+}
+
+fn query_terms(input: &str) -> Option<Vec<String>> {
+    let query = input.trim_matches(search_space);
+    if query.is_empty() || query.encode_utf16().count() > 4096 {
+        return None;
     }
-    let pos = haystack[..index].chars().count();
-    let start = pos.saturating_sub(80);
-    let source = if haystack.chars().count() == text.chars().count() {
-        text
+    let mut seen = HashSet::new();
+    let terms = query
+        .split(search_space)
+        .filter(|part| !part.is_empty())
+        .map(folded)
+        .filter(|term| !term.is_empty() && seen.insert(term.clone()))
+        .collect::<Vec<_>>();
+    (!terms.is_empty()).then_some(terms)
+}
+
+// Case/compatibility folding may expand or combine the source. Count the
+// decomposed prefix to recover a focus on original display text. A partial
+// hit inside one ligature highlights that entire source character.
+fn focus_units(text: &str, haystack: &str, at: usize, through: usize) -> Option<(usize, usize)> {
+    if text.is_ascii() {
+        return Some((at, through));
+    }
+    let first = haystack[..at].nfkd().count();
+    let last = first + haystack[at..through].nfkd().count();
+    let mut count = 0;
+    let mut units = 0;
+    let mut from = None;
+    for c in text.chars() {
+        count += if c.is_ascii() {
+            1
+        } else {
+            std::iter::once(c)
+                .nfkd()
+                .flat_map(char::to_lowercase)
+                .count()
+        };
+        if from.is_none() && count > first {
+            from = Some(units);
+        }
+        units += c.len_utf16();
+        if count >= last {
+            return Some((from?, units));
+        }
+    }
+    None
+}
+
+fn byte_boundary(text: &str, units: usize, round_up: bool) -> usize {
+    let mut offset = 0;
+    for (index, c) in text.char_indices() {
+        if offset == units {
+            return index;
+        }
+        offset += c.len_utf16();
+        if offset > units {
+            return if round_up {
+                index + c.len_utf8()
+            } else {
+                index
+            };
+        }
+    }
+    text.len()
+}
+
+fn bounded_snippet(text: &str, focus: Option<(usize, usize)>) -> (String, usize, &str) {
+    const MAX: usize = 500;
+    let (from, until) = focus.unwrap_or_default();
+    let mut prefix = if until.saturating_sub(from) <= MAX - 2 {
+        "… "
     } else {
-        &haystack
+        ""
     };
-    let mut excerpt = source.chars().skip(start).take(240).collect::<String>();
-    if start > 0 {
-        excerpt.insert(0, '…');
+    let start = if until > MAX {
+        from.min(
+            from.saturating_sub(160)
+                .max(until.saturating_sub(MAX - prefix.encode_utf16().count())),
+        )
+    } else {
+        0
+    };
+    if start == 0 {
+        prefix = "";
     }
-    if source.chars().count() > start + 240 {
-        excerpt.push('…');
+    let from_byte = byte_boundary(text, start, true);
+    let source = &text[from_byte..];
+    let visible = byte_boundary(source, MAX - prefix.encode_utf16().count(), false);
+    let suffix = if visible < source.len() { "…" } else { "" };
+    (
+        format!("{prefix}{}{suffix}", &source[..visible]),
+        from_byte,
+        &source[..visible],
+    )
+}
+
+// The in-memory matcher uses literal NFKC substrings, not a SQL query.
+// All distinct whitespace terms must be present in this same message.
+// The line numbering is over the local projected message (as in sessions.get),
+// not storage metadata. Never infer a line from a clipped-out hit, and don't
+// let an ellipsis manufacture a match. Only complete terms inside the visible
+// window are annotated. This does not claim FTS token ranking or indexed lines.
+struct SearchExcerpt {
+    snippet: String,
+    score: u64,
+    match_lines: Vec<usize>,
+}
+
+fn matched_excerpt(text: &str, terms: &[String], include_lines: bool) -> Option<SearchExcerpt> {
+    let haystack = folded(text);
+    let mut best = None;
+    let mut score = 0;
+    for term in terms {
+        let at = haystack.find(term)?;
+        let focus = (at, at + term.len());
+        if best.is_none_or(|prior| focus < prior) {
+            best = Some(focus);
+        }
+        score = (score + haystack.matches(term).take(100).count() as u64).min(100);
     }
-    Some((excerpt, count))
+    let (at, through) = best?;
+    let (snippet, from, visible) = bounded_snippet(text, focus_units(text, &haystack, at, through));
+    let match_lines = if include_lines {
+        let before = text.as_bytes()[..from]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        let window = folded(visible);
+        window
+            .split('\n')
+            .enumerate()
+            .filter_map(|(index, line)| {
+                (!line.is_empty() && terms.iter().any(|term| line.contains(term.as_str())))
+                    .then_some(index + before)
+            })
+            .take(48)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(SearchExcerpt {
+        snippet,
+        score,
+        match_lines,
+    })
+}
+
+#[cfg(test)]
+fn excerpt(text: &str, terms: &[String]) -> Option<(String, u64)> {
+    let hit = matched_excerpt(text, terms, false)?;
+    Some((hit.snippet, hit.score))
 }
 
 impl RpcDispatcher {
     pub(super) async fn handle_sessions_search(&self, req: &RpcRequestFrame) -> RpcDispatchOutcome {
+        self.search_with_pins(req, &session_pins::View::Legacy)
+            .await
+    }
+
+    pub(crate) async fn search_with_pins(
+        &self,
+        req: &RpcRequestFrame,
+        pins: &session_pins::View,
+    ) -> RpcDispatchOutcome {
+        self.search_page(req, pins, false).await
+    }
+
+    pub(crate) async fn search_page(
+        &self,
+        req: &RpcRequestFrame,
+        pins: &session_pins::View,
+        include_lines: bool,
+    ) -> RpcDispatchOutcome {
         let p = match self.session_params::<Search>(req).await {
             Ok(p) => p,
             Err(err) => return err,
         };
         let limit = p.limit.unwrap_or(10);
         if !(1..=25).contains(&limit)
-            || p.query.trim().is_empty()
-            || p.query.chars().count() > 4096
+            || p.query.encode_utf16().count() > 4096
             || (p.scope.is_some() && (p.agent_id.is_some() || p.session_keys.is_some()))
         {
             return RpcDispatchOutcome::bad_request("invalid query, limit or incompatible scope");
         }
-        let scope = p.scope.unwrap_or_default();
-        let agent = p.agent_id.or(scope.agent_id);
-        if agent.as_deref().is_some_and(|a| !is_valid_agent_id(a))
-            || scope.active_minutes == Some(0)
-            || scope.label.as_ref().is_some_and(|l| !valid_text(l, 512))
+        let Some(terms) = query_terms(&p.query) else {
+            return RpcDispatchOutcome::bad_request("invalid search query");
+        };
+        let scope = match p
+            .scope
+            .as_ref()
+            .map(|value| session_list::SearchRoster::parse(value, pins))
+            .transpose()
         {
+            Ok(scope) => scope,
+            Err(err) => return err,
+        };
+        let agent = p.agent_id;
+        if agent.as_deref().is_some_and(|a| !is_valid_agent_id(a)) {
             return RpcDispatchOutcome::bad_request("invalid search filter");
         }
         let keys = match p.session_keys {
@@ -464,7 +615,6 @@ impl RpcDispatcher {
             }
             Some(_) => return RpcDispatchOutcome::bad_request("expected 1..200 sessionKeys"),
         };
-        let query = folded(p.query.trim());
         let now = now_ms();
         let entries = self.sessions.entries.lock().await;
         let mut ordered = entries
@@ -477,26 +627,17 @@ impl RpcDispatcher {
                             .unwrap_or(DEFAULT_AGENT_ID)
                             .eq_ignore_ascii_case(wanted)
                     })
-                    && scope.label.as_deref().is_none_or(|label| {
-                        e.label
-                            .as_ref()
-                            .is_some_and(|v| v.eq_ignore_ascii_case(label))
-                    })
-                    && scope.active_minutes.is_none_or(|m| {
-                        now.saturating_sub(e.updated_at_ms) <= m.saturating_mul(60_000)
-                    })
-                    && !(scope.exclude_subagents == Some(true)
-                        && (e.spawned_by.is_some() || e.key.contains(":subagent:")))
-                    && !(scope.exclude_cron == Some(true)
-                        && (e.key.starts_with("cron:") || e.key.contains(":cron:")))
-                    && !(scope.include_global == Some(false) && is_global_session(e))
-                    && !(scope.include_unknown == Some(false) && e.kind == SessionKind::Other)
+                    && scope
+                        .as_ref()
+                        .is_none_or(|filter| filter.includes(e, pins, now))
             })
             .collect::<Vec<_>>();
-        ordered.sort_by(|a, b| {
-            b.updated_at_ms
-                .cmp(&a.updated_at_ms)
-                .then_with(|| a.key.cmp(&b.key))
+        ordered.sort_by_cached_key(|entry| {
+            let rank = scope
+                .as_ref()
+                .map(|filter| filter.order(entry, pins, now))
+                .unwrap_or((0, entry.updated_at_ms));
+            (std::cmp::Reverse(rank), entry.key.as_str())
         });
         // Bound work and memory even for a pathological local store. Never
         // report an exhaustive search when the budget or output limit cut it.
@@ -508,21 +649,35 @@ impl RpcDispatcher {
                 let Some(text) = message["content"].as_str() else {
                     continue;
                 };
-                let Some(next) = remaining.checked_sub(text.len()) else {
+                let Some(next) = remaining.checked_sub(text.len().saturating_mul(terms.len()))
+                else {
                     truncated = true;
                     break 'sessions;
                 };
                 remaining = next;
-                let Some((snippet, score)) = excerpt(text, &query) else {
+                let Some(SearchExcerpt {
+                    snippet,
+                    score,
+                    match_lines,
+                }) = matched_excerpt(text, &terms, include_lines && scope.is_some())
+                else {
                     continue;
                 };
-                let hit = json!({
+                let mut hit = json!({
                     "sessionKey":entry.key,"sessionId":entry.session_id,
                     "messageId":message["id"],"role":message["role"],
                     "timestamp":message["timestamp"],"snippet":snippet,"score":score
                 });
-                let order = (score, message["timestamp"].as_u64().unwrap_or(0));
-                let i = hits.partition_point(|(prior, _)| *prior >= order);
+                if !match_lines.is_empty() {
+                    hit["matchLines"] = json!(match_lines);
+                }
+                let order = (
+                    score,
+                    message["timestamp"].as_u64().unwrap_or(0),
+                    std::cmp::Reverse(entry.key.as_str()),
+                    std::cmp::Reverse(message["id"].as_str().unwrap_or_default().to_string()),
+                );
+                let i = hits.partition_point(|(prior, _)| prior >= &order);
                 if i < limit {
                     hits.insert(i, (order, hit));
                 } else {
@@ -535,7 +690,29 @@ impl RpcDispatcher {
             }
         }
         let results = hits.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>();
-        RpcDispatchOutcome::Handled(json!({"results":results,"truncated":truncated}))
+        let mut response = json!({"truncated":truncated});
+        if scope.is_some() {
+            // Use the same locked incarnation and the same negotiated pins.
+            // Never return an inventory of excluded, unmatched or cut rows.
+            let mut seen = HashSet::new();
+            response["sessions"] = Value::Array(
+                results
+                    .iter()
+                    .filter_map(|hit| {
+                        let key = hit["sessionKey"].as_str()?;
+                        let entry = entries.get(key)?;
+                        if hit["sessionId"] != entry.session_id || !seen.insert(key) {
+                            return None;
+                        }
+                        let mut row = project(entry, false, false);
+                        pins.present(pins.rank(entry, now), &mut row);
+                        Some(row)
+                    })
+                    .collect(),
+            );
+        }
+        response["results"] = Value::Array(results);
+        RpcDispatchOutcome::Handled(response)
     }
 }
 
@@ -726,9 +903,265 @@ mod tests {
     }
 
     #[test]
+    fn stale_personal_pin_reads_discard_the_whole_page() {
+        let personal = |keys: &[&str]| {
+            session_pins::View::personal(
+                &keys
+                    .iter()
+                    .map(|key| json!(format!("session:agent:main:session:{key}")))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let first = personal(&["a", "b"]);
+        let sensitive = || {
+            RpcDispatchOutcome::Handled(
+                json!({"truncated":true,"results":[{"snippet":"not in errors"}],"sessions":[{"key":"private"}]}),
+            )
+        };
+        assert!(matches!(
+            first.validate_search_page(personal(&["a", "b"]), sensitive()),
+            RpcDispatchOutcome::Handled(_)
+        ));
+        for changed in [
+            personal(&["b", "a"]),
+            personal(&["b"]),
+            session_pins::View::Hidden,
+            session_pins::View::Legacy,
+        ] {
+            let RpcDispatchOutcome::Error {
+                code,
+                message,
+                details,
+            } = first.validate_search_page(changed, sensitive())
+            else {
+                panic!("stale search leaked")
+            };
+            assert_eq!(code, 409);
+            assert_eq!(message, "session scope changed; retry search");
+            assert!(details.is_none());
+        }
+    }
+
+    #[test]
+    fn line_numbers_refer_only_to_visible_source_and_stop_at_48() {
+        let mut cases = Vec::new();
+        let terms = query_terms("moon").unwrap();
+        for (text, expected) in [
+            ("one\nmoon and moon\n\nmoon".to_owned(), vec![1, 3]),
+            ("moon\n".repeat(64), (0..48usize).collect()),
+            ("🌒\n".repeat(202) + " moon\nmoon", vec![202, 203]),
+            ("moon".to_owned() + &"x".repeat(500) + "\nmoon", vec![0]),
+            ("moon\n \r\n ☀️ blues\nmoon".to_owned(), vec![0, 3]),
+        ] {
+            let view = matched_excerpt(&text, &terms, true).unwrap();
+            assert_eq!(view.match_lines, expected);
+            assert!(matched_excerpt(&text, &terms, false)
+                .unwrap()
+                .match_lines
+                .is_empty());
+            let ranges = text
+                .match_indices("moon")
+                .map(|(at, s)| {
+                    let start = text[..at].encode_utf16().count();
+                    json!({"start":start,"end":start+s.encode_utf16().count()})
+                })
+                .collect::<Vec<_>>();
+            cases.push(json!([text,ranges,{"snippet":view.snippet,"matchLines":view.match_lines}]));
+        }
+        println!("session-search-line-case:{}", json!(cases));
+    }
+
+    #[tokio::test]
+    async fn lines_require_both_the_capability_and_a_projected_scope() {
+        let rpc = RpcDispatcher::new();
+        send(
+            &rpc,
+            "agent:main:main",
+            "lunar",
+            "one\nmoon\ntwo\nmoon",
+            "chat.send",
+        )
+        .await;
+        let req = |params| RpcRequestFrame {
+            id: "lines".into(),
+            method: "sessions.search".into(),
+            params,
+        };
+        let mut cases = Vec::new();
+        for (scope, cap) in [(true, true), (true, false), (false, true)] {
+            let mut params = json!({"query":"moon"});
+            if scope {
+                params["scope"] = json!({});
+            }
+            let RpcDispatchOutcome::Handled(page) = rpc
+                .search_page(&req(params), &session_pins::View::Legacy, cap)
+                .await
+            else {
+                panic!("query")
+            };
+            assert_eq!(page["results"].as_array().unwrap().len(), 1);
+            let hit = &page["results"][0];
+            if scope && cap {
+                assert_eq!(hit["matchLines"], json!([1, 3]));
+            } else {
+                assert!(hit.get("matchLines").is_none());
+            }
+            assert_eq!(page.get("sessions").is_some(), scope);
+            cases.push(page);
+        }
+        println!("session-search-cap-case:{}", json!(cases));
+    }
+
+    #[test]
+    fn search_terms_and_snippets_keep_source_spelling_and_safe_utf16_boundaries() {
+        assert!(query_terms("\u{feff} \t").is_none());
+        assert!(query_terms(&"🪐".repeat(2048)).is_some());
+        assert!(query_terms(&"🪐".repeat(2049)).is_none());
+        assert_eq!(
+            query_terms("\u{feff}Moon\u{a0}night\tMOON").unwrap(),
+            ["moon", "night"]
+        );
+        let q = query_terms("blue moon").unwrap();
+        assert!(excerpt("blue daylight", &q).is_none());
+        assert!(excerpt("moon / BLUE / blue", &q).is_some());
+        let mut snippets = Vec::new();
+        let samples = [
+            ("𐐷 moon".to_owned(), "moon"),
+            ("x".repeat(740) + "ﬃ / Moon", "moon"),
+            ("x".repeat(520) + "e\u{301} ＭＯＯＮ", "moon"),
+            ("A".repeat(499) + "🛰️ visible", "a"),
+            ("a".repeat(360) + "🌐" + &"q".repeat(159) + "文字", "文字"),
+            ("α".repeat(300) + "Łódź" + &"🌒".repeat(300), "łódź"),
+            ("∴".repeat(640) + "KİT", "kit"),
+            ("x".repeat(510) + "ß" + "💡", "💡"),
+        ];
+        for (text, query) in samples {
+            let q = query_terms(query).unwrap();
+            let Some((snippet, _)) = excerpt(&text, &q) else {
+                assert_eq!(query, "kit");
+                continue;
+            };
+            assert!(snippet.encode_utf16().count() <= 501);
+            if query == "moon" && text.contains('ﬃ') {
+                assert!(snippet.contains("ﬃ / Moon"));
+            }
+            if text.contains("ＭＯＯＮ") {
+                assert!(snippet.ends_with("e\u{301} ＭＯＯＮ"));
+            }
+            let normalized = folded(&text);
+            let at = normalized.find(&q[0]).unwrap();
+            let (start, end) = focus_units(&text, &normalized, at, at + q[0].len()).unwrap();
+            snippets.push(json!([text, start, end, snippet]));
+        }
+        assert_eq!(snippets.len(), 7);
+        println!(
+            "session-search-snippet-case:{}",
+            serde_json::to_string(&snippets).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_matches_only_include_visible_returned_rows_and_current_pins() {
+        let rpc = RpcDispatcher::new();
+        let shared = "agent:main:session:shared";
+        let secret = "agent:main:session:private";
+        let quiet = "agent:main:session:unmatched";
+        send(&rpc, shared, "shared", "dark sky", "chat.send").await;
+        send(&rpc, secret, "one", "sky light and dark", "chat.send").await;
+        send(&rpc, secret, "two", "dark night sky", "agent.assistant").await;
+        send(&rpc, quiet, "unused", "only dark", "chat.send").await;
+        read(&rpc, "sessions.patch", json!({"key":shared,"pinned":true})).await;
+        {
+            let mut map = rpc.sessions.entries.lock().await;
+            let row = map.get_mut(secret).unwrap();
+            row.auth_profile_override = Some("private-auth".to_owned());
+            row.last_to = Some("private-route".to_owned());
+        }
+        let req = |params| RpcRequestFrame {
+            id: "search".into(),
+            method: "sessions.search".into(),
+            params,
+        };
+        let search = req(json!({"scope":{"pinned":true},"query":"dark sky"}));
+        let own = session_pins::View::personal(&[json!(format!("session:{secret}"))]);
+        let RpcDispatchOutcome::Handled(page) = rpc.search_with_pins(&search, &own).await else {
+            panic!("scoped reader")
+        };
+        assert_eq!(page["results"].as_array().unwrap().len(), 2);
+        assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
+        let row = &page["sessions"][0];
+        assert_eq!(row["key"], secret);
+        assert_eq!(row["pinned"], true);
+        for denied in [
+            "private-auth",
+            "private-route",
+            quiet,
+            shared,
+            "pinnedAt",
+            "lastMessagePreview",
+            "derivedTitle",
+        ] {
+            assert!(!page.to_string().contains(denied));
+        }
+        assert!(matches!(
+            rpc.search_with_pins(&search, &session_pins::View::Hidden)
+                .await,
+            RpcDispatchOutcome::Error { code: 403, .. }
+        ));
+        let public = read(&rpc, "sessions.search", search.params.clone()).await;
+        assert_eq!(public["sessions"][0]["key"], shared);
+        let simple = req(json!({"query":"dark sky","limit":1,"scope":{}}));
+        let RpcDispatchOutcome::Handled(limited) = rpc
+            .search_with_pins(&simple, &session_pins::View::Hidden)
+            .await
+        else {
+            panic!("hidden")
+        };
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(limited["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            limited["results"][0]["sessionKey"],
+            limited["sessions"][0]["key"]
+        );
+        assert!(limited["sessions"][0].get("pinned").is_none());
+        assert!(limited["sessions"][0].get("pinnedAt").is_none());
+        let absent = read(
+            &rpc,
+            "sessions.search",
+            json!({"query":"dark sky","scope":{"search":"unmatched"}}),
+        )
+        .await;
+        assert_eq!(absent["sessions"], json!([]));
+        assert_eq!(absent["results"], json!([]));
+        let invalid = [
+            json!({"pinned":null}),
+            json!({"rowMode":"sidebar"}),
+            json!({"ownerId":"x"}),
+            json!({"limit":1}),
+            json!({"archived":"invalid"}),
+            json!({"includeLastMessage":true}),
+        ];
+        for scope in invalid {
+            assert!(matches!(
+                request(
+                    &rpc,
+                    "sessions.search",
+                    json!({"query":"sky","scope":scope})
+                )
+                .await,
+                RpcDispatchOutcome::Error { code: 400, .. }
+            ));
+        }
+        println!(
+            "session-search-roster-case:{}",
+            json!([page, limited, absent])
+        );
+    }
+
+    #[test]
     fn unicode_excerpt_does_not_split_multibyte_text() {
         let text = "訪".repeat(500) + "ＮＩＧＨＴ 🌓";
-        let (snippet, score) = excerpt(&text, "night").unwrap();
+        let (snippet, score) = excerpt(&text, &query_terms("night").unwrap()).unwrap();
         assert_eq!(score, 1);
         assert!(snippet.starts_with('…'));
         assert!(snippet.ends_with("ＮＩＧＨＴ 🌓"));
