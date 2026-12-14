@@ -13,6 +13,8 @@ tests=(
   "gateway_identity::tests::"
   "gateway_wire::tests::"
   "gateway::chat_reads::tests::"
+  "gateway::questions::tests::"
+  "gateway_server::tests::questions_require_a_v4_operator_with_explicit_scope"
   "gateway::session_ops::tests::"
   "gateway::session_feedback::tests::"
   "gateway::session_groups::tests::"

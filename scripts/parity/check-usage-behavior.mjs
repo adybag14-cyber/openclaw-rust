@@ -9,14 +9,14 @@ import { stripTypeScriptTypes } from "node:module";
 
 const [, , trace, repo] = process.argv;
 assert(trace && repo, "usage: node check-usage-behavior.mjs TRACE UPSTREAM");
-const pin = "27bc906fe59e7eb4399dc3972889dac1fe19542f";
+const pin = "ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40";
 function source(path, digest) {
   const bytes = execFileSync("git", ["-C", repo, "show", pin + ":" + path]);
   assert.equal(createHash("sha256").update(bytes).digest("hex"), digest, path);
   return bytes.toString("utf8");
 }
 const attribution = source("src/gateway/server-methods/usage-row-attribution.ts",
-  "4be3b4693ab44f7b51a74dfb7ab24a2575fed43261fe74667ed43e1ac643f0a8");
+  "d57025bc3e17d039b75bd974252be8ec1a26b60817ebc75cbbb8d29a644ed875");
 const details = source("src/infra/session-cost-usage-details.ts",
   "463da68562e743c6ac7b469f66fe89b898dbc09c1620215bb2170d120ea2a4d0");
 // The surrounding transcript helpers depend on the full monorepo; take

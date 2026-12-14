@@ -376,3 +376,75 @@ for (const [deviceIdentity, scope] of [
     await client.stopAndWait({ timeoutMs: 2000 });
   }
 }
+
+// The same real socket can resolve a question while waitAnswer is pending.
+// A second operator with a different key must not see it, even as an admin.
+async function questionPeer(scopes, device, pubKey) {
+  const ready = Promise.withResolvers();
+  const notices = [];
+  const peer = new GatewayClient({
+    url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
+    platform:"linux", scopes, deviceIdentity:device,
+    onHelloOk:ready.resolve, onConnectError:ready.reject, requestTimeoutMs:5000,
+    onEvent:e=>{if (e.event.startsWith("question.")) notices.push(e);},
+    hostDeps:{
+      signDevicePayload:(key,payload)=>sign(null,Buffer.from(payload),key).toString("base64url"),
+      publicKeyRawBase64UrlFromPem:()=>pubKey.toString("base64url"),
+    },
+  });
+  const timer = setTimeout(()=>ready.reject(new Error("question client timeout")),8000);
+  try {
+    peer.start();
+    return {peer, hello:await ready.promise,notices};
+  } catch (error) {
+    await peer.stopAndWait({timeoutMs:2000});
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+const second = generateKeyPairSync("ed25519");
+const secondKey = Buffer.from(second.publicKey.export({format:"jwk"}).x,"base64url");
+const outsider = {
+  deviceId:createHash("sha256").update(secondKey).digest("hex"),
+  publicKeyPem:second.publicKey.export({type:"spki",format:"pem"}),
+  privateKeyPem:second.privateKey.export({type:"pkcs8",format:"pem"}),
+};
+const peers=[];
+try {
+  for(const [scope,key,raw] of [
+    ["operator.questions",identity,pub], ["operator.admin",outsider,secondKey],
+    ["operator.questions",null,pub], ["operator.write",identity,pub],
+  ]) peers.push(await questionPeer([scope],key,raw));
+  const [a,b,...denied]=peers;
+  for(const p of denied) {
+    assert(!p.hello.features.methods.includes("question.list"));
+    assert(!p.hello.features.events.includes("question.requested"));
+    await assert.rejects(p.peer.request("question.list",{}));
+  }
+  for (const method of ["request","get","list","waitAnswer","resolve"]) {
+    assert(a.hello.features.methods.includes("question."+method));
+  }
+  const q = await a.peer.request("question.request",{
+    questions:[{questionId:"color",question:"Choose a color",header:"Color",
+      options:[{label:"Green",value:"#0f0"},{label:"Red",value:"#f00"}]}]
+  });
+  const ref={id:q.id};
+  assert.deepEqual((await b.peer.request("question.list",{})).questions,[]);
+  await assert.rejects(b.peer.request("question.get",ref));
+  assert.equal((await a.peer.request("question.get",ref)).question.status,"pending");
+  assert.equal((await a.peer.request("question.list",{})).questions[0].id,q.id);
+  assert.equal((await a.peer.request("question.waitAnswer",{...ref,timeoutMs:10})).status,"pending");
+  const response=a.peer.request("question.waitAnswer",{...ref,includeResolutionId:true});
+  const resolution=a.peer.request("question.resolve",{...ref,answers:{answers:{color:[" Green "]}},resolutionId:"sdk-1"});
+  const [wait,answered]=await Promise.all([response,resolution]);
+  assert.deepEqual(answered,{status:"answered",answers:{answers:{color:["#0f0"]}}});
+  assert.deepEqual(wait,{...answered,resolutionId:"sdk-1"});
+  assert.deepEqual(await a.peer.request("question.waitAnswer",ref),answered);
+  await assert.rejects(a.peer.request("question.resolve",{...ref,cancel:true}));
+  assert.deepEqual((await a.peer.request("question.list",{})).questions,[]);
+  assert.deepEqual(a.notices.map(e=>e.event),["question.requested","question.resolved"]);
+  assert(!("resolutionId" in a.notices[1].payload));
+  assert(peers.slice(1).every(p=>p.notices.length===0));
+  console.log("GatewayClient v4: private questions, concurrent wait/resolve, and isolation OK");
+} finally {
+  await Promise.all(peers.map(p=>p.peer.stopAndWait({timeoutMs:2000})));
+}

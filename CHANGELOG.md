@@ -3,10 +3,11 @@
 ## Unreleased
 
 ### Highlights
+- Ask, wait for, list and resolve ordinary private questions over signed protocol-4 connections. Reuse the same socket during a wait; keep secret input and resource-binding requests unsupported.
 - Archive and resume idle, generation-bound local conversations. Keep archive visibility distinct from access. Report viewer declarations only to the same signed device.
 - Author private text skills through bounded, resumable ZIP upload and integrity-checked commit. Never extract paths, activate or install a bundle.
 - Add measured session overview filters, calendar and model attribution, cumulative series and v4 admin-only local turn previews. Keep missing billing data distinct from a zero charge.
-- Compare against v2026.12.10 and main `27bc906` using actual upstream clients and usage reducers. The static registry comparison is partial, not product parity.
+- Compare against v2026.12.10 and main `ae9d98c` using actual upstream clients and usage reducers. The static registry comparison is partial, not product parity.
 - Resolve upstream paths before invoking native Node and Git from PowerShell. Move parity images to Debian 12 while retaining Rust 1.83.
 - Support ephemeral text side chats with bounded context, cancellation and generation checks. Never append side answers to the main transcript.
 - Add separately enabled local composer titles and next-message predictions for v4 operators. Limit suggestions to ephemeral text with no automatic sends.

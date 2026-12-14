@@ -12,6 +12,7 @@ mod openai_direct;
 mod openai_meter;
 pub(crate) mod presence;
 mod projects;
+pub(crate) mod questions;
 mod runtime_reports;
 mod session_batch;
 mod session_branches;
@@ -724,6 +725,36 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "users.personalfile.set",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.request",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.waitAnswer",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.resolve",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "question.list",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "client",
@@ -1808,6 +1839,11 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "users.setDisplayName",
     "users.personalFile.get",
     "users.personalFile.set",
+    "question.request",
+    "question.waitAnswer",
+    "question.resolve",
+    "question.get",
+    "question.list",
     "users.prefs.get",
     "users.prefs.set",
     "cron.acknowledgeFailure",
@@ -2370,6 +2406,11 @@ impl RpcDispatcher {
             "users.setdisplayname" => self.local_profile(req, None, None).await,
             "users.personalfile.get" => self.local_profile(req, None, None).await,
             "users.personalfile.set" => self.local_profile(req, None, None).await,
+            "question.request" => questions::unavailable(),
+            "question.waitanswer" => questions::unavailable(),
+            "question.resolve" => questions::unavailable(),
+            "question.get" => questions::unavailable(),
+            "question.list" => questions::unavailable(),
             "users.prefs.get" => self.local_profile(req, None, None).await,
             "users.prefs.set" => self.local_profile(req, None, None).await,
             "cron.acknowledgefailure" => self.local_profile(req, None, None).await,

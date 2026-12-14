@@ -8,16 +8,16 @@ This is an exact method-name comparison, not behavioral parity. For current
 registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
-- Upstream revision: 27bc906fe59e7eb4399dc3972889dac1fe19542f
-- Rust method count: 213
+- Upstream revision: ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40
+- Rust method count: 218
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 213
-- Shared methods: 169
-- Coverage vs upstream: 30.18%
+- Rust method count: 218
+- Shared methods: 174
+- Coverage vs upstream: 31.07%
 
 ### Missing In Rust
 
@@ -215,11 +215,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `projects.searchRemote`
 - `push.web.preferences.get`
 - `push.web.preferences.set`
-- `question.get`
-- `question.list`
-- `question.request`
-- `question.resolve`
-- `question.waitAnswer`
 - `secrets.resolve`
 - `secrets.store.allowedHosts`
 - `secrets.store.delete`
@@ -463,9 +458,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 213
-- Shared methods: 180
-- Coverage vs upstream: 30.66%
+- Rust method count: 218
+- Shared methods: 185
+- Coverage vs upstream: 31.52%
 
 ### Missing In Rust
 
@@ -675,11 +670,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `push.web.test`
 - `push.web.unsubscribe`
 - `push.web.vapidPublicKey`
-- `question.get`
-- `question.list`
-- `question.request`
-- `question.resolve`
-- `question.waitAnswer`
 - `secrets.resolve`
 - `secrets.store.allowedHosts`
 - `secrets.store.delete`

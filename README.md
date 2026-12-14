@@ -11,7 +11,7 @@ provider runtime, persistence, performance strategy, and release layout), see:
 
 - `PROJECT_OVERVIEW.md`
 
-## Upstream compatibility (December 13, 2026)
+## Upstream compatibility (December 14, 2026)
 
 This is a partial Rust implementation. The previous 100% result described an older
 gateway registry, not the current OpenClaw product. The current [RPC report](parity/method-surface-report.md)
@@ -19,7 +19,7 @@ counts exact names only; branches, plugins, providers and payload behavior need 
 
 - The standalone WebSocket server and live CLI support an authenticated operator subset of protocol 4.
 - See [tested pins, CLI examples, HTTP credential change and unsupported flows](parity/modern-gateway.md).
-- The December comparison matches 180 of 587 core names and 169 of 560 advertised names at main snapshot `27bc906`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
+- The December comparison matches 185 of 587 core names and 174 of 560 advertised names at main snapshot `ae9d98c`. See [scope and accounting limits](parity/openai-direct.md) before interpreting any totals.
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)

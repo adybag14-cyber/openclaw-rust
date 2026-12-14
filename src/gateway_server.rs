@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::gateway::local_chat::companion;
+use crate::gateway::questions;
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
@@ -274,6 +275,7 @@ struct ConnectedClient {
 }
 
 struct ServerState {
+    questions: questions::Hub,
     profiles: Option<crate::gateway::local_profiles::Store>,
     local_chat: Option<Arc<crate::gateway::local_chat::LocalChat>>,
     started: std::time::Instant,
@@ -420,6 +422,7 @@ impl GatewayServer {
         let live_settings = Arc::new(Mutex::new(LiveServerSettings::from_gateway(&self.gateway)));
         let reload_task = self.spawn_live_reload_task(config_path, live_settings.clone());
         let state = Arc::new(ServerState {
+            questions: questions::Hub::default(),
             profiles,
             local_chat,
             started: std::time::Instant::now(),
@@ -439,9 +442,11 @@ impl GatewayServer {
         let tick_task = self.spawn_tick_task(state.broadcaster.clone());
         let http_task = self.spawn_control_http_task(state.clone(), live_settings.clone());
 
-        tokio::pin!(shutdown);
+        let maintain_questions = state.questions.maintain(&state.rpc);
+        tokio::pin!(shutdown, maintain_questions);
         loop {
             tokio::select! {
+                _ = &mut maintain_questions=>break,
                 _ = &mut shutdown => {
                     if let Some(chat)=state.local_chat.as_ref(){chat.shutdown().await;}
                     state
@@ -798,6 +803,11 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && matches!(
             normalize_method(name).as_str(),
             "memory.search"
+                | "question.request"
+                | "question.waitanswer"
+                | "question.resolve"
+                | "question.get"
+                | "question.list"
                 | "sessions.companion.ask"
                 | "sessions.companion.state"
                 | "sessions.companion.reset"
@@ -1557,6 +1567,24 @@ async fn handle_connection(
         }
         _ => None,
     };
+    let mut questions = match principal.as_ref() {
+        Some(actor)
+            if wire == Wire::V4
+                && !matches!(settings.auth, ResolvedGatewayAuth::None)
+                && operator_scope_satisfied(&scopes, "operator.questions") =>
+        {
+            Some(
+                state
+                    .questions
+                    .connect(
+                        &actor.verified_key_id,
+                        operator_scope_satisfied(&scopes, READ_SCOPE),
+                    )
+                    .await,
+            )
+        }
+        _ => None,
+    };
     let live_updates = wire == Wire::V4
         && !matches!(settings.auth, ResolvedGatewayAuth::None)
         && role == "operator"
@@ -1593,6 +1621,7 @@ async fn handle_connection(
                         *name,
                         "presence.activity" | "presence.query" | "sessions.viewers.set"
                     ) || online.is_some())
+                    && (!questions::handles(&normalize_method(name)) || questions.is_some())
                     && (!crate::gateway::local_profiles::handles(name)
                         || (principal.is_some() && state.profiles.is_some()))
                     && (!crate::gateway::session_feedback::is_feedback(name) || principal.is_some())
@@ -1605,6 +1634,12 @@ async fn handle_connection(
             .into_iter()
             .filter(|event| has_event_scope(event, &role, &scopes))
             .collect();
+        if questions.is_some() {
+            events.extend([
+                "question.requested".to_owned(),
+                "question.resolved".to_owned(),
+            ]);
+        }
         if live_updates && principal.is_some() {
             events.extend([
                 "session.reaction".to_string(),
@@ -1657,6 +1692,12 @@ async fn handle_connection(
     'connection: loop {
         let inbound = tokio::select! {
             next=read.next()=>match next{Some(frame)=>frame,None=>break},
+            update=questions::next(&mut questions)=>{
+                let Some(frame)=update else{break};
+                if live_settings.lock().await.auth!=settings.auth{break;}
+                if out_tx.try_send(Message::Text(frame.to_string())).is_err(){break;}
+                continue;
+            }
             answer=sidecar.next()=>{
                 if live_settings.lock().await.auth!=settings.auth{break;}
                 let Some(frame)=sidecar.finish(answer,local_chat).await else{break};
@@ -1778,6 +1819,15 @@ async fn handle_connection(
                                     online.as_ref().zip(state.profiles.as_ref()),
                                 )
                                 .await
+                        } else if questions::handles(&method) {
+                            let Some(reply) = state
+                                .questions
+                                .dispatch(&state.rpc, questions.as_mut(), &req)
+                                .await
+                            else {
+                                continue;
+                            };
+                            reply
                         } else if crate::gateway::local_profiles::handles(&method) {
                             state
                                 .rpc
@@ -1824,7 +1874,8 @@ async fn handle_connection(
                         } else {
                             state.rpc.handle_request(&req).await
                         };
-                        if (companion::handles(&method)
+                        if (questions::handles(&method)
+                            || companion::handles(&method)
                             || matches!(method.as_str(), "chat.predict" | "sessions.title.prepare"))
                             && live_settings.lock().await.auth != settings.auth
                         {
@@ -2149,6 +2200,10 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
             };
             if !operator_scope_satisfied(scopes, required) {
                 return Some(format!("missing scope: {required}"));
+            }
+            if questions::handles(method) && required == "operator.questions" && role == "operator"
+            {
+                return None;
             }
             // v4 has dedicated local chat and group handlers. Presets
             // require an authenticated administrator even for reads.
@@ -2611,11 +2666,59 @@ mod tests {
     }
 
     #[test]
+    fn questions_require_a_v4_operator_with_explicit_scope() {
+        for name in [
+            "question.request",
+            "question.get",
+            "question.waitanswer",
+            "question.list",
+            "question.resolve",
+        ] {
+            for scope in ["operator.questions", "operator.admin"] {
+                assert!(
+                    super::check_method(super::Wire::V4, name, "operator", &[scope.into()])
+                        .is_none()
+                );
+            }
+            for scope in [
+                "operator.read",
+                "operator.write",
+                "operator.approvals",
+                "operator.pairing",
+            ] {
+                assert!(
+                    super::check_method(super::Wire::V4, name, "operator", &[scope.into()])
+                        .is_some()
+                );
+            }
+            assert!(super::check_method(
+                super::Wire::V4,
+                name,
+                "node",
+                &["operator.questions".into()]
+            )
+            .is_some());
+            assert!(super::check_method(
+                super::Wire::Legacy,
+                name,
+                "operator",
+                &["operator.questions".into()]
+            )
+            .is_some());
+        }
+    }
+
+    #[test]
     fn anonymous_readers_are_not_private_data_operators() {
         use super::{private_data_denied, ResolvedGatewayAuth};
         for name in [
             "agents.workspace.get",
             " Agents.Workspace.List ",
+            "question.request",
+            "question.get",
+            " question.WaitAnswer ",
+            "question.list",
+            "question.resolve",
             "sessions.files.list",
             "sessions.files.get",
             "sessions.files.set",

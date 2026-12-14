@@ -7,26 +7,20 @@ TypeScript process. Test sources from [OpenClaw](https://github.com/openclaw/ope
 
 | Input | Git commit | Core names matched | Advertised names matched |
 | --- | --- | ---: | ---: |
-| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 180 / 584 | 169 / 557 |
-| main snapshot on 2026-12-13 | [27bc906](https://github.com/openclaw/openclaw/tree/27bc906fe59e7eb4399dc3972889dac1fe19542f) | 180 / 587 | 169 / 560 |
+| v2026.12.10 | [0f68edc](https://github.com/openclaw/openclaw/tree/0f68edcaed4adacaf1ce2df4d887bf603949b664) | 185 / 584 | 174 / 557 |
+| main snapshot on 2026-12-14 | [ae9d98c](https://github.com/openclaw/openclaw/tree/ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40) | 185 / 587 | 174 / 560 |
 
-These are exact-name intersections with 213 registered local routes, up from
+These are exact-name intersections with 218 registered local routes, up from
 100 core and 90 advertised matches on the pre-change tree. A name match says
 nothing about side effects or payload completeness. The denominator includes
 the appended and central tables, excludes runtime plugins, and distinguishes
 unadvertised methods from the public list. Earlier snapshots used a different
 surface. Do not interpret a changed denominator as removed Rust handlers.
-Compared with the previous 80291b9 snapshot, 27bc906 changes no core
-method names in the extracted registry. This pass adds three overlapping
-routes plus reporting and history behavior on existing names. **407** core
-names and **391** advertised names at that main pin still have no local
-counterpart. The two figures overlap and must not be added together.
-
-The moving branch was checked again at
-[efcbe0d](https://github.com/openclaw/openclaw/compare/27bc906fe59e7eb4399dc3972889dac1fe19542f...efcbe0d72e555f7297e176e0e5f2e88022a9ada7).
-Its nine newer commits did not change the compared gateway, client,
-protocol or usage sources. The test pin above remains explicit; this is
-not a claim to have ported the intervening products or UI changes.
+Compared with the previous 27bc906 snapshot, ae9d98c changes no core
+names, scope, introduction or visibility fields in the extracted registry.
+This pass adds five overlapping routes. **402** core names and **386**
+advertised names at the main pin still have no local counterpart.
+The two figures overlap and must not be added together.
 
 ## What now works
 
@@ -523,6 +517,36 @@ to `gateway call`. Supply the credential via the normal configuration, not shell
 history. A stock gateway requiring device enrollment may reject a Rust CLI
 without that enrollment; the v4 operator checks do not bypass that policy.
 
+### Private questions
+
+A shared secret plus verified v4 device proof and `operator.questions`
+(or `operator.admin`) grants an inbox for **that key only**. A separate
+administrator key cannot read it. A local main-agent session binding also
+requires read access; it is cancelled if the session is replaced, removed
+or archived. A scope request is not an identity: this local shared-key
+mode has no upstream pairing database. The legacy and HTTP routes cannot
+supply a signed principal and do not serve inbox contents.
+
+`question.request` takes one to three ordinary questions. `question.list`
+orders pending items oldest first. `question.get` can also inspect a
+terminal result during the 15-second retention window. `question.waitAnswer`
+does not block the socket: a client can send `question.resolve` to answer
+or cancel while waiting. Wait timeout returns `pending`; it does not expire
+the request. A resolution ID is returned only by wait with explicit opt-in.
+Requested/resolved events are private, not published through the general
+session broadcaster. A lagging peer is disconnected and must re-list.
+The inbox is memory-only, not a permanent audit trail.
+
+The local limits are 96 retained questions overall, 12 per device,
+96 KiB per input, a 256 KiB per-device record budget for new admissions,
+eight simultaneous waits per connection and 32 waiters per record.
+Requests default to 15 minutes; local timeouts are capped at 24 hours.
+Plain text, single/multiple choices, ordinary form strings, empty answers,
+custom lines and HTTP(S) link metadata are supported. No automatic
+navigation, uploads, resources, previews, secret-store or credential collection,
+agent-run impersonation, hosted channel delivery or delegated producer.
+The optional `resolvedBy` field is caller-supplied text, not an identity grant.
+
 ## Reproduce
 
 Start with a **trusted** clean checkout in `UPSTREAM` at one of the commits
@@ -538,12 +562,13 @@ PIN=$(git -C "$UPSTREAM" rev-parse HEAD)
 node --test scripts/parity/gateway-registry.test.mjs
 node scripts/parity/gateway-registry.mjs "$UPSTREAM" snapshot "$OUT/registry.json"
 node scripts/parity/bundle-gateway-contracts.mjs "$UPSTREAM" "$PIN" "$OUT"
-cargo test --locked -- --test-threads=1 --nocapture gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
+cargo test --locked -- --test-threads=1 --nocapture gateway::questions:: gateway::chat_reads:: gateway::config_lookup:: gateway::config_commit:: gateway::projects:: gateway::local_profiles:: gateway::presence:: gateway::session_catalog:: gateway::session_batch:: gateway::session_files:: gateway::cron_v4:: gateway::cron_runs:: gateway_identity:: gateway_wire:: v4_negotiate gateway_catalog:: gateway::session_ops:: gateway::session_groups:: gateway::session_feedback:: gateway::session_list:: gateway::session_streams:: gateway::session_branches:: gateway::discovery:: gateway::openai_direct:: gateway::openai_audio:: gateway::openai_meter:: audio_upload_requires_an_authenticated_admin gateway::memory_provider:: gateway::workspace:: gateway::local_chat:: v4_local_chat_round_trip >"$OUT/trace.log"
 node scripts/parity/check-gateway-wire.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-rpc-contracts.mjs "$OUT/trace.log" "$OUT/$PIN.mjs"
 node scripts/parity/check-openai-profiles.mjs "$OUT/trace.log" "$OUT/$PIN.mjs" "$UPSTREAM"
+node scripts/parity/check-question-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
 node scripts/parity/check-usage-overview.mjs "$OUT/trace.log" "$OUT/$PIN-overview.mjs"
-if [ "$PIN" = 27bc906fe59e7eb4399dc3972889dac1fe19542f ]; then
+if [ "$PIN" = ae9d98c0c7f056dc4731d176a5c2d6ee8ca17f40 ]; then
   node scripts/parity/check-usage-behavior.mjs "$OUT/trace.log" "$UPSTREAM"
 fi
 OPENCLAW_TEST_GATEWAY_CLIENT="$OUT/$PIN-client.mjs" cargo test --locked upstream_gateway_client_v4_interop -- --ignored --nocapture
@@ -555,7 +580,7 @@ cargo test --locked --features sqlite-state -- --test-threads=2
 ```
 
 Use an absolute `OUT`. The real client test runs against a disposable server,
-not a user's live gateway. Local Linux x86-64 results with Rust 1.83.0
+not a user's live gateway. Previous Linux x86-64 results with Rust 1.83.0 (27bc906 main comparison)
 on 2026-12-13: **527 passed** (default), **531 passed** (SQLite); two
 opt-in tests excluded from each bulk run. The upstream client test was
 then run separately for both pins and both feature sets. The other
@@ -596,6 +621,19 @@ node scripts/parity/gateway-registry.mjs $Upstream snapshot parity/manifest/upst
 ./scripts/parity/build-scoreboard.ps1
 ```
 
+### December 14 question checkpoint
+
+Using Windows GNU Rust 1.83.0, the SQLite test executable passed 537 tests.
+Two opt-ins were excluded from that run. The real upstream gateway-client
+test was then run separately on both pins, including multiple signed peers,
+unsigned denial and the wait/answer exchange on a single socket. The other
+opt-in, live provider access, was not run. 112 tests selected from the
+Windows suite produced 126 result/event samples checked against each
+pin, including ten question samples. The separate answer oracle compares
+14 valid and invalid outcomes with the reviewed upstream TypeScript
+canonicalizer and validator. Capture stdout as UTF-8 without console code
+page conversion (one input deliberately includes a Unicode BOM).
+
 ### December 13 verification record
 
 The Rust source at [083b41b](https://github.com/adybag14-cyber/openclaw-rust/commit/083b41b34f151fa9a780bd63fc069a7f8193fe3e)
@@ -625,3 +663,7 @@ Validate the fix with the commands above, using `.\openclaw-upstream` on
 Linux as well as `./openclaw-upstream`. The Debian 12 image check must
 still build and launch the container. A local smoke in the extracted
 Bookworm filesystem is not a substitute for the Docker job.
+
+Subsequent [baseline CI on 26cd5e0](https://github.com/adybag14-cyber/openclaw-rust/actions/runs/49173222690)
+passed all eleven jobs including scoreboard and Docker smoke. This is
+historical evidence, not a CI result for the question changes.
