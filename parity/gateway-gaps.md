@@ -8,6 +8,25 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Discussion admission without a provider
+
+The signed v4 local gateway now distinguishes a missing discussion
+provider from a denied or malformed request. `session.discussion.info`
+requires read access, and `session.discussion.open` requires write
+access. Both are limited to accepted local main-agent keys. There is
+no provider discovery, shared membership, title generation or remote
+open. The two names below count the absent-provider branch only.
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 230 / 584 | 219 / 557 | 354 | 337 / 567 |
+| Development `216226e` | 230 / 587 | 219 / 560 | 357 | 340 / 570 |
+
+Of 263 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
 ## Progress-card reset lifecycle
 
 No method names changed. Existing `progressCard.get` and

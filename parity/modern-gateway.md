@@ -120,6 +120,66 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Local session discussion availability
+
+Use `session.discussion.info` to decide whether to show a discussion
+link. This local gateway has no discussion provider. For example, a
+signed v4 operator with read access can ask about a local main-agent
+session key:
+
+```json
+{"sessionKey":"agent:main:session:unopened","agentId":"main"}
+```
+
+The response is `{"state":"none"}`. Hide the link. This says nothing
+about whether the session exists. An operator with write access gets
+the same result from `session.discussion.open`: it neither creates a
+session nor generates a title, posts a message, or opens a URL.
+
+The gateway checks the authenticated device, operation scope and
+target first. An invalid or out-of-scope target fails instead of being
+reported as a session without discussions. Supply a local text key
+(`main`, `agent:main:main`, or a supported local `session:` or
+`webchat:dm:` suffix), optionally with a matching main agent. The
+request is closed: an identity field, URL or null agent is not valid.
+This implements only the absent-provider branch. A gateway with
+discussion plugins needs separate provider, title and failure handling;
+a provider failure must not be reported as `none`.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 675 / 0 / 2 | `40b1c11f522f03b12bb03102a50e2cca7693e680dcad68e7482e1f403e2dc025` |
+| SQLite feature | 679 / 0 / 2 | `0a201ef59a9e824380e935bed50d5cf67751af84532f85feb2a5f724066fcc03` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 261 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 253 distinct CP1 test names. Each upstream pin checked the local no-provider behavior and the request and result contracts.
+
+### Reproduce the no-provider comparison
+
+Use a complete Rust test log with test stdout. Pass one matching pinned
+checkout and the local esbuild path:
+
+```sh
+node scripts/parity/check-discussion.mjs "$TEST_LOG" "$UPSTREAM" "$ESBUILD"
+```
+
+The harness uses the pinned handler through its no-provider branch and
+the pinned agent selection functions, with local key parsing, one main
+agent and no persisted owner or provider. Twelve successful calls and
+four pre-provider refusals are compared per pin. It does not test a
+real registry, plugin or store. The contract checker separately runs
+the pinned input and result schemas; the v4 client covers signed and
+unsigned access, write scope and invalid targets.
+
 ## Resetting a session progress card
 
 A session that has never had a card still starts at revision 1 after

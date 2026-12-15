@@ -130,6 +130,8 @@
   "question.waitAnswer",
   "secrets.reload",
   "send",
+  "session.discussion.info",
+  "session.discussion.open",
   "session.reactions.list",
   "session.reactions.set",
   "session.status",

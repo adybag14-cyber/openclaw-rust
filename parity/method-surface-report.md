@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 261
+- Rust method count: 263
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 261
-- Shared methods: 217
-- Coverage vs upstream: 38.75%
+- Rust method count: 263
+- Shared methods: 219
+- Coverage vs upstream: 39.11%
 
 ### Missing In Rust
 
@@ -211,8 +211,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `secrets.store.import`
 - `secrets.store.list`
 - `secrets.store.set`
-- `session.discussion.info`
-- `session.discussion.open`
 - `session.members.add`
 - `session.members.list`
 - `session.members.listEvidence`
@@ -415,9 +413,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 261
-- Shared methods: 228
-- Coverage vs upstream: 38.84%
+- Rust method count: 263
+- Shared methods: 230
+- Coverage vs upstream: 39.18%
 
 ### Missing In Rust
 
@@ -623,8 +621,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `secrets.store.import`
 - `secrets.store.list`
 - `secrets.store.set`
-- `session.discussion.info`
-- `session.discussion.open`
 - `session.members.add`
 - `session.members.list`
 - `session.members.listEvidence`

@@ -17,11 +17,39 @@ fn invalid(message: &str) -> RpcDispatchOutcome {
     RpcDispatchOutcome::bad_request(message.to_owned())
 }
 
+// The local signed operator surface has no discussion provider. The
+// upstream no-provider branch comes AFTER parameter and agent admission,
+// but BEFORE a row lookup, title generation or any attempt to open a URL.
+// Do not use this response to hide a provider failure or an invalid target.
+fn discussion_without_provider(params: &Value) -> ResultOf<Value> {
+    let malformed = || invalid("expected sessionKey and optionally agentId");
+    let fields = params.as_object().ok_or_else(malformed)?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "sessionKey" | "agentId"))
+    {
+        return Err(malformed());
+    }
+    let key = fields
+        .get("sessionKey")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    let agent = match fields.get("agentId") {
+        None => None,
+        Some(Value::String(id)) if id.len() <= 64 && id.trim() == id => Some(id.as_str()),
+        _ => return Err(malformed()),
+    };
+    check_agent(key, agent).map_err(invalid)?;
+    Ok(json!({"state": "none"}))
+}
+
 pub(crate) fn is_feedback(method: &str) -> bool {
     matches!(
         method,
         "session.typing"
             | "session.reactions.set"
+            | "session.discussion.info"
+            | "session.discussion.open"
             | "session.reactions.list"
             | "session.suggestions.add"
             | "session.suggestions.list"
@@ -381,11 +409,19 @@ impl RpcDispatcher {
     }
 
     async fn feedback(&self, req: &RpcRequestFrame, principal: &Principal) -> ResultOf<Value> {
-        if normalize(&req.method) == "session.typing" {
-            return self.typing(req, principal).await;
+        let method = normalize(&req.method);
+        match method.as_str() {
+            "session.discussion.open" if !principal.admin && !principal.writer => {
+                return Err(invalid("discussion open requires operator.write"));
+            }
+            "session.discussion.info" | "session.discussion.open" => {
+                return discussion_without_provider(&req.params);
+            }
+            "session.typing" => return self.typing(req, principal).await,
+            _ => {}
         }
         let input = self.session_params::<Input>(req).await?;
-        let op = input.operation(&normalize(&req.method))?;
+        let op = input.operation(&method)?;
         let key = check_agent(&input.session_key, input.agent_id.as_deref()).map_err(invalid)?;
         let runtime = self.sessions.runtime.lock().await;
         let mut entries = self.sessions.entries.lock().await;
@@ -525,6 +561,105 @@ mod tests {
             _ => panic!("missing method"),
         }
     }
+    #[tokio::test]
+    async fn no_provider_does_not_look_up_or_create_discussion_targets() {
+        let rpc = RpcDispatcher::new();
+        let reader = principal("a");
+        let writer = Principal {
+            writer: true,
+            ..principal("b")
+        };
+        let admin = Principal {
+            admin: true,
+            ..principal("c")
+        };
+        let mut fixtures = Vec::new();
+        for (method, actor) in [
+            ("session.discussion.info", &reader),
+            ("session.discussion.open", &writer),
+        ] {
+            for params in [
+                json!({"sessionKey":"main"}),
+                json!({"sessionKey":"main","agentId":"main"}),
+                json!({"sessionKey":"agent:main:main"}),
+                json!({"sessionKey":"agent:main:session:unopened"}),
+                json!({"sessionKey":"agent:main:session:unopened","agentId":"MAIN"}),
+                json!({"sessionKey":"agent:main:webchat:dm:user_123","agentId":"main"}),
+            ] {
+                let result = call(&rpc, actor, method, params.clone()).await;
+                assert_eq!(result, json!({"state":"none"}));
+                fixtures.push(json!([method, params, result]));
+            }
+        }
+        assert_eq!(
+            call(
+                &rpc,
+                &admin,
+                "session.discussion.open",
+                json!({"sessionKey":"main"})
+            )
+            .await,
+            json!({"state":"none"})
+        );
+        assert!(rpc.sessions.entries.lock().await.is_empty());
+        let results: Vec<_> = fixtures.iter().map(|f| &f[2]).collect();
+        println!("no-discussion-result-samples:{}", json!(results));
+        println!("no-discussion-provider-fixture:{}", json!(fixtures));
+    }
+
+    #[tokio::test]
+    async fn no_provider_never_bypasses_identity_write_or_agent_checks() {
+        let rpc = RpcDispatcher::new();
+        let reader = principal("a");
+        let writer = Principal {
+            writer: true,
+            ..principal("b")
+        };
+        for method in ["session.discussion.info", "session.discussion.open"] {
+            let valid = frame(method, json!({"sessionKey":"main"}));
+            assert!(matches!(
+                rpc.handle_feedback(&valid, None).await,
+                RpcDispatchOutcome::Error { .. }
+            ));
+            if method == "session.discussion.open" {
+                assert!(matches!(
+                    rpc.handle_feedback(&valid, Some(&reader)).await,
+                    RpcDispatchOutcome::Error { .. }
+                ));
+            }
+            for params in [
+                json!(null),
+                json!([]),
+                json!({}),
+                json!({"sessionKey":42}),
+                json!({"sessionKey":""}),
+                json!({"sessionKey":" "}),
+                json!({"sessionKey":"agent:other:main"}),
+                json!({"sessionKey":"main","agentId":"other"}),
+                json!({"sessionKey":"agent:other:main","agentId":"main"}),
+                json!({"sessionKey":"agent:main:session:missing","agentId":"other"}),
+                json!({"sessionKey":"main","agentId":null}),
+                json!({"sessionKey":"main","agentId":""}),
+                json!({"sessionKey":"main","agentId":false}),
+                json!({"sessionKey":"main","agentId":" main"}),
+                json!({"sessionKey":"main","actor":"operator.admin"}),
+                json!({"sessionKey":"main","openUrl":"https://invalid.example/"}),
+                json!({"sessionKey":"agent:main:session:../not-local"}),
+                json!({"sessionKey":format!("agent:main:session:{}","w".repeat(513))}),
+            ] {
+                assert!(
+                    matches!(
+                        rpc.handle_feedback(&frame(method, params.clone()), Some(&writer))
+                            .await,
+                        RpcDispatchOutcome::Error { .. }
+                    ),
+                    "unexpected acceptance of {params}"
+                );
+            }
+        }
+        assert!(rpc.sessions.entries.lock().await.is_empty());
+    }
+
     async fn subscribe(rpc: &RpcDispatcher, device: Option<Principal>) -> Streams {
         let mut sub = Streams::for_device(device);
         let req = frame("sessions.messages.subscribe", json!({"key":"main"}));

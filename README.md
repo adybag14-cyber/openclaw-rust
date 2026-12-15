@@ -33,7 +33,8 @@ The generated [RPC report](parity/method-surface-report.md) only counts names.
 - [Keep a progress card current](parity/modern-gateway.md#resetting-a-session-progress-card): a reset advances the revision even if the card was already cleared.
 - [Page through local chat history](parity/modern-gateway.md#moving-through-local-chat-history) in either direction. A page cursor marks a boundary, not permission to read a session.
 - Session-list searches use metadata, not the first message. Use `sessions.search` when you need message text. [Search fields and matching rules](parity/modern-gateway.md#finding-a-session-by-its-metadata).
-- Rust matches 228 of 584 core names (217 of 557 advertised) at v2026.12.11 and 228 of 587 (217 of 560 advertised) at development snapshot `216226e`. The 17 error-only retirement replies do not count as matches. This is a name inventory, not a measure of functional parity. See [usage and accounting limits](parity/openai-direct.md).
+- [Session discussion availability](parity/modern-gateway.md#local-session-discussion-availability): signed clients can detect the absence of a provider before showing a conversation link.
+- Rust matches 230 of 584 core names (219 of 557 advertised) at v2026.12.11 and 230 of 587 (219 of 560 advertised) at development snapshot `216226e`. The 17 error-only retirement replies do not count as matches. This is a name inventory, not a measure of functional parity. See [usage and accounting limits](parity/openai-direct.md).
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 
 ### February 2026 milestone (historical)
