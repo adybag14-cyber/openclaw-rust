@@ -30,6 +30,7 @@ The generated [RPC report](parity/method-surface-report.md) only counts names.
 - Unmanaged installations reject update requests instead of claiming a restart. Signed clients can preview a local conversation and choose a configured speech persona without starting audio. [Local settings and limits](parity/modern-gateway.md#local-settings-and-session-cards).
 - A signed local client can choose whether to receive completion notices for subscribed conversations, hide a row from its own Involving Me view, and save the order of its tabs for one conversation. [Visibility and tab layout](parity/modern-gateway.md#observing-an-active-conversation).
 - An isolated gateway can list, read or export a closed synthetic transcript snapshot from an explicit pipe. [Archive format, permissions and limits](parity/modern-gateway.md#read-only-offline-transcript-snapshots).
+- Session-list searches use metadata, not the first message. Use `sessions.search` when you need message text. [Search fields and matching rules](parity/modern-gateway.md#finding-a-session-by-its-metadata).
 - Rust matches 227 of 584 core names (216 of 557 advertised) at v2026.12.11 and 227 of 587 (216 of 560 advertised) at development snapshot `216226e`. The 17 error-only retirement replies do not count as matches. This is a name inventory, not a measure of functional parity. See [usage and accounting limits](parity/openai-direct.md).
 - Run `cargo run --locked -- gateway --json compatibility` for a local, network-free comparison.
 

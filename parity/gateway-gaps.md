@@ -8,6 +8,15 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Session metadata search
+
+No method was added. The registry totals are unchanged from the offline
+transcript increment below. The change is to `sessions.list` and to roster
+filters inside `sessions.search`. Matching a query against a first message
+in either path was inconsistent with the pinned upstream metadata filter.
+The explicit transcript query still works. See the
+[search comparison](modern-gateway.md#finding-a-session-by-its-metadata).
+
 ## Offline transcript reads
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

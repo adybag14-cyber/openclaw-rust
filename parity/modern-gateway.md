@@ -120,6 +120,63 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Finding a session by its metadata
+
+Use `sessions.list` with `{"search":"sky map","searchTitlesOnly":true}`
+to find a saved label such as **Sky—Map**. This filter uses the label and
+explicit presentation name, not a title inferred from the first message.
+Asking for a derived title or a preview still controls the response.
+It does not make private text a way to find the session.
+
+| Field | What matches |
+| --- | --- |
+| Label or presentation name | Literal text, or words after NFC normalization and punctuation and whitespace folding. |
+| Category | The same matching rule, unless `searchTitlesOnly` is set. |
+| Session key, ID, public kind, explicit provider, model, or `provider/model` | Literal substrings only, unless `searchTitlesOnly` is set. For example, `map-2` matches the key fragment `map-2`, but `map 2` does not. |
+
+All fields use case-insensitive matching, including both lowercase forms
+of Greek sigma. A punctuation-only query still needs a literal match.
+An empty or whitespace-only search does not narrow the results. Missing
+fields are not filled by opening a transcript or resolving a provider.
+
+To find text in a conversation use `sessions.search` and pass it in
+`query`. An optional `scope.search` narrows sessions by metadata first.
+Searching for the same body text in both places can exclude the session.
+For example, `{"query":"sample question","scope":{"pinned":true}}` searches
+the messages of pinned sessions without a separate metadata restriction.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 666 / 0 / 2 | `7f5dfa34504bbeb7c28879479536df5aeb78760f7f3d5d37b84572f90f15c5b4` |
+| SQLite feature | 670 / 0 / 2 | `254c3fba06f5152330d6993f4d731c8bf31ea966871688f3106d1506de1daae2` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 241 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+All 68 selectors matched at least one passing test (244 distinct names per profile). Each profile matched the same 46 metadata queries in each of two cache orders at both upstream pins.
+
+### Reproducing the metadata comparison
+
+```sh
+node scripts/parity/check-roster-search.mjs "$TEST_LOG" "$UPSTREAM" "$OUT/node_modules/esbuild"
+```
+
+Compare the Rust fixture to the pinned upstream filter on a direct
+session with explicit model metadata. The same 46 queries run in both
+orders to exercise cached fields. This compares static matching, not
+upstream delivery channels, inferred model selection, group labels,
+activity predicates, database reads or other session visibility rules.
+Unicode versions in Rust and the JavaScript engine can also differ.
+The signed client checks first-message exclusion and explicit text search
+separately. Neither requires reading personal messages.
+
 ## Read-only offline transcript snapshots
 
 Use this opt-in mode for **one synthetic, closed snapshot**, not for

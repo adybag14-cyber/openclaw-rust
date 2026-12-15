@@ -43,6 +43,100 @@ fn invalid() -> RpcDispatchOutcome {
     RpcDispatchOutcome::bad_request("unsupported session list filter or invalid page")
 }
 
+/// Scope roster queries to searchable metadata. Deriving a title/preview
+/// for the response must never make the first turn a search index. Use
+/// sessions.search for transcript content, even when asking for titles.
+struct SearchNeedle {
+    literal: String,
+    title: String,
+}
+
+fn search_space(c: char) -> bool {
+    // ECMAScript's whitespace set, not user-visible word segmentation.
+    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+}
+
+fn fold_field(s: &str) -> String {
+    s.trim_matches(search_space)
+        .to_lowercase()
+        .replace('ς', "σ")
+}
+
+fn title_words(literal: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    // JS uses Unicode punctuation + ECMAScript whitespace (U+0085
+    // is not whitespace there). Keep symbols and compatibility forms.
+    static SEP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{P}\p{Z}\x09-\x0d\u{feff}]+").expect("fixed title separators")
+    });
+    let nfc = literal.nfc().collect::<String>();
+    SEP.replace_all(&nfc, " ").trim_matches(' ').to_owned()
+}
+
+impl SearchNeedle {
+    fn new(search: Option<&str>) -> Self {
+        let literal = fold_field(search.unwrap_or_default());
+        let title = if literal.is_empty() {
+            String::new()
+        } else {
+            title_words(&literal)
+        };
+        Self { literal, title }
+    }
+
+    fn label_matches(&self, field: &str) -> bool {
+        let text = fold_field(field);
+        text.contains(&self.literal)
+            || (!self.title.is_empty() && title_words(&text).contains(&self.title))
+    }
+
+    fn matches(&self, entry: &SessionEntry, titles_only: bool) -> bool {
+        if self.literal.is_empty()
+            || [entry.presentation_name.as_deref(), entry.label.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|s| self.label_matches(s))
+        {
+            return true;
+        }
+        if titles_only {
+            return false;
+        }
+        if entry
+            .category
+            .as_deref()
+            .is_some_and(|s| self.label_matches(s))
+        {
+            return true;
+        }
+        // No delivery route, account, authorization, or private agent
+        // settings: only literal fields already public on the same row.
+        let provider = entry.provider_override.as_deref();
+        let model = entry.model_override.as_deref();
+        if [
+            Some(entry.key.as_str()),
+            Some(entry.session_id.as_str()),
+            Some(session_ops::public_kind(entry)),
+            provider,
+            model,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| fold_field(s).contains(&self.literal))
+        {
+            return true;
+        }
+        if let (Some(p), Some(m)) = (provider, model) {
+            let p = p.trim_matches(search_space);
+            let m = m.trim_matches(search_space);
+            if !p.is_empty() && !m.is_empty() {
+                return fold_field(&format!("{p}/{m}")).contains(&self.literal);
+            }
+        }
+        false
+    }
+}
+
 impl Filter {
     fn validate(&self) -> bool {
         matches!(
@@ -85,7 +179,7 @@ impl Filter {
             && (self.archived.is_null() || self.archived.is_boolean() || self.archived == "all")
     }
 
-    fn includes(&self, e: &SessionEntry, now: u64, query: &str) -> bool {
+    fn includes(&self, e: &SessionEntry, now: u64, query: &SearchNeedle) -> bool {
         if self.snoozed_only != e.sidebar.snoozed(now)
             || (self.archived != "all" && (self.archived == true) != e.sidebar.archived())
             || self.include_global == Some(false) && is_global_session(e)
@@ -116,18 +210,7 @@ impl Filter {
         {
             return false;
         }
-        query.is_empty()
-            || (!self.search_titles_only && e.key.to_lowercase().contains(query))
-            || [e.presentation_name.as_ref(), e.label.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|s| s.to_lowercase().contains(query))
-            || e.history
-                .iter()
-                .filter(|event| event.kind == SessionHistoryKind::Send)
-                .filter_map(|event| event.text.as_deref())
-                .next()
-                .is_some_and(|s| s.to_lowercase().contains(query))
+        query.matches(e, self.search_titles_only)
     }
 }
 
@@ -136,7 +219,7 @@ impl Filter {
 /// opt into previews, choose another viewer, set a page or supply a revision.
 pub(super) struct SearchRoster {
     filter: Filter,
-    query: String,
+    query: SearchNeedle,
 }
 
 impl SearchRoster {
@@ -178,12 +261,7 @@ impl SearchRoster {
                 details: None,
             });
         }
-        let query = filter
-            .search
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
+        let query = SearchNeedle::new(filter.search.as_deref());
         Ok(Self { filter, query })
     }
 
@@ -296,12 +374,7 @@ impl RpcDispatcher {
         let limit = filter.limit.unwrap_or(200).min(1000);
         let offset = filter.offset.unwrap_or_default();
         let now = now_ms();
-        let q = filter
-            .search
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
+        let q = SearchNeedle::new(filter.search.as_deref());
         let guard = self.sessions.entries.lock().await;
         let mut rows = guard
             .values()
@@ -427,6 +500,168 @@ mod tests {
         .await;
         assert_eq!(page["sessions"][0]["key"], c);
         println!("sort-fixture:{}", json!(samples));
+    }
+
+    #[tokio::test]
+    async fn public_roster_query_separates_title_metadata_from_transcripts() {
+        use super::super::chat_reads::tests::send;
+        let rpc = RpcDispatcher::new();
+        let key = "agent:main:session:atlas-x";
+        send(
+            &rpc,
+            key,
+            "entry-a",
+            "hidden-input canary winter",
+            "chat.send",
+        )
+        .await;
+        {
+            let mut state = rpc.sessions.entries.lock().await;
+            let row = state.get_mut(key).unwrap();
+            row.label = Some("Café: Alpha—Beta ΚΥΚΛΟΣ".into());
+            row.presentation_name = Some("Blue_sky 🔵 road-map".into());
+            row.category = Some("Moon.log".into());
+            row.kind = SessionKind::Direct;
+            row.session_id = "n123-visible".into();
+            row.provider_override = Some("orion".into());
+            row.model_override = Some("geode-v2".into());
+            row.last_to = Some("private-route".into());
+            row.auth_profile_override = Some("guard-profile".into());
+        }
+        let mut outcomes = Vec::new();
+        for (query, titles, expect) in [
+            ("", true, true),
+            ("   ", false, true),
+            ("\u{feff} ", true, true),
+            ("\u{85}", true, false),
+            ("Café", true, true),
+            ("CaFe\u{301}", true, true),
+            ("alpha beta", true, true),
+            ("ALPHA__BETA", true, true),
+            ("cf", true, false),
+            ("blue sky", true, true),
+            ("🔵", true, true),
+            ("κυκλος", true, true),
+            ("ΚΥΚΛΟΣ", true, true),
+            ("/", true, false),
+            ("---", true, false),
+            ("—", true, true),
+            ("alpha_beta", true, true),
+            ("beta café", true, false),
+            ("café blue", true, false),
+            ("blue 🐳", true, false),
+            ("moon log", true, false),
+            ("moon log", false, true),
+            ("moon_log", false, true),
+            ("atlas-x", true, false),
+            ("atlas-x", false, true),
+            ("atlas x", false, false),
+            ("n123", true, false),
+            ("n123", false, true),
+            ("direct", true, false),
+            ("direct", false, true),
+            ("orion/geode-v2", true, false),
+            ("orion/geode-v2", false, true),
+            ("orion geode v2", false, false),
+            ("geode-v", false, true),
+            ("geode v", false, false),
+            ("orion", false, true),
+            ("canary", true, false),
+            ("canary", false, false),
+            ("hidden-input", true, false),
+            ("hidden-input", false, false),
+            ("private-route", false, false),
+            ("guard-profile", false, false),
+            ("main:session", true, false),
+            ("main:session", false, true),
+            ("road map", true, true),
+            ("roäd", true, false),
+        ] {
+            let value = read(
+                &rpc,
+                "sessions.list",
+                json!({"search":query,"searchTitlesOnly":titles,"rowMode":"sidebar"}),
+            )
+            .await;
+            let got = value["count"] == 1;
+            assert_eq!(got, expect, "search={query:?} titles={titles}");
+            assert_eq!(value["totalCount"], expect as usize);
+            assert_eq!(value["sessions"].as_array().unwrap().len(), expect as usize);
+            assert!(!value.to_string().contains("hidden-input"));
+            assert!(!value.to_string().contains("private-route"));
+            assert!(!value.to_string().contains("guard-profile"));
+            outcomes.push(json!([query, titles, got]));
+        }
+        println!("ROSTER_SEARCH_FIXTURE={}", json!(outcomes));
+        // Asking for message previews on an eligible page does not
+        // turn the search predicate into a transcript query.
+        for titles in [true, false] {
+            let r = read(
+                &rpc,
+                "sessions.list",
+                json!({"search":"canary","searchTitlesOnly":titles,
+                "includeLastMessage":true,"includeDerivedTitles":true}),
+            )
+            .await;
+            assert_eq!(r["count"], 0);
+        }
+        let hidden = read(
+            &rpc,
+            "sessions.search",
+            json!({"query":"winter","scope":{"search":"canary"}}),
+        )
+        .await;
+        assert_eq!(hidden["results"], json!([]));
+        let shown = read(
+            &rpc,
+            "sessions.search",
+            json!({"query":"winter","scope":{"search":"alpha beta"}}),
+        )
+        .await;
+        assert_eq!(shown["results"].as_array().unwrap().len(), 1);
+        assert_eq!(shown["sessions"][0]["key"], key);
+    }
+
+    #[tokio::test]
+    async fn blank_and_revision_queries_only_use_the_authorized_metadata_page() {
+        use super::super::chat_reads::tests::send;
+        let rpc = RpcDispatcher::new();
+        let key = "agent:main:session:no-label";
+        send(
+            &rpc,
+            key,
+            "first-line",
+            "not searchable as a title",
+            "chat.send",
+        )
+        .await;
+        let first = read(
+            &rpc,
+            "sessions.list",
+            json!({"search":"searchable","rowMode":"sidebar","searchTitlesOnly":true}),
+        )
+        .await;
+        assert_eq!(first["totalCount"], 0);
+        let mut options = json!({"search":"searchable","rowMode":"sidebar","searchTitlesOnly":true,"ifRowsRevision":first["rowsRevision"]});
+        assert_eq!(
+            read(&rpc, "sessions.list", options.clone()).await["rowsUnchanged"],
+            true
+        );
+        rpc.sessions
+            .entries
+            .lock()
+            .await
+            .get_mut(key)
+            .unwrap()
+            .label = Some("Searchable".into());
+        let next = read(&rpc, "sessions.list", options.clone()).await;
+        assert_eq!(next["count"], 1);
+        assert_ne!(first["rowsRevision"], next["rowsRevision"]);
+        options["ifRowsRevision"] = next["rowsRevision"].clone();
+        let cached = read(&rpc, "sessions.list", options).await;
+        assert_eq!(cached["rowsUnchanged"], true);
+        assert_eq!(cached["count"], 1);
+        assert_eq!(cached["sessions"], json!([]));
     }
 
     #[tokio::test]
