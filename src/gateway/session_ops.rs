@@ -61,13 +61,17 @@ fn validate_key(key: &str, agent: Option<&str>) -> Result<String, RpcDispatchOut
     Ok(key)
 }
 
-pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
-    let kind = match entry.kind {
+pub(super) fn public_kind(entry: &SessionEntry) -> &'static str {
+    match entry.kind {
         _ if entry.key == "global" => "global",
         SessionKind::Direct | SessionKind::Main => "direct",
         SessionKind::Group | SessionKind::Channel => "group",
         _ => "unknown",
-    };
+    }
+}
+
+pub(super) fn project(entry: &SessionEntry, title: bool, last: bool) -> Value {
+    let kind = public_kind(entry);
     let view = entry.to_view(false, false);
     let texts = || {
         entry

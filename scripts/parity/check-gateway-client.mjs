@@ -1090,6 +1090,26 @@ try {
   const queryRoster=p=>p.peer.request("sessions.search",{
     query:"LOOPBACK response",scope:{pinned:true},
   });
+  for(const searchTitlesOnly of [true,false]) {
+    const page=await reader.peer.request("sessions.list",{
+      ...list, searchTitlesOnly,search:"SDK loopback question",includeDerivedTitles:true
+    });
+    assert.equal(page.totalCount,0);
+    assert.deepEqual(page.sessions,[]);
+    const byId=await reader.peer.request("sessions.list",{
+      ...list,search:sessionId,searchTitlesOnly
+    });
+    assert.deepEqual(byId.sessions.map(item=>item.key),searchTitlesOnly?[]:[key]);
+  }
+  const ownText=await reader.peer.request("sessions.search",{
+    query:"sdk loopback question",scope:{pinned:true}
+  });
+  assert.deepEqual(ownText.sessions.map(item=>item.key),[key]);
+  assert(ownText.results.length>0);
+  assert.deepEqual((await reader.peer.request("sessions.search",{
+    query:"sdk loopback question",scope:{pinned:true,search:"SDK loopback question"}
+  })).results,[]);
+  console.log("GatewayClient v4: roster metadata excludes first turn, explicit search retained");
   const privatePage=await queryRoster(reader);
   assert.deepEqual(privatePage.sessions.map(row=>row.key),[key]);
   assert.equal(privatePage.sessions[0].sessionId,sessionId);
