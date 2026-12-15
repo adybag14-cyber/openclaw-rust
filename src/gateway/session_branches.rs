@@ -478,7 +478,14 @@ mod tests {
         let switch = json!({"sessionKey":"main","leafEntryId":"a2"});
         read(&fresh, SWITCH, switch.clone()).await;
         read(&fresh, REWIND, cut).await;
-        assert!(fresh.sessions.compact(KEY, 1).await.compacted);
+        assert!(
+            fresh
+                .sessions
+                .compact(KEY, 1)
+                .await
+                .expect("existing session")
+                .compacted
+        );
         invalid(&fresh, SWITCH, switch.clone()).await;
         send(&fresh, KEY, "next", "Newer", "chat.local").await;
         read(

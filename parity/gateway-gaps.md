@@ -8,6 +8,20 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Committed trim and delete events
+
+A client no longer has to reload chat history because another client
+asked to trim an already short conversation or delete a missing key.
+A completed local deletion also refreshes the roster. See
+[the exact scope](modern-gateway.md#trim-and-delete-notifications).
+The local no-argument compaction operation remains a line budget,
+not upstream model summarization.
+
+On 2026-12-15, a separate name-only comparison against the core
+descriptors at v2026.12.12 (`7ee53dbe2ecd`) found 230 of 585
+names here; the development snapshot `d6c2bfa404cb` shared 230
+of 589. These counts are not a measure of behavioral equivalence.
+
 ## Branch menus and change reasons
 
 The local branch reader now distinguishes a valid empty menu from
