@@ -228,6 +228,7 @@
   "transcripts.export",
   "transcripts.get",
   "transcripts.list",
+  "transcripts.status",
   "tts.convert",
   "tts.disable",
   "tts.enable",

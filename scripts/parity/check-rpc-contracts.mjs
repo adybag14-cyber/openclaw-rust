@@ -59,6 +59,7 @@ const groups = {
   "archive-list-fixture:": Array(6).fill("TranscriptsList"),
   "archive-get-fixture:": Array(5).fill("TranscriptsGet"),
   "archive-export-fixture:": Array(2).fill("TranscriptsExport"),
+  "archive-status-fixture:": Array(8).fill("TranscriptsStatus"),
   "observer-visible-contract:": ["SessionsObserverVisibility"],
   "observer-digest-contract:": Array(3).fill("SessionObserverDigestSchema"),
   "documents-fixture:": ["SessionsFilesList","SessionsFilesGet","SessionsFilesStat","SessionsFilesSet","SessionsFilesList"],

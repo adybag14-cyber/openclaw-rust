@@ -24,9 +24,14 @@ const MAX_TEXT: usize = 16 * 1024;
 const MAX_ATOM: usize = 96;
 
 pub(crate) fn handles(name: &str) -> bool {
-    ["transcripts.list", "transcripts.get", "transcripts.export"]
-        .iter()
-        .any(|method| name.trim().eq_ignore_ascii_case(method))
+    [
+        "transcripts.list",
+        "transcripts.get",
+        "transcripts.export",
+        "transcripts.status",
+    ]
+    .iter()
+    .any(|method| name.trim().eq_ignore_ascii_case(method))
 }
 
 // No Debug implementation: neither source text nor the annotations belong
@@ -441,6 +446,29 @@ fn query(input: &Value) -> Checked<Option<&str>> {
 }
 
 impl Archive {
+    // The snapshot's only revision time is its canonical, immutable
+    // stoppedAt (the same updatedAt we project in list and get). This is
+    // NOT list ordering: a session started earlier can finish later.
+    fn status(&self) -> Value {
+        let latest = self
+            .sessions
+            .iter()
+            .filter(|row| !row.utterances.is_empty())
+            .max_by(|a, b| {
+                a.stopped_at
+                    .cmp(&b.stopped_at)
+                    .then_with(|| a.started_at.cmp(&b.started_at))
+                    .then_with(|| b.session_id.cmp(&a.session_id))
+            });
+        // No configured capture sources or providers exist in this
+        // process. In particular, don't claim a manual importer.
+        json!({
+            "enabled":false,"providers":[],"configuredSources":[],"active":[],
+            "latestTranscript":latest.map(Session::summary),
+            "omitted":{"providers":0,"configuredSources":0,"active":0},
+        })
+    }
+
     fn list(&self, input: &Value) -> Checked<Value> {
         let read = |key: &str| {
             input
@@ -695,6 +723,10 @@ impl Archive {
                     &["selector", "includeUtterances", "limit", "cursor", "query"],
                 )?;
                 self.get(input)?
+            }
+            "transcripts.status" => {
+                request_fields(input, &[])?;
+                self.status()
             }
             "transcripts.export" => {
                 request_fields(input, &["selector", "format"])?;
@@ -1056,6 +1088,74 @@ mod tests {
     }
 
     #[test]
+    fn archive_status_applies_latest_entry_order_without_empty_sessions_or_text() {
+        let data = fake()["sessions"].as_array().unwrap().clone();
+        let mut empty = data[0].clone();
+        empty["stoppedAt"] = json!("2026-03-22T10:30:00.000Z");
+        let mut first = data[1].clone();
+        first["utterances"] = json!([{"sequence":1,"text":"private note"}]);
+        first["stoppedAt"] = json!("2026-03-21T10:30:00.000Z");
+        let mut equal = first.clone();
+        equal["stoppedAt"] = data[2]["stoppedAt"].clone();
+        let mut same = equal.clone();
+        same["startedAt"] = data[2]["startedAt"].clone();
+        same["sessionId"] = json!("gamma");
+        let mut small = same.clone();
+        small["sessionId"] = json!("ahead");
+        let alpha = &data[2];
+        let cases = [
+            (json!([]), Value::Null),
+            (json!([empty]), Value::Null),
+            (json!([alpha]), json!("alpha")),
+            (json!([empty, alpha]), json!("alpha")),
+            (json!([empty, first, alpha]), json!("prior")),
+            (json!([equal, empty, alpha]), json!("alpha")),
+            (json!([same, alpha]), json!("alpha")),
+            (json!([alpha, same, small]), json!("ahead")),
+        ];
+        let mut fixtures = Vec::new();
+        for (sessions, expected) in cases {
+            let archive = archive(&json!({"version":1,"sessions":sessions})).unwrap();
+            let result = archive.read("transcripts.status", &json!({})).unwrap();
+            let latest = &result["latestTranscript"];
+            assert_eq!(latest["sessionId"], expected);
+            assert_eq!(latest.is_null(), expected.is_null());
+            assert!(latest.get("utterances").is_none());
+            assert!(!result.to_string().contains("private note"));
+            assert!(!result.to_string().contains("Seven blue pencils"));
+            fixtures.push(result);
+        }
+        println!("archive-status-fixture:{}", json!(fixtures));
+    }
+
+    #[test]
+    fn archive_status_accepts_no_selectors_and_shares_the_page_budget() {
+        let mut data = fake();
+        let view = archive(&data).unwrap();
+        for bad in [
+            json!(null),
+            json!([]),
+            json!({"selector":SELECT}),
+            json!({"includeUtterances":true}),
+            json!({"limit":1}),
+            json!({"enabled":true}),
+        ] {
+            assert!(view.read("transcripts.status", &bad).is_err());
+        }
+        let label = "名".repeat(80);
+        let turns = (0..4400)
+            .map(|i| {
+                json!({"sequence":i,"text":"note",
+            "speakerLabel":format!("{label}{i}")})
+            })
+            .collect::<Vec<_>>();
+        data["sessions"][2]["utterances"] = Value::Array(turns);
+        let view = archive(&data).unwrap();
+        assert!(view.status().to_string().len() > PAGE_BYTES);
+        assert!(view.read("transcripts.status", &json!({})).is_err());
+    }
+
+    #[test]
     fn no_archive_or_non_admin_or_lost_authority_can_never_read() {
         let rpc = RpcDispatcher::with_storage(
             crate::persistent_memory::PersistentMemoryRegistry::inert(),
@@ -1083,6 +1183,7 @@ mod tests {
         };
         let targets = [
             (L, json!({})),
+            ("transcripts.status", json!({})),
             (G, json!({"selector":SELECT,"includeUtterances":true})),
             (E, json!({"selector":SELECT,"format":"markdown"})),
         ];

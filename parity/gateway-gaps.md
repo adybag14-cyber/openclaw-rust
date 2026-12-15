@@ -8,6 +8,25 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Latest transcript in an offline snapshot
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 228 / 584 | 217 / 557 | 356 | 339 / 567 |
+| Development `216226e` | 228 / 587 | 217 / 560 | 359 | 342 / 570 |
+
+Of 261 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+`transcripts.status` joins the three reads described at the prior
+checkpoint. Only a signed administrator on the explicit snapshot
+endpoint can obtain the latest nonempty summary. This is not live
+transcription, provider discovery, access to a stored archive or
+background processing. See [ordering and limits](modern-gateway.md#check-the-latest-closed-transcript).
+The checkpoints below describe the methods and totals at each step.
+
 ## Local history navigation
 
 No registry change. `chat.history` and session-key `chat.startup` now
