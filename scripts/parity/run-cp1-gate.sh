@@ -38,6 +38,8 @@ tests=(
   "gateway::update_state::tests::"
   "gateway::session_hover::tests::"
   "gateway::speech_choice::tests::"
+  "gateway::board_tabs::tests::"
+  "gateway::involvement::tests::"
   "gateway::session_list::tests::"
   "gateway::session_streams::tests::"
   "gateway::session_branches::tests::"

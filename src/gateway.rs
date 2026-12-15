@@ -1,3 +1,4 @@
+pub(crate) mod board_tabs;
 pub(crate) mod catalog_reads;
 mod chat_reads;
 mod config_commit;
@@ -6,6 +7,7 @@ mod cron_history;
 mod cron_runs;
 mod cron_v4;
 mod discovery;
+pub(crate) mod involvement;
 pub(crate) mod local_chat;
 pub(crate) mod local_profiles;
 mod memory_provider;
@@ -866,6 +868,18 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "board.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "board.update",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "progresscard.get",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -1244,7 +1258,19 @@ impl MethodRegistry {
                     min_role: "client",
                 },
                 MethodSpec {
+                    name: "sessions.setinvolvement",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
                     name: "sessions.subscribe",
+                    family: MethodFamily::Sessions,
+                    requires_auth: true,
+                    min_role: "client",
+                },
+                MethodSpec {
+                    name: "sessions.observer.visibility",
                     family: MethodFamily::Sessions,
                     requires_auth: true,
                     min_role: "client",
@@ -2087,6 +2113,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "question.list",
     "sessions.goal.update",
     "sessions.goal.clear",
+    "board.get",
+    "board.update",
     "progressCard.get",
     "progressCard.put",
     "taskSuggestions.list",
@@ -2142,6 +2170,8 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "sessions.groups.rename",
     "sessions.groups.delete",
     "sessions.subscribe",
+    "sessions.observer.visibility",
+    "sessions.setInvolvement",
     "sessions.messages.subscribe",
     "sessions.messages.unsubscribe",
     "sessions.list",
@@ -2697,6 +2727,9 @@ impl RpcDispatcher {
             "sessions.goal.clear" => {
                 RpcDispatchOutcome::bad_request("requires a signed v4 operator and local chat")
             }
+            "board.get" | "board.update" => RpcDispatchOutcome::bad_request(
+                "requires a signed v4 operator with an active profile",
+            ),
             "progresscard.get" => RpcDispatchOutcome::bad_request(
                 "requires a signed v4 operator with an active profile",
             ),
@@ -2761,6 +2794,12 @@ impl RpcDispatcher {
             "sessions.groups.update" => self.handle_session_groups(req, true).await,
             "sessions.groups.rename" => self.handle_session_groups(req, true).await,
             "sessions.groups.delete" => self.handle_session_groups(req, true).await,
+            "sessions.observer.visibility" => {
+                RpcDispatchOutcome::bad_request("requires a live signed v4 session observer")
+            }
+            "sessions.setinvolvement" => {
+                RpcDispatchOutcome::bad_request("requires a live signed profile")
+            }
             "sessions.subscribe" => self.handle_subscription(req, None).await,
             "sessions.messages.subscribe" => self.handle_subscription(req, None).await,
             "sessions.messages.unsubscribe" => self.handle_subscription(req, None).await,
@@ -28304,6 +28343,8 @@ impl SessionRegistry {
         entry.alternate_paths.clear();
         entry.feedback = Default::default();
         entry.goals = Default::default();
+        entry.involvement.clear();
+        entry.board = None;
         entry.card.reset();
         entry.sidebar = Default::default();
         let reset = SessionReset {
@@ -28515,6 +28556,10 @@ struct SessionEntry {
     feedback: session_feedback::Feedback,
     #[serde(default, skip_serializing_if = "local_chat::goals::State::is_empty")]
     goals: local_chat::goals::State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<board_tabs::State>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    involvement: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "session_card::State::is_empty")]
     card: session_card::State,
     #[serde(default, skip_serializing_if = "session_batch::Sidebar::is_empty")]
@@ -28568,6 +28613,8 @@ impl SessionEntry {
             alternate_paths: Vec::new(),
             feedback: Default::default(),
             goals: Default::default(),
+            board: None,
+            involvement: Default::default(),
             card: Default::default(),
             sidebar: Default::default(),
             history: VecDeque::new(),

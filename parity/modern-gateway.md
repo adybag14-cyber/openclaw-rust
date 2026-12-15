@@ -120,6 +120,151 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Observing an active conversation
+
+A signed v4 local reader can ask for a small completion signal on a
+live connection. This is a separate step from subscribing:
+
+1. Subscribe to the conversation with `sessions.messages.subscribe`, or
+   subscribe to the local roster with `sessions.subscribe`.
+2. Set `sessions.observer.visibility` to `{"visible":true}` on that same
+   connection. The reply is `{"ok":true}`. Visibility by itself does not
+   subscribe the reader to any sessions.
+3. A committed local assistant reply can now produce a
+   `session.observer` event. Its payload contains the session and agent
+   keys, a local revision, an update timestamp, a short fixed headline
+   and `health: "done"`. If both subscriptions apply there is still only
+   one observation per reply.
+4. Send `{"visible":false}` to stop these signals. This does not
+   unsubscribe the reader from regular events.
+
+The visibility flag belongs to one connection. A reconnect starts hidden;
+an old update is not replayed when visibility returns. The signal is not
+a transcript, a model-generated judgment, a warning or a claim about work
+outside the local reply. A request accepted into a queue, a user message
+or an interrupted turn is not itself a completion. This implementation
+does not implement critical broadcasts to hidden recipients, detached
+observer workers or persisted observer history.
+
+### A local board consists of tabs only
+
+`board.get` reads the layout for an available local conversation.
+A signed v4 connection with an active local profile and read access
+is required. The first read can return empty lists and revision zero.
+It does not reserve the board. The first successful edit binds it to
+the signed actor and this instance of the session. Another device
+cannot claim that layout simply by having a higher operator role.
+
+For `board.update`, pass the same session key and an array named
+`ops`. Use a signed writer or administrator. Here is one request:
+
+```json
+{
+  "sessionKey": "agent:main:webchat:dm:example",
+  "ops": [
+    {"kind":"tab_create", "tabId":"summary", "title":"Summary"},
+    {"kind":"tab_create", "tabId":"sources", "title":"Sources", "chatDock":"left"},
+    {"kind":"tabs_reorder", "tabIds":["sources","summary"]}
+  ]
+}
+```
+
+The four operations are `tab_create`, `tab_update`, `tab_delete` and
+`tabs_reorder`. Each request is bounded to 32 operations and the layout
+to 16 tabs. Use lowercase ASCII letters, digits or hyphens in IDs
+(1–40 bytes). The default chat dock is on the right. A batch must
+validate and persist in full before the in-memory layout changes.
+Each accepted, nonempty batch adds one to the revision. The revision
+is a result, not a client-supplied write precondition. An empty batch
+behaves as a read but still needs write permission. An edit can send the
+calling connection a `board.changed` notification with a key and
+revision, not the layout.
+
+The response always has an empty `widgets` array. This method provides
+no widget renderer, shared board, document access, control grants,
+approval workflow, custom markup or action dispatch.
+
+### Hiding a row from Involving Me
+
+From a signed v4 socket with a local profile, read the current `key`
+and `sessionId` from `sessions.list`. Send `sessions.setInvolvement`
+with the current ID, not a saved ID from before a reset:
+
+```json
+{
+  "key": "agent:main:webchat:dm:example",
+  "expectedSessionId": "id-from-the-current-row",
+  "hidden": true
+}
+```
+
+The reply contains `ok`, the canonical `key` and
+`hiddenFromInvolvingMe`. Set `hidden` to false to undo it. Read
+permission suffices because this can only affect the caller's own view.
+Refresh on a `sessions.changed` event with reason `involvement`.
+Repeating a request that leaves the flag unchanged produces no refresh.
+
+The ordinary list does **not** drop the row. Apply this flag only in the
+personal view. It also appears on eligible rows in initial subscription
+lists, scoped search results and session details. It never removes a
+conversation from search, grants membership, changes a pin or updates
+activity. A second signed profile cannot see the first profile's choice
+by asking as an administrator. The local key is derived from the signed
+profile and the session incarnation. A reset discards the old choice.
+
+This covers active, ordinary sessions of the local main agent. No
+collaboration service, profile aliases, membership generations, remote
+identity resolution or incognito sessions are implemented here. At most
+64 profiles can hide a given row at once. Reaching the bound rejects a
+new hide without evicting a prior choice; unhide still works.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 654 / 0 / 2 | `5c893d529e0079d818720313f13c29e5724b47c84ef2dea4b5691927f395d9f5` |
+| SQLite feature | 658 / 0 / 2 | `73b05743f6cc5bcb84f0c0748f015a5ba94c4ece01f0a13cf1170bfc115dee24` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 65 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 228 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+The selectors matched 232 distinct passing test names per profile.
+
+For each profile, both pinned upstream sources independently matched the eight observer visibility examples, 15 tab batches (including six rejected transactions) and the 11 personal visibility writes with 22 profile projections. These focused comparisons exercise the documented subset, not every gateway handler or live integration.
+
+### Reproducing the local conversation comparisons
+
+Use the exact reviewed upstream checkout, per-profile test log and
+JavaScript toolchain from the parity instructions. Each invocation
+checks the upstream file identities before running the comparison.
+
+```sh
+builder="$OUT/node_modules/esbuild"
+node scripts/parity/check-observer.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/session-observer-rpc.ts" \
+  "$UPSTREAM/src/gateway/session-observer-audience.ts" \
+  "$UPSTREAM/packages/gateway-protocol/src/schema/sessions.ts" "$builder"
+node scripts/parity/check-board-tabs.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/boards/board-layout.ts" \
+  "$UPSTREAM/packages/gateway-protocol/src/schema/board.ts" "$builder"
+node scripts/parity/check-involvement.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/gateway/server-methods/sessions-mutations.ts" \
+  "$UPSTREAM/src/gateway/session-row-presentation.ts" \
+  "$UPSTREAM/packages/gateway-protocol/src/schema/sessions-involvement.ts" "$builder"
+```
+
+The three comparisons cover eight observer audience combinations,
+15 tab batches and 11 personal visibility requests with 22 viewer
+projections. Each exercises selected upstream functions with inert
+inputs, not a second installed server. Signed client checks against
+Rust run separately over authenticated loopback; the hosted CI suite
+is a distinct gate.
+
 ## Local session activity and inspection
 
 Two existing reads now keep their separate views in sync, and two new

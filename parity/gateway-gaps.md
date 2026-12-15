@@ -31,6 +31,29 @@ These are three new names and two corrections to existing paths.
 See [local settings and session cards](modern-gateway.md#local-settings-and-session-cards).
 The ledgers below describe earlier checkpoints.
 
+## Observer visibility, personal views and tab layout
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 224 / 584 | 213 / 557 | 360 | 343 / 567 |
+| Development `216226e` | 224 / 587 | 213 / 560 | 363 | 346 / 570 |
+
+Of 257 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+| Method | What was exercised locally | What it does not prove |
+| --- | --- | --- |
+| `sessions.observer.visibility` | Signed reader, subscription and visibility, one persisted reply and metadata-only signal. | No utility model, critical-state fanout or historical replay. |
+| `board.get` | Empty board, exact actor, stored layout after reopen and session reset. | Not a shared board or global namespace. |
+| `board.update` | Four tab operations, atomic rollback, owner-scoped notice and revision. | No widgets, grants, markup, document storage or external actions. |
+| `sessions.setInvolvement` | Signed local profile hide/unhide, stale ID, cross-view privacy, roster refresh, persisted choice and reset. | Not upstream membership, multi-person sharing or identity aliases. |
+
+The most recent local proof is described in
+[observer and layout notes](modern-gateway.md#observing-an-active-conversation).
+The earlier ledgers below use the pins and totals of their own checkpoints.
+
 ## Session reads and activity evidence
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

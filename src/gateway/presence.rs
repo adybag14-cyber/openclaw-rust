@@ -78,6 +78,9 @@ impl Peer {
     pub(super) fn profile(&self) -> &str {
         &self.owner
     }
+    pub(super) fn board_notice(&self, payload: Value) {
+        self.registry.notify(&self.owner, "board.changed", payload);
+    }
     pub(super) fn card_notice(&self, payload: Value) {
         self.registry
             .notify(&self.owner, "progressCard.changed", payload);

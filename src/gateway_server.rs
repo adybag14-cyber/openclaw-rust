@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::gateway::local_chat::{companion, tasks};
-use crate::gateway::{questions, session_card, session_pins};
+use crate::gateway::{board_tabs, questions, session_card, session_pins};
 use crate::gateway_catalog::{self, PROTOCOL};
 use crate::gateway_wire::Wire;
 use anyhow::{Context, Result};
@@ -149,6 +149,8 @@ const READ_METHODS: &[&str] = &[
     "sessions.subscribe",
     "sessions.messages.subscribe",
     "sessions.messages.unsubscribe",
+    "sessions.setinvolvement",
+    "sessions.observer.visibility",
     "session.reactions.list",
     "session.suggestions.list",
     "sessions.groups.list",
@@ -175,6 +177,7 @@ const READ_METHODS: &[&str] = &[
     "users.setavatar",
     "users.personalfile.get",
     "users.personalfile.set",
+    "board.get",
     "progresscard.get",
     "tasksuggestions.list",
     "themes.list",
@@ -197,6 +200,7 @@ const WRITE_METHODS: &[&str] = &[
     "skills.library.save",
     "sessions.goal.update",
     "sessions.goal.clear",
+    "board.update",
     "progresscard.put",
     "tasksuggestions.create",
     "tasksuggestions.dismiss",
@@ -855,6 +859,8 @@ fn legacy_methods() -> Vec<&'static str> {
                 && !crate::gateway::local_chat::audit::handles(&name)
                 && !crate::gateway::session_hover::handles(&name)
                 && !crate::gateway::speech_choice::handles(&name)
+                && !crate::gateway::session_streams::observes(&name)
+                && !crate::gateway::involvement::handles(&name)
                 && !crate::gateway::catalog_reads::handles(&name)
                 && !crate::gateway::update_state::handles(&name)
                 && !crate::gateway::session_storage::handles(&name)
@@ -862,6 +868,7 @@ fn legacy_methods() -> Vec<&'static str> {
                 && !crate::gateway::local_chat::goals::handles(&name)
                 && !questions::handles(&name)
                 && !tasks::handles(&name)
+                && !board_tabs::handles(&name)
                 && !session_card::handles(&name)
                 && !name.starts_with("themes.")
         })
@@ -879,6 +886,8 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
         && (gateway_catalog::retirement(name).is_some()
             || crate::gateway::session_hover::handles(name)
             || crate::gateway::speech_choice::handles(name)
+            || crate::gateway::session_streams::observes(name)
+            || crate::gateway::involvement::handles(name)
             || crate::gateway::catalog_reads::handles(name)
             || crate::gateway::update_state::handles(name)
             || crate::gateway::session_storage::handles(name)
@@ -931,6 +940,8 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
                 | "skills.library.upload"
                 | "users.personalfile.get"
                 | "users.personalfile.set"
+                | "board.get"
+                | "board.update"
                 | "progresscard.get"
                 | "progresscard.put"
                 | "tasksuggestions.list"
@@ -1772,6 +1783,8 @@ async fn handle_connection(
                     && (!crate::gateway::local_chat::goals::handles(name)
                         || (local_chat.is_some()
                             && principal.as_ref().is_some_and(|p| p.writer || p.admin)))
+                    && (!board_tabs::handles(&normalize_method(name))
+                        || (online.is_some() && principal.is_some()))
                     && (!session_card::handles(&normalize_method(name)) || online.is_some())
                     && (!tasks::handles(&normalize_method(name))
                         || (online.is_some()
@@ -1789,6 +1802,9 @@ async fn handle_connection(
                     && (!crate::gateway::session_hover::handles(name) || principal.is_some())
                     && (!crate::gateway::speech_choice::handles(name)
                         || principal.as_ref().is_some_and(|p| p.writer || p.admin))
+                    && (!crate::gateway::session_streams::observes(name)
+                        || (live_updates && principal.is_some() && local_chat.is_some()))
+                    && (!crate::gateway::involvement::handles(name) || online.is_some())
                     && (!crate::gateway::catalog_reads::handles(name) || principal.is_some())
                     && !private_data_denied(&settings.auth, name)
                     && gateway_catalog::policy(name).is_some_and(|(_, public)| public)
@@ -1802,6 +1818,7 @@ async fn handle_connection(
         if profile_notices.is_some() {
             events.push("users.prefs.changed".to_owned());
             events.push("task.suggestion".to_owned());
+            events.push("board.changed".to_owned());
             events.push("progressCard.changed".to_owned());
         }
         if questions.is_some() {
@@ -1809,6 +1826,9 @@ async fn handle_connection(
                 "question.requested".to_owned(),
                 "question.resolved".to_owned(),
             ]);
+        }
+        if live_updates && principal.is_some() && local_chat.is_some() {
+            events.push("session.observer".to_string());
         }
         if live_updates && principal.is_some() {
             events.extend([
@@ -1853,6 +1873,9 @@ async fn handle_connection(
     );
 
     let mut subscriptions = crate::gateway::session_streams::Streams::for_device(principal);
+    subscriptions.viewer = online
+        .as_ref()
+        .map(crate::gateway::involvement::Viewer::new);
     let mut sidecar = companion::Sidecar::default();
     // The private watch channel is never sent through the global broadcaster.
     let mut viewer_updates = online
@@ -2094,6 +2117,16 @@ async fn handle_connection(
                                     online.as_ref().zip(state.profiles.as_ref()),
                                 )
                                 .await
+                        } else if board_tabs::handles(&method) {
+                            let caller = online.as_ref().zip(subscriptions.principal.as_ref());
+                            state
+                                .rpc
+                                .board(&req, caller, || {
+                                    live_settings.try_lock().ok().filter(|guard| {
+                                        guard.auth == settings.auth && !out_tx.is_closed()
+                                    })
+                                })
+                                .await
                         } else if session_card::handles(&method) {
                             let caller = online.as_ref().zip(subscriptions.principal.as_ref());
                             state
@@ -2150,6 +2183,16 @@ async fn handle_connection(
                                     details: None,
                                 },
                             }
+                        } else if crate::gateway::involvement::handles(&method) {
+                            state
+                                .rpc
+                                .set_involvement(&req, subscriptions.viewer.as_ref(), || {
+                                    live_settings
+                                        .try_lock()
+                                        .ok()
+                                        .filter(|s| !out_tx.is_closed() && s.auth == settings.auth)
+                                })
+                                .await
                         } else if crate::gateway::catalog_reads::handles(&method) {
                             state
                                 .rpc
@@ -2160,6 +2203,15 @@ async fn handle_connection(
                                         .filter(|guard| guard.auth == settings.auth)
                                 })
                                 .await
+                        } else if crate::gateway::session_streams::observes(&method) {
+                            state.rpc.observer_visibility(&req, &mut subscriptions, || {
+                                live_settings.try_lock().ok().filter(|s| {
+                                    live_updates
+                                        && local_chat.is_some()
+                                        && !out_tx.is_closed()
+                                        && s.auth == settings.auth
+                                })
+                            })
                         } else if crate::gateway::speech_choice::handles(&method) {
                             state
                                 .rpc
@@ -2297,12 +2349,27 @@ async fn handle_connection(
                         {
                             state
                                 .rpc
-                                .handle_sessions_describe(&req, subscriptions.principal.as_ref())
+                                .describe_for_viewer(
+                                    &req,
+                                    subscriptions.principal.as_ref(),
+                                    subscriptions.viewer.as_ref(),
+                                )
                                 .await
                         } else if wire == Wire::V4 && method == "sessions.list" {
-                            state.rpc.list_with_pins(&req, &pins).await
+                            state
+                                .rpc
+                                .list_for_viewer(&req, &pins, subscriptions.viewer.as_ref())
+                                .await
                         } else if wire == Wire::V4 && method == "sessions.search" {
-                            let page = state.rpc.search_page(&req, &pins, search_lines).await;
+                            let page = state
+                                .rpc
+                                .search_for_viewer(
+                                    &req,
+                                    &pins,
+                                    search_lines,
+                                    subscriptions.viewer.as_ref(),
+                                )
+                                .await;
                             // Membership can change while acquiring the transcript lock.
                             // Never send a stale list, count or snippet after personal pin edits.
                             if viewing_pins
@@ -2334,11 +2401,19 @@ async fn handle_connection(
                             || crate::gateway::local_chat::audit::handles(&method)
                             || crate::gateway::session_hover::handles(&method)
                             || crate::gateway::speech_choice::handles(&method)
+                            || crate::gateway::session_streams::observes(&method)
+                            || crate::gateway::involvement::handles(&method)
+                            || (subscriptions.viewer.is_some()
+                                && matches!(
+                                    method.as_str(),
+                                    "sessions.subscribe" | "sessions.list"
+                                ))
                             || crate::gateway::catalog_reads::handles(&method)
                             || crate::gateway::update_state::handles(&method)
                             || crate::gateway::session_storage::handles(&method)
                             || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
+                            || board_tabs::handles(&method)
                             || session_card::handles(&method)
                             || questions::handles(&method)
                             || companion::handles(&method)
@@ -2652,8 +2727,11 @@ fn operator_scope_satisfied(scopes: &[String], required: &str) -> bool {
 
 fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Option<String> {
     if (crate::gateway::local_chat::audit::handles(method)
+        || crate::gateway::involvement::handles(method)
         || crate::gateway::session_hover::handles(method)
         || crate::gateway::speech_choice::handles(method)
+        || board_tabs::handles(method)
+        || crate::gateway::session_streams::observes(method)
         || crate::gateway::catalog_reads::handles(method))
         && (wire != Wire::V4 || role != "operator")
     {
@@ -3186,6 +3264,8 @@ mod tests {
         let legacy = legacy_methods();
         for (spelling, required) in [
             ("storage.locations.list", "operator.read"),
+            ("sessions.setInvolvement", "operator.read"),
+            ("sessions.observer.visibility", "operator.read"),
             ("controlUi.sessionPreview", "operator.read"),
             ("tts.personas", "operator.read"),
             ("users.setAvatar", "operator.read"),
@@ -3256,6 +3336,41 @@ mod tests {
             );
             assert!(check_method(Wire::V4, &method, "node", &scopes).is_some());
             assert!(check_method(Wire::Legacy, &method, "operator", &scopes).is_some());
+        }
+    }
+
+    #[test]
+    fn board_layout_requires_a_local_signed_profile_and_method_scope() {
+        use super::{
+            check_method, gateway_catalog, legacy_methods, normalize_method, private_data_denied,
+            ResolvedGatewayAuth, Wire,
+        };
+        for (spelling, scope) in [
+            ("board.get", "operator.read"),
+            ("board.update", "operator.write"),
+        ] {
+            let method = normalize_method(spelling);
+            assert_eq!(gateway_catalog::policy(spelling), Some((scope, true)));
+            assert!(!legacy_methods().contains(&spelling));
+            assert!(private_data_denied(
+                &ResolvedGatewayAuth::None,
+                &spelling.to_uppercase()
+            ));
+            for claim in [
+                "operator.read",
+                "operator.write",
+                "operator.admin",
+                "operator.questions",
+            ] {
+                let scopes = [claim.to_owned()];
+                let expect = matches!(claim, "operator.admin" | "operator.write") || claim == scope;
+                assert_eq!(
+                    check_method(Wire::V4, &method, "operator", &scopes).is_none(),
+                    expect
+                );
+                assert!(check_method(Wire::Legacy, &method, "operator", &scopes).is_some());
+                assert!(check_method(Wire::V4, &method, "node", &scopes).is_some());
+            }
         }
     }
 
