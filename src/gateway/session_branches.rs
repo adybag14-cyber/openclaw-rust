@@ -258,9 +258,14 @@ impl RpcDispatcher {
         }
         let runtime = self.sessions.runtime.lock().await;
         let mut entries = self.sessions.entries.lock().await;
-        let row = entries
-            .get(&key)
-            .ok_or_else(|| invalid("unknown session"))?;
+        let Some(row) = entries.get(&key) else {
+            // Opening a branch menu on an admitted, not-yet-created chat
+            // is a pure read. A missing target still cannot be mutated.
+            return match op {
+                Operation::List => Ok(json!({"branches":[]})),
+                _ => Err(invalid("unknown session")),
+            };
+        };
         let (answer, update) = plan(row.clone(), op)?;
         if let Some(entry) = update {
             if matches!(op, Operation::Fork(_)) && entries.contains_key(&entry.key) {
@@ -299,6 +304,36 @@ mod tests {
             ),
             "{name} should fail"
         );
+    }
+
+    #[tokio::test]
+    async fn fresh_branch_menu_is_empty_but_missing_targets_cannot_be_cut() {
+        let rpc = RpcDispatcher::new();
+        let key = "agent:main:session:fresh-chat";
+        let labels = [
+            json!({"sessionKey":key}),
+            json!({"sessionKey":key,"agentId":"main"}),
+        ];
+        let mut cases = Vec::new();
+        for params in labels {
+            let result = read(&rpc, LIST, params.clone()).await;
+            assert_eq!(result, json!({"branches":[]}));
+            cases.push(json!([params, result]));
+        }
+        for args in [
+            json!({"sessionKey":key,"agentId":"other"}),
+            json!({"sessionKey":key,"entryId":"u1"}),
+            json!({"sessionKey":key,"agentId":null}),
+            json!({"sessionKey":"cron:other"}),
+        ] {
+            invalid(&rpc, LIST, args).await;
+        }
+        for action in [REWIND, FORK] {
+            invalid(&rpc, action, json!({"sessionKey":key,"entryId":"u1"})).await;
+        }
+        invalid(&rpc, SWITCH, json!({"sessionKey":key,"leafEntryId":"a1"})).await;
+        assert!(!rpc.sessions.entries.lock().await.contains_key(key));
+        println!("branch-menu-fixture:{}", json!(cases));
     }
 
     #[tokio::test]

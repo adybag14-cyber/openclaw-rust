@@ -8,6 +8,20 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Branch menus and change reasons
+
+The local branch reader now distinguishes a valid empty menu from
+an invalid request. It never creates a session. The change event for
+a fork targets the child; switching an existing leaf still tells the
+client to reset its history. No RPC name was added.
+
+The [branch comparison](../scripts/parity/check-branch-notices.mjs)
+checks what the two pinned handlers return or publish after admission
+on synthetic inputs, not their storage or permission implementations.
+Real signed tests cover opening the empty menu and a targeted fork.
+Local tests also cover switching and rewind. This remains a bounded
+text-only branch store, not repository branching or media restoration.
+
 ## Discussion admission without a provider
 
 The signed v4 local gateway now distinguishes a missing discussion

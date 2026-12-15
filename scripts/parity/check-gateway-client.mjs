@@ -27,6 +27,7 @@ for (const [deviceIdentity, scope] of [
   const feed = Promise.withResolvers();
   const watching = Promise.withResolvers();
   const changed = Promise.withResolvers();
+  const forkNotice = Promise.withResolvers();
   const reacted = Promise.withResolvers();
   const taskNotice = Promise.withResolvers();
   const followUp = Promise.withResolvers();
@@ -56,6 +57,7 @@ for (const [deviceIdentity, scope] of [
       if(event.event==="session.suggestion" && event.payload?.action==="added") proposed.resolve(event.payload);
       if (event.event === "session.message" && event.payload?.messageId === "sdk-turn:assistant") feed.resolve(event.payload);
       if (event.event === "sessions.changed" && event.payload?.reason === "new") changed.resolve(event.payload);
+      if (event.event === "sessions.changed" && event.payload?.reason === "fork") forkNotice.resolve(event.payload);
       if (event.event === "chat" && event.payload?.runId === "sdk-turn") turn.resolve(event.payload);
     },
     url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
@@ -684,6 +686,10 @@ for (const [deviceIdentity, scope] of [
     assert(hello.features.methods.includes("sessions.describe"));
     assert(hello.features.methods.includes("sessions.search"));
     assert(hello.features.methods.includes("sessions.branches.list"));
+    const unopened = {sessionKey:"agent:main:session:unopened-menu"};
+    assert.deepEqual(await client.request("sessions.branches.list",unopened),{branches:[]});
+    await assert.rejects(client.request("sessions.branches.list",{...unopened,agentId:"other"}));
+    await assert.rejects(client.request("sessions.branches.list",{...unopened,entryId:"not-for-list"}));
     assert.equal(hello.features.methods.includes("sessions.send"),scope === "operator.write");
     assert.equal(hello.features.methods.includes("sessions.fork"),scope === "operator.write");
     assert(!hello.features.methods.includes("sessions.rewind"));
@@ -981,6 +987,15 @@ for (const [deviceIdentity, scope] of [
       const cut = {sessionKey:key,entryId:recent.messages[0].id};
       const fork = await client.request("sessions.fork",cut);
       assert.equal(fork.editorText,params.message);
+      const forked=await Promise.race([
+        forkNotice.promise,
+        new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing targeted fork update")),3000).unref()),
+      ]);
+      assert.notEqual(fork.sessionKey,key);
+      assert.equal(forked.sessionKey,fork.sessionKey);
+      assert.equal(forked.historyReset,undefined);
+      assert.equal(forked.editorText,undefined);
+      console.log("GatewayClient v4: empty uncreated branch menu and targeted fork notice OK");
       assert.deepEqual((await client.request("sessions.get",{key:fork.sessionKey})).messages,[]);
       const tree = await client.request("sessions.branches.list",{sessionKey:key});
       assert.equal(tree.branches[0].leafEntryId,recent.messages[1].id);

@@ -185,7 +185,7 @@ impl Streams {
                 }
                 if matches!(
                     update.reason,
-                    "rewind" | "switch" | "delete" | "reset" | "compact"
+                    "rewind" | "branch-switch" | "delete" | "reset" | "compact"
                 ) {
                     meta["historyReset"] = json!(true);
                 }
@@ -357,7 +357,8 @@ impl RpcDispatcher {
                 self.sessions.events.changed("groups", None);
                 return;
             }
-            "sessions.create" | "sessions.fork" => "new",
+            "sessions.create" => "new",
+            "sessions.fork" => "fork",
             "sessions.patch" => "patch",
             "sessions.patchmany" => {
                 if result["outcomes"]
@@ -371,7 +372,7 @@ impl RpcDispatcher {
             "sessions.reset" => "reset",
             "sessions.delete" => "delete",
             "sessions.compact" => "compact",
-            "sessions.branches.switch" => "switch",
+            "sessions.branches.switch" => "branch-switch",
             "sessions.rewind" => "rewind",
             _ => return,
         };
@@ -654,6 +655,58 @@ mod tests {
         assert_eq!(digests.len(), 3);
         println!("observer-digest-contract:{}", json!(digests));
         println!("LOCAL_OBSERVER_AUDIENCE={}", json!(rows));
+    }
+
+    #[tokio::test]
+    async fn branch_notices_target_the_correct_session_and_keep_reset_semantics() {
+        let rpc = RpcDispatcher::new();
+        let mut stream = Streams::default();
+        let req = frame(
+            "sessions.subscribe",
+            json!({"rowMode":"sidebar","limit":10}),
+        );
+        assert!(matches!(
+            rpc.handle_subscription(&req, Some(&mut stream)).await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        let source = "agent:main:main";
+        let target = "agent:main:session:forked-chat";
+        let mut cases = Vec::new();
+        for (method, reason, key, reset) in [
+            ("sessions.create", "new", target, false),
+            ("sessions.fork", "fork", target, false),
+            ("sessions.rewind", "rewind", source, true),
+            ("sessions.branches.switch", "branch-switch", source, true),
+        ] {
+            let response = if reset {
+                json!({"editorText":"private text"})
+            } else {
+                json!({"sessionKey":target,"editorText":"private text"})
+            };
+            rpc.invalidate_subscription_rows(
+                &frame(method, json!({"sessionKey":source})),
+                &response,
+            );
+            let notices = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(notices.len(), 1);
+            let event = &notices[0];
+            assert_eq!(event["event"], "sessions.changed");
+            let body = &event["payload"];
+            assert_eq!(body["sessionKey"], key);
+            assert_eq!(body["reason"], reason);
+            assert_eq!(
+                body.get("historyReset"),
+                reset.then_some(&Value::Bool(true))
+            );
+            assert!(!body.to_string().contains("private text"));
+            if reason != "new" {
+                cases.push(json!([method, body["sessionKey"], body["reason"]]));
+            }
+        }
+        println!("branch-event-fixture:{}", json!(cases));
     }
 
     #[tokio::test]
