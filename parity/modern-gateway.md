@@ -120,6 +120,72 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Moving through local chat history
+
+Ask for the latest messages with, for example,
+`{"sessionKey":"main","limit":10}`. Save `deltaCursor` if you want to
+watch for new messages. Use the response's **olderCursor** to move
+backward instead. Pass that opaque value as `cursor` with the same
+`sessionKey` and projection options. To move toward the tail, do the
+same with **newerCursor**. Neither direction repeats the anchor.
+An offset page may also include `nextOffset`, but a numeric offset can
+shift as messages arrive. A page cursor can follow the original boundary.
+
+Use `messageId` for a first window around one known local message. An
+optional `sessionId` can confirm its generation. Do not send a standalone
+`sessionId`, combine `offset` with `messageId`, or mix either selector
+with a cursor. These combinations and malformed page tokens are errors,
+not requests for the latest message.
+
+The client must still be allowed to read the selected session. A token
+does not select a different one. The local source field binds the key,
+generation and projected prefix. Appends preserve the prefix. A stale
+boundary returns an empty `messages` array with `windowReset: true`;
+fetch a new tail rather than advancing. The existing append-only delta
+protocol still uses `kind: "delta"` or `kind: "reset"`, which is separate.
+
+The local reader projects retained plain messages and accounts for the
+serialized message-array size. A too-large required message fails rather
+than leaving a hole beside the anchor. Reduce `maxChars` on a fresh
+window, or increase `maxBytes`. The byte limit here does not include
+the entire transport frame. These tokens are not for use across
+implementations: an upstream database source is not a Rust session.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 669 / 0 / 2 | `0bf81034e442cc1876a0acdadf99469ee209f402647b8451a923f3ca4126dd26` |
+| SQLite feature | 673 / 0 / 2 | `44ea76be1bc336177b6c87422bf0b54e2f6ba115c6d21d2a7b0a1ba7d3ebfe8d` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 241 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 247 distinct CP1 test names. Both pinned range and cursor comparisons passed 100 windows and five selector errors per profile.
+
+### Reproducing the history comparison
+
+```sh
+node scripts/parity/check-history-windows.mjs "$TEST_LOG" "$UPSTREAM" "$OUT/node_modules/esbuild"
+```
+
+The fixture has seven synthetic plain messages, each with one ID.
+It compares visible IDs, both encoded cursors, offset boundaries and
+selector errors with the reviewed upstream TypeScript range and cursor
+functions. The upstream helper reads the same message IDs through its
+own metadata convention. A closed fixture-only schema hook accepts only
+these seven IDs, both directions and the exact session and source.
+This differential exercises wire encoding and ranges, not Zod validation. A separate signed client walks a completed
+local exchange and checks that a different session cannot be selected
+by reusing a cursor. This is not a test of durable transcript databases,
+grouped tool output, short links, hidden activity or channel-specific
+history rendering.
+
 ## Finding a session by its metadata
 
 Use `sessions.list` with `{"search":"sky map","searchTitlesOnly":true}`
