@@ -826,6 +826,30 @@ for (const [deviceIdentity, scope] of [
       assert.equal((await client.request("sessions.messages.unsubscribe",watch)).subscribed,false);
       assert.equal(done.state,"final");
       assert.equal(done.message.content,"SDK loopback response");
+      {
+        const tail=await client.request("chat.startup",{sessionKey:key,limit:1});
+        assert.equal(tail.messages[0].content,"SDK loopback response");
+        assert.match(tail.olderCursor,/^history-page:/u);
+        assert.equal(tail.hasMore,true);
+        assert.equal(tail.nextOffset,1);
+        const before=await client.request("chat.history",{sessionKey:key,cursor:tail.olderCursor,limit:1});
+        assert.equal(before.messages[0].content,"SDK loopback question");
+        assert(!("olderCursor" in before));
+        assert(!("deltaCursor" in before));
+        const after=await client.request("chat.history",{sessionKey:key,cursor:before.newerCursor,limit:1});
+        assert.deepEqual(after.messages,tail.messages);
+        const rejected=await client.request("chat.startup",{
+          sessionKey:"agent:main:session:other",cursor:tail.olderCursor
+        });
+        assert.deepEqual(rejected,{messages:[],windowReset:true});
+        await assert.rejects(client.request("chat.history",{
+          sessionKey:key,cursor:tail.olderCursor,offset:0
+        }));
+        const unchanged=await client.request("chat.history",{sessionKey:key,cursor:tail.deltaCursor});
+        assert.equal(unchanged.kind,"delta");
+        assert.deepEqual(unchanged.messages,[]);
+        console.log("GatewayClient v4: signed history anchor walk and session-local reset OK");
+      }
       const title = {agentId:"main",message:"Name the session"};
       assert.deepEqual(await client.request("sessions.title.prepare",{...title,incognito:true}),{title:null});
       assert.deepEqual(await client.request("sessions.title.prepare",title),{title:"SDK integration test"});

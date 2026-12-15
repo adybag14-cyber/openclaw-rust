@@ -8,6 +8,14 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Local history navigation
+
+No registry change. `chat.history` and session-key `chat.startup` now
+distinguish a point-in-history walk from an append-only delta request.
+The page range, selectors and cursor representation have separate
+synthetic comparisons against both pins. See [local history navigation](modern-gateway.md#moving-through-local-chat-history)
+for what happens when a retained boundary changes.
+
 ## Session metadata search
 
 No method was added. The registry totals are unchanged from the offline
