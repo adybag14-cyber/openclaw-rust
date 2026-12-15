@@ -222,6 +222,20 @@ struct VectorHit {
 type GraphStateMaps = (HashMap<String, GraphNode>, HashMap<String, GraphEdge>);
 
 impl PersistentMemoryRegistry {
+    // Construct without invoking normal persistence at all. An archive-only
+    // gateway must not even *read* the machine's memory at startup.
+    pub(crate) fn inert() -> Self {
+        Self {
+            runtime: Mutex::new(MemoryRuntimeState {
+                enabled: false,
+                zvec_store_path: String::new(),
+                graph_store_path: String::new(),
+                ..MemoryRuntimeState::default()
+            }),
+            state: Mutex::new(MemoryState::default()),
+        }
+    }
+
     pub fn new() -> Self {
         let runtime = MemoryRuntimeState::default();
         let zvec_entries =
@@ -1141,6 +1155,19 @@ mod tests {
     };
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn transcript_snapshot_starts_with_disabled_pathless_empty_memory() {
+        let memory = PersistentMemoryRegistry::inert();
+        let runtime = memory.runtime.try_lock().unwrap();
+        assert!(!runtime.enabled);
+        assert!(runtime.zvec_store_path.is_empty());
+        assert!(runtime.graph_store_path.is_empty());
+        let state = memory.state.try_lock().unwrap();
+        assert!(state.zvec_entries.is_empty());
+        assert!(state.graph_edges.is_empty());
+        assert!(state.graph_nodes.is_empty());
+    }
 
     fn temp_memory_root(name: &str) -> PathBuf {
         let stamp = SystemTime::now()

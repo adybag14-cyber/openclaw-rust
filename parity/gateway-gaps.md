@@ -8,6 +8,28 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Offline transcript reads
+
+| Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |
+| --- | ---: | ---: | ---: | ---: |
+| v2026.12.11 | 227 / 584 | 216 / 557 | 357 | 340 / 567 |
+| Development `216226e` | 227 / 587 | 216 / 560 | 360 | 343 / 570 |
+
+Of 260 local names, 11 match non-advertised core methods and 33 are
+local-only. The last column removes error-only retirement replies from
+both the missing count and total. These are names, not a percentage
+of behavior implemented or an estimate of work hours.
+
+| Method | What was exercised locally | What it does not prove |
+| --- | --- | --- |
+| `transcripts.list` | Signed administrator, public projections, bounded filters and query-bound cursors. | No provider data, live state, or database-backed full text search. |
+| `transcripts.get` | Artifact-only continuation, append and speech ordering, optional utterances, byte and text limits. | No stored notes, general source locator or large legacy response support. |
+| `transcripts.export` | Exact synthetic Markdown and JSONL bytes, name, size and media type; bounded base64 response. | No file or capture access, summary rendering, model calls or writes. |
+
+The opt-in listener exposes no other RPC. The ordinary gateway does not
+offer these reads. See the [snapshot contract](modern-gateway.md#read-only-offline-transcript-snapshots).
+Earlier checkpoints below report their own pins and totals.
+
 ## Update reporting, local previews and speech preferences
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

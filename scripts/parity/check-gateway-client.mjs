@@ -154,6 +154,11 @@ for (const [deviceIdentity, scope] of [
     }else{
       await assert.rejects(client.request("update.status",{}));
     }
+    // The ordinary gateway must not expose even a blank archive.
+    for (const op of ["transcripts.list","transcripts.get","transcripts.export"]) {
+      assert(!hello.features.methods.includes(op));
+    }
+    await assert.rejects(client.request("transcripts.list",{}));
     const storageRoute="sessions.storage.status";
     assert(!hello.features.methods.includes("sessions.storage.run"));
     assert.equal(hello.features.methods.includes(storageRoute),usageAdmin);
@@ -919,12 +924,12 @@ for (const [deviceIdentity, scope] of [
 
 // The same real socket can resolve a question while waitAnswer is pending.
 // A second operator with a different key must not see it, even as an admin.
-async function questionPeer(scopes, device, pubKey, caps=[]) {
+async function questionPeer(scopes, device, pubKey, caps=[], target=url) {
   const ready = Promise.withResolvers();
   const notices = [];
   const railNotices = [];
   const peer = new GatewayClient({
-    url, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
+    url:target, token:"cp1-token", clientName:"cli", mode:"cli", clientVersion:"rust-interop",
     platform:"linux", scopes, deviceIdentity:device, caps,
     onHelloOk:ready.resolve, onConnectError:ready.reject, requestTimeoutMs:5000,
     onEvent:e=>{
@@ -945,6 +950,61 @@ async function questionPeer(scopes, device, pubKey, caps=[]) {
     await peer.stopAndWait({timeoutMs:2000});
     throw error;
   } finally { clearTimeout(timer); }
+}
+// A second, independent server holds one immutable synthetic archive.
+// Exercise the real isolated startup, not a fixture inside the general gateway.
+{
+  const endpoint=process.argv[4];
+  assert.match(endpoint,/^ws:\/\/127\.0\.0\.1:\d+$/u);
+  assert.notEqual(endpoint,url);
+  for (const [scope,device] of [
+    ["operator.read",identity],["operator.write",identity],
+    ["operator.admin",null],["operator.admin",identity],
+  ]) {
+    const {peer:client,hello}=await questionPeer([scope],device,pub,[],endpoint);
+    try {
+      const usageAdmin=scope==="operator.admin" && !!device;
+      assert.deepEqual([...hello.features.methods].sort(),usageAdmin?
+        ["transcripts.export","transcripts.get","transcripts.list"]:[]);
+      for(const unrelated of ["sessions.list","health","status"]){
+        await assert.rejects(client.request(unrelated,{}));
+      }
+      const selector="2026-03-20/preview";
+      const list="transcripts.list", get="transcripts.get", save="transcripts.export";
+      const page={selector,includeUtterances:true,limit:1};
+      const text={selector,format:"markdown"};
+      for(const [name,params] of [[list,{}],[get,page],[save,text]]){
+        assert.equal(hello.features.methods.includes(name),usageAdmin);
+        if(!usageAdmin) await assert.rejects(client.request(name,params));
+      }
+      if(usageAdmin){
+        const rows=await client.request(list,{query:"vIOlet"});
+        assert.equal(rows.sessions.length,1);
+        assert.equal(rows.sessions[0].selector,selector);
+        assert.equal(rows.sessions[0].active,false);
+        assert.equal(rows.sessions[0].activeSubscription,false);
+        assert.equal(rows.sessions[0].hasSummary,false);
+        const first=await client.request(get,page);
+        assert.deepEqual(first.utterances,[]);
+        assert(first.nextCursor);
+        const second=await client.request(get,{...page,cursor:first.nextCursor});
+        assert.equal(second.utterances[0].text,"Violet is ready.");
+        assert.equal(second.nextCursor,null);
+        const note=await client.request(save,text);
+        const bytes=Buffer.from(note.data,"base64");
+        assert.equal(bytes.length,note.sizeBytes);
+        assert(bytes.toString().includes("- Violet is ready.\n"));
+        const records=await client.request(save,{selector,format:"jsonl"});
+        assert.deepEqual(JSON.parse(Buffer.from(records.data,"base64").toString()),{sequence:2,text:"Violet is ready."});
+        await assert.rejects(client.request(list,{path:"unused"}));
+        await assert.rejects(client.request(get,{...page,cursor:first.nextCursor,query:"other"}));
+        await assert.rejects(client.request(save,{...text,format:"pdf"}));
+        console.log("GatewayClient v4: signed administrator offline archive admitted, list/get/export OK");
+      }
+    } finally {
+      await client.stopAndWait({ timeoutMs:2000 });
+    }
+  }
 }
 const second = generateKeyPairSync("ed25519");
 const secondKey = Buffer.from(second.publicKey.export({format:"jwk"}).x,"base64url");

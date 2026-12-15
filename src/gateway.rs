@@ -34,6 +34,7 @@ pub(crate) mod session_streams;
 pub(crate) mod speech_choice;
 mod speech_personas;
 pub(crate) mod tool_usage;
+pub(crate) mod transcript_archive;
 pub(crate) mod update_state;
 mod workspace;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -407,6 +408,24 @@ impl MethodRegistry {
                 },
                 MethodSpec {
                     name: "sessions.storage.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "transcripts.list",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "transcripts.get",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
+                    name: "transcripts.export",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
                     min_role: "owner",
@@ -1671,6 +1690,7 @@ impl MethodRegistry {
 
 pub struct RpcDispatcher {
     sessions: SessionRegistry,
+    transcripts: Option<transcript_archive::Archive>,
     system: SystemRegistry,
     talk: TalkRegistry,
     tts: TtsRegistry,
@@ -1995,6 +2015,9 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "audit.activity.list",
     "audit.run.inspect",
     "sessions.storage.status",
+    "transcripts.list",
+    "transcripts.get",
+    "transcripts.export",
     "toolUsage.status",
     "toolUsage.import",
     "toolUsage.reset",
@@ -2327,6 +2350,17 @@ pub fn supported_rpc_methods() -> &'static [&'static str] {
 
 impl RpcDispatcher {
     pub fn new() -> Self {
+        Self::with_storage(PersistentMemoryRegistry::new(), None)
+    }
+
+    pub(crate) fn for_transcript_archive(archive: transcript_archive::Archive) -> Self {
+        Self::with_storage(PersistentMemoryRegistry::inert(), Some(archive))
+    }
+
+    fn with_storage(
+        memory: PersistentMemoryRegistry,
+        transcripts: Option<transcript_archive::Archive>,
+    ) -> Self {
         let channel_capabilities = DriverRegistry::default_registry()
             .capabilities()
             .into_iter()
@@ -2334,6 +2368,7 @@ impl RpcDispatcher {
             .collect::<Vec<_>>();
         Self {
             sessions: SessionRegistry::new(),
+            transcripts,
             system: SystemRegistry::new(),
             talk: TalkRegistry::new(),
             tts: TtsRegistry::new(),
@@ -2357,7 +2392,7 @@ impl RpcDispatcher {
             cron: CronRegistry::new(),
             legacy_cron_notify_warned: Mutex::new(HashSet::new()),
             config: ConfigRegistry::new(),
-            memory: PersistentMemoryRegistry::new(),
+            memory,
             edge_enclave_last_proof: Mutex::new(None),
             edge_finetune_jobs: Mutex::new(HashMap::new()),
             web_login: WebLoginRegistry::new(),
@@ -2558,6 +2593,9 @@ impl RpcDispatcher {
             | "tts.setpersona"
             | "controlui.sessionpreview"
             | "sessions.storage.status"
+            | "transcripts.list"
+            | "transcripts.get"
+            | "transcripts.export"
             | "update.status"
             | "toolusage.status"
             | "toolusage.import"

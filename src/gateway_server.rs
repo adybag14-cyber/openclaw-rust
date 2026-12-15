@@ -401,6 +401,61 @@ impl GatewayServer {
         }
     }
 
+    // A distinct constructor so that loading an archive never constructs
+    // the ordinary dispatcher (whose memory registry reads from disk).
+    pub(crate) fn transcript_snapshot(
+        gateway: GatewayConfig,
+        input: impl std::io::Read,
+    ) -> Result<Self> {
+        let bind = gateway.server.bind.parse::<std::net::SocketAddr>().ok();
+        let auth = resolve_gateway_auth(&gateway);
+        anyhow::ensure!(matches!(gateway.runtime_mode,crate::config::GatewayRuntimeMode::StandaloneServer) &&
+            bind.is_some_and(|addr|addr.ip().is_loopback()) &&
+            gateway.server.http_bind.is_none() && gateway.server.local_chat.is_none() &&
+            gateway.server.device_profiles_path.is_none() &&
+            matches!(&auth,ResolvedGatewayAuth::Token(t)|ResolvedGatewayAuth::Password(t) if !t.is_empty()),
+            "transcript snapshot requires a standalone authenticated loopback address without an HTTP binding");
+        let archive = crate::gateway::transcript_archive::Archive::from_reader(input)
+            .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            gateway,
+            decision_event: "archive.unused".to_owned(),
+            scheduler_cfg: SessionSchedulerConfig::new(
+                16,
+                SessionQueueMode::Followup,
+                GroupActivationMode::Always,
+            ),
+            rpc: Arc::new(RpcDispatcher::for_transcript_archive(archive)),
+            drivers: Arc::new(DriverRegistry::default_registry()),
+        })
+    }
+
+    pub(crate) async fn serve_snapshot(
+        &self,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()> {
+        // There is no action dispatch in the snapshot request allowlist.
+        // Refuse any accidental evaluation as a second independent boundary.
+        struct NoActions;
+        #[async_trait::async_trait]
+        impl ActionEvaluator for NoActions {
+            async fn evaluate(&self, _request: ActionRequest) -> Decision {
+                Decision {
+                    action: crate::types::DecisionAction::Block,
+                    risk_score: 100,
+                    reasons: vec!["read-only transcript snapshot".to_owned()],
+                    tags: vec![],
+                    source: "offline".to_owned(),
+                }
+            }
+        }
+        anyhow::ensure!(
+            self.rpc.transcript_installed(),
+            "missing read-only snapshot"
+        );
+        self.run_until(Arc::new(NoActions), None, shutdown).await
+    }
+
     pub async fn run_forever(
         &self,
         evaluator: Arc<dyn ActionEvaluator>,
@@ -419,6 +474,10 @@ impl GatewayServer {
     where
         F: Future<Output = ()> + Send,
     {
+        anyhow::ensure!(
+            !self.rpc.transcript_installed() || config_path.is_none(),
+            "archive cannot reload config"
+        );
         let listener = TcpListener::bind(&self.gateway.server.bind)
             .await
             .with_context(|| {
@@ -481,7 +540,8 @@ impl GatewayServer {
             .rpc
             .attach_lanes(&state.scheduler, state.local_chat.as_ref())
             .await;
-        let cron_due_task = self.spawn_cron_due_task(state.rpc.clone());
+        let cron_due_task = (!state.rpc.transcript_installed())
+            .then(|| self.spawn_cron_due_task(state.rpc.clone()));
         let tick_task = self.spawn_tick_task(state.broadcaster.clone());
         let http_task = self.spawn_control_http_task(state.clone(), live_settings.clone());
 
@@ -534,8 +594,10 @@ impl GatewayServer {
             task.abort();
             let _ = task.await;
         }
-        cron_due_task.abort();
-        let _ = cron_due_task.await;
+        if let Some(task) = cron_due_task {
+            task.abort();
+            let _ = task.await;
+        }
         Ok(())
     }
 
@@ -863,6 +925,7 @@ fn legacy_methods() -> Vec<&'static str> {
                 && !crate::gateway::involvement::handles(&name)
                 && !crate::gateway::catalog_reads::handles(&name)
                 && !crate::gateway::update_state::handles(&name)
+                && !crate::gateway::transcript_archive::handles(&name)
                 && !crate::gateway::session_storage::handles(&name)
                 && !crate::gateway::tool_usage::handles(&name)
                 && !crate::gateway::local_chat::goals::handles(&name)
@@ -890,6 +953,7 @@ fn private_data_denied(auth: &ResolvedGatewayAuth, name: &str) -> bool {
             || crate::gateway::involvement::handles(name)
             || crate::gateway::catalog_reads::handles(name)
             || crate::gateway::update_state::handles(name)
+            || crate::gateway::transcript_archive::handles(name)
             || crate::gateway::session_storage::handles(name)
             || crate::gateway::tool_usage::handles(name))
     {
@@ -1593,6 +1657,9 @@ async fn handle_connection(
             return Err("invalid handshake: first request must be connect");
         }
         wire.check_connect(&connect_req.params)?;
+        if state.rpc.transcript_installed() && wire != Wire::V4 {
+            return Err("offline archive requires protocol v4");
+        }
         if matches!(settings.auth, ResolvedGatewayAuth::None) && !remote_addr.ip().is_loopback() {
             return Err("authentication required for remote peers");
         }
@@ -1623,6 +1690,9 @@ async fn handle_connection(
             serde_json::from_value(connect_req.params).map_err(|_| "invalid connect params")?;
         let role = normalize_role(params.role.as_deref()).ok_or("invalid role")?;
         authorize_connect(&settings.auth, params.auth.as_ref())?;
+        if state.rpc.transcript_installed() && role != "operator" {
+            return Err("offline archive requires operator");
+        }
         Ok((
             role,
             normalize_scopes(params.scopes),
@@ -1723,7 +1793,8 @@ async fn handle_connection(
         .and_then(|peer| peer.watch_notices());
     let mut questions = match principal.as_ref() {
         Some(actor)
-            if wire == Wire::V4
+            if !state.rpc.transcript_installed()
+                && wire == Wire::V4
                 && !matches!(settings.auth, ResolvedGatewayAuth::None)
                 && operator_scope_satisfied(&scopes, "operator.questions") =>
         {
@@ -1739,7 +1810,8 @@ async fn handle_connection(
         }
         _ => None,
     };
-    let live_updates = wire == Wire::V4
+    let live_updates = !state.rpc.transcript_installed()
+        && wire == Wire::V4
         && !matches!(settings.auth, ResolvedGatewayAuth::None)
         && role == "operator"
         && check_method(wire, "sessions.subscribe", &role, &scopes).is_none();
@@ -1753,6 +1825,10 @@ async fn handle_connection(
             .iter()
             .chain(gateway_catalog::RETIRED)
             .copied()
+            .filter(|name| {
+                !state.rpc.transcript_installed()
+                    || crate::gateway::transcript_archive::handles(name)
+            })
             .filter(|name| {
                 (!matches!(
                     *name,
@@ -1792,6 +1868,9 @@ async fn handle_connection(
                     && (!questions::handles(&normalize_method(name)) || questions.is_some())
                     && (!crate::gateway::local_chat::audit::handles(name)
                         || (principal.is_some() && local_chat.is_some()))
+                    && (!crate::gateway::transcript_archive::handles(name)
+                        || (state.rpc.transcript_installed()
+                            && principal.as_ref().is_some_and(|p| p.admin)))
                     && (!(crate::gateway::update_state::handles(name)
                         || crate::gateway::session_storage::handles(name)
                         || crate::gateway::tool_usage::handles(name))
@@ -1842,6 +1921,9 @@ async fn handle_connection(
                 "sessions.changed".to_string(),
                 "session.message".to_string(),
             ]);
+        }
+        if state.rpc.transcript_installed() {
+            events.retain(|event| event == "tick" || event == "shutdown");
         }
         hello["protocol"] = json!(PROTOCOL);
         hello["server"] = json!({"version":env!("CARGO_PKG_VERSION"), "connId":conn_id});
@@ -1965,6 +2047,11 @@ async fn handle_connection(
                                     .then(|| "gateway authorization required".to_owned())
                             })
                             .or_else(|| check_method(wire, &method, &role, &scopes))
+                            .or_else(|| {
+                                (state.rpc.transcript_installed()
+                                    && !crate::gateway::transcript_archive::handles(&method))
+                                .then(|| "offline archive accepts only transcript reads".to_owned())
+                            })
                             // Only a fully admitted v4 request can reach this reply.
                             // No parsing or dispatch of the retired operation.
                             .or_else(|| gateway_catalog::retirement(&method).map(str::to_owned))
@@ -2242,6 +2329,16 @@ async fn handle_connection(
                                         .filter(|guard| guard.auth == settings.auth)
                                 })
                                 .await
+                        } else if crate::gateway::transcript_archive::handles(&method) {
+                            state.rpc.transcript_read(
+                                &req,
+                                subscriptions.principal.as_ref(),
+                                || {
+                                    live_settings.try_lock().ok().filter(|guard| {
+                                        guard.auth == settings.auth && !out_tx.is_closed()
+                                    })
+                                },
+                            )
                         } else if crate::gateway::session_storage::handles(&method) {
                             state
                                 .rpc
@@ -2410,6 +2507,7 @@ async fn handle_connection(
                                 ))
                             || crate::gateway::catalog_reads::handles(&method)
                             || crate::gateway::update_state::handles(&method)
+                            || crate::gateway::transcript_archive::handles(&method)
                             || crate::gateway::session_storage::handles(&method)
                             || crate::gateway::tool_usage::handles(&method)
                             || tasks::handles(&method)
@@ -2455,7 +2553,9 @@ async fn handle_connection(
                         };
                         let _ = out_tx.send(Message::Text(response.to_string())).await;
                     }
-                    FrameKind::Event if wire == Wire::Legacy => {
+                    FrameKind::Event
+                        if wire == Wire::Legacy && !state.rpc.transcript_installed() =>
+                    {
                         let _ = process_event_frame(state.clone(), frame).await;
                     }
                     FrameKind::Event | FrameKind::Resp | FrameKind::Error | FrameKind::Unknown => {}
@@ -2738,6 +2838,7 @@ fn check_method(wire: Wire, method: &str, role: &str, scopes: &[String]) -> Opti
         return Some("requires signed local operator".into());
     }
     if (crate::gateway::update_state::handles(method)
+        || crate::gateway::transcript_archive::handles(method)
         || crate::gateway::session_storage::handles(method)
         || crate::gateway::tool_usage::handles(method))
         && (wire != Wire::V4 || role != "operator" || !has_scope(scopes, ADMIN_SCOPE))
@@ -3252,6 +3353,104 @@ mod tests {
                 )
                 .is_none());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_endpoint_rejects_legacy_even_with_an_admin_token() -> Result<()> {
+        let bind = reserve_bind()?;
+        let url = format!("ws://{bind}");
+        let server = GatewayServer::transcript_snapshot(
+            test_gateway(bind),
+            br#"{"version":1,"sessions":[]}"#.as_slice(),
+        )?;
+        let (end, stop) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            server
+                .serve_snapshot(async {
+                    let _ = stop.await;
+                })
+                .await
+        });
+        let mut ws = connect_ws_with_retry(&url).await?;
+        let challenge = ws.next().await.unwrap()?;
+        assert!(challenge.to_text()?.contains("connect.challenge"));
+        let request = json!({"type":"req","id":"closed","method":"connect","params":{
+            "client":{"id":"control-ui","version":"1.0","platform":"test","mode":"desktop"},
+            "role":"operator","scopes":["operator.admin"],"auth":{"token":"cp1-token"}
+        }});
+        ws.send(Message::Text(request.to_string())).await?;
+        let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await?
+            .unwrap()?;
+        let reply: Value = serde_json::from_str(answer.to_text()?)?;
+        assert_eq!(reply.get("ok"), Some(&json!(false)));
+        assert!(answer
+            .to_text()?
+            .contains("offline archive requires protocol v4"));
+        end.send(()).ok();
+        task.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn archive_constructor_and_private_scope_are_stricter_than_the_portable_schema() {
+        use super::{
+            check_method, gateway_catalog, legacy_methods, private_data_denied,
+            ResolvedGatewayAuth, Wire,
+        };
+        for name in ["transcripts.list", "transcripts.get", "transcripts.export"] {
+            assert_eq!(gateway_catalog::policy(name), Some(("operator.read", true)));
+            assert!(!legacy_methods().contains(&name));
+            assert!(private_data_denied(
+                &ResolvedGatewayAuth::None,
+                &format!(" {} ", name.to_ascii_uppercase())
+            ));
+            for scope in [
+                "operator.read",
+                "operator.write",
+                "operator.questions",
+                "operator.sessions.read",
+            ] {
+                assert!(check_method(Wire::V4, name, "operator", &[scope.to_owned()]).is_some());
+            }
+            let admin = ["operator.admin".to_owned()];
+            assert!(check_method(Wire::V4, name, "operator", &admin).is_none());
+            assert!(check_method(Wire::V4, name, "node", &admin).is_some());
+            assert!(check_method(Wire::Legacy, name, "operator", &admin).is_some());
+            assert!(check_method(Wire::V4, name, "operator", &[]).is_some());
+        }
+        let body = br#"{"version":1,"sessions":[]}"#;
+        let checked = test_gateway("127.0.0.1:0".into());
+        let ready = GatewayServer::transcript_snapshot(checked.clone(), body.as_slice()).unwrap();
+        assert!(ready.rpc.transcript_installed());
+        assert!(GatewayServer::transcript_snapshot(checked.clone(), b"bad".as_slice()).is_err());
+        struct NeverRead;
+        impl std::io::Read for NeverRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("denied settings must reject before reading the pipe")
+            }
+        }
+        for change in 0..8 {
+            let mut gateway = checked.clone();
+            match change {
+                0 => gateway.server.bind = "0.0.0.0:0".into(),
+                1 => gateway.server.auth_mode = GatewayAuthMode::None,
+                2 => gateway.token = Some(" ".into()),
+                3 => gateway.server.http_bind = Some("127.0.0.1:0".into()),
+                4 => gateway.runtime_mode = GatewayRuntimeMode::BridgeClient,
+                5 => gateway.server.device_profiles_path = Some("never-read".into()),
+                6 => {
+                    gateway.server.local_chat = Some(crate::config::LocalChatConfig {
+                        enable_suggestions: false,
+                        enable_companion: false,
+                        address: "127.0.0.1:9".parse().unwrap(),
+                        model: "none".into(),
+                    })
+                }
+                _ => gateway.server.bind = "invalid".into(),
+            }
+            assert!(GatewayServer::transcript_snapshot(gateway, NeverRead).is_err());
         }
     }
 
@@ -4075,6 +4274,25 @@ mod tests {
             SessionQueueMode::Followup,
             GroupActivationMode::Always,
         );
+
+        let separate = reserve_bind()?;
+        let archive_url = format!("ws://{separate}");
+        anyhow::ensure!(archive_url != url, "test ports collided");
+        let snapshot = br#"{"version":1,"sessions":[{
+            "sessionId":"preview","title":"Colors","providerId":"fictional",
+            "startedAt":"2026-03-20T10:00:00.000Z","stoppedAt":"2026-03-20T10:30:00.000Z",
+            "utterances":[{"sequence":1,"text":"Context:"},{"sequence":2,"text":"Violet is ready."}]
+        }]}"#;
+        let archive =
+            GatewayServer::transcript_snapshot(test_gateway(separate), snapshot.as_slice())?;
+        let (archive_tx, archive_rx) = oneshot::channel::<()>();
+        let archive_task = tokio::spawn(async move {
+            archive
+                .serve_snapshot(async {
+                    let _ = archive_rx.await;
+                })
+                .await
+        });
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             server
@@ -4088,12 +4306,15 @@ mod tests {
             .arg("scripts/parity/check-gateway-client.mjs")
             .arg(module)
             .arg(url)
+            .arg(archive_url)
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let result = tokio::time::timeout(Duration::from_secs(40), command.status()).await;
         shutdown_tx.send(()).ok();
+        archive_tx.send(()).ok();
         task.await??;
+        archive_task.await??;
         anyhow::ensure!(result??.success(), "upstream gateway client failed");
         let input = tokio::time::timeout(Duration::from_secs(4), mock).await???;
         std::fs::remove_file(store)?;
