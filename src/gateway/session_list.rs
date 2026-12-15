@@ -274,6 +274,15 @@ impl RpcDispatcher {
         req: &RpcRequestFrame,
         pins: &session_pins::View,
     ) -> RpcDispatchOutcome {
+        self.list_for_viewer(req, pins, None).await
+    }
+
+    pub(crate) async fn list_for_viewer(
+        &self,
+        req: &RpcRequestFrame,
+        pins: &session_pins::View,
+        viewer: Option<&involvement::Viewer>,
+    ) -> RpcDispatchOutcome {
         let filter = match self.session_params::<Filter>(req).await {
             Ok(input) if input.validate() => input,
             Ok(_) => return invalid(),
@@ -322,6 +331,7 @@ impl RpcDispatcher {
                     filter.include_derived_titles,
                     filter.include_last_message,
                 );
+                involvement::present(e, viewer, &mut item);
                 pins.present(pins.rank(e, now), &mut item);
                 if let Some(mode) = &filter.row_mode {
                     item["rowMode"] = json!(mode);

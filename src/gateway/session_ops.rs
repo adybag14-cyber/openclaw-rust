@@ -138,6 +138,25 @@ pub(super) fn local_key(key: &str, agent: &str) -> bool {
     })
 }
 
+pub(super) fn available_local(row: &SessionEntry, key: &str) -> bool {
+    let descriptor = parse_session_key(key);
+    row.key == key
+        && !row.session_id.trim().is_empty()
+        && session_ops::local_key(key, DEFAULT_AGENT_ID)
+        && row.kind == descriptor.kind
+        && row.channel == descriptor.channel
+        && row.agent_id.as_deref() == Some(DEFAULT_AGENT_ID)
+        && row.spawned_by.is_none()
+        && row.spawn_depth.is_none_or(|n| n == 0)
+        && !row.sidebar.snoozed(now_ms())
+        && !row.sidebar.archived()
+        && row.exec_node.is_none()
+        && row.exec_host.is_none()
+        && row.last_to.is_none()
+        && row.last_account_id.is_none()
+        && row.last_thread_id.is_none()
+}
+
 fn created(row: &SessionEntry) -> RpcDispatchOutcome {
     RpcDispatchOutcome::Handled(json!({
         "ok":true,"key":row.key,"sessionId":row.session_id,
@@ -279,6 +298,15 @@ impl RpcDispatcher {
         req: &RpcRequestFrame,
         principal: Option<&session_feedback::Principal>,
     ) -> RpcDispatchOutcome {
+        self.describe_for_viewer(req, principal, None).await
+    }
+
+    pub(crate) async fn describe_for_viewer(
+        &self,
+        req: &RpcRequestFrame,
+        principal: Option<&session_feedback::Principal>,
+        viewer: Option<&involvement::Viewer>,
+    ) -> RpcDispatchOutcome {
         let p = match self.session_params::<Describe>(req).await {
             Ok(p) => p,
             Err(err) => return err,
@@ -290,6 +318,7 @@ impl RpcDispatcher {
         let entries = self.sessions.entries.lock().await;
         let session = entries.get(&key).map(|e| {
             let mut session = project(e, p.include_derived_titles, p.include_last_message);
+            involvement::present(e, viewer, &mut session);
             if let Some(goal) = principal.and_then(|p| e.goals.projection(&p.actor(&e.session_id)))
             {
                 session["goal"] = goal;
@@ -572,6 +601,16 @@ impl RpcDispatcher {
         pins: &session_pins::View,
         include_lines: bool,
     ) -> RpcDispatchOutcome {
+        self.search_for_viewer(req, pins, include_lines, None).await
+    }
+
+    pub(crate) async fn search_for_viewer(
+        &self,
+        req: &RpcRequestFrame,
+        pins: &session_pins::View,
+        include_lines: bool,
+        viewer: Option<&involvement::Viewer>,
+    ) -> RpcDispatchOutcome {
         let p = match self.session_params::<Search>(req).await {
             Ok(p) => p,
             Err(err) => return err,
@@ -705,6 +744,7 @@ impl RpcDispatcher {
                             return None;
                         }
                         let mut row = project(entry, false, false);
+                        involvement::present(entry, viewer, &mut row);
                         pins.present(pins.rank(entry, now), &mut row);
                         Some(row)
                     })

@@ -23,6 +23,7 @@ for (const [deviceIdentity, scope] of [
 ]) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const turn = Promise.withResolvers();
+  const observed = Promise.withResolvers();
   const feed = Promise.withResolvers();
   const watching = Promise.withResolvers();
   const changed = Promise.withResolvers();
@@ -31,16 +32,19 @@ for (const [deviceIdentity, scope] of [
   const followUp = Promise.withResolvers();
   const goalStart = Promise.withResolvers();
   const goalResume = Promise.withResolvers();
+  const boardUpdated = Promise.withResolvers();
   const cardUpdated = Promise.withResolvers();
   const cardCleared = Promise.withResolvers();
   const paletteEdit = Promise.withResolvers();
   const proposed = Promise.withResolvers();
   const client = new GatewayClient({
     onEvent(event) {
+      if(event.event==="session.observer") observed.resolve(event.payload);
       if(event.event==="chat" && event.payload?.runId?.startsWith("task-suggestion:")) followUp.resolve(event.payload);
       if(event.event==="chat" && event.payload?.runId==="sdk-goal") goalStart.resolve(event.payload);
       if(event.event==="chat" && event.payload?.runId==="sdk-resume") goalResume.resolve(event.payload);
       if(event.event==="task.suggestion" && event.payload?.action==="created") taskNotice.resolve(event.payload);
+      if (event.event === "board.changed") boardUpdated.resolve(event.payload);
       if (event.event === "progressCard.changed") {
         (event.payload.revision === null ? cardCleared : cardUpdated).resolve(event.payload);
       }
@@ -214,6 +218,24 @@ for (const [deviceIdentity, scope] of [
     } else {
       await assert.rejects(client.request(choosePersona, { persona: null }));
     }
+    const observe = "sessions.observer.visibility";
+    assert.equal(hello.features.methods.includes(observe), !!deviceIdentity);
+    assert.equal(hello.features.events.includes("session.observer"), !!deviceIdentity);
+    if (deviceIdentity) {
+      for (const p of [{},{visible:"true"},{visible:0},{visible:null},{visible:true,key:"main"}]) {
+        await assert.rejects(client.request(observe,p));
+      }
+      assert.deepEqual(await client.request(observe,{visible:false}),{ok:true});
+    } else {
+      await assert.rejects(client.request(observe,{visible:true}));
+    }
+    const allowBoard = !!deviceIdentity && ["operator.admin","operator.write"].includes(scope);
+    assert.equal(hello.features.methods.includes("board.get"), !!deviceIdentity);
+    assert.equal(hello.features.methods.includes("board.update"), allowBoard);
+    assert.equal(hello.features.events.includes("board.changed"), !!deviceIdentity);
+    assert(!hello.features.methods.includes("board.widget.put"));
+    if (!allowBoard) await assert.rejects(client.request("board.update",{sessionKey:"main",ops:[]}));
+    if (!deviceIdentity) await assert.rejects(client.request("board.get",{sessionKey:"main"}));
     const personas = "tts.personas";
     assert.equal(hello.features.methods.includes(personas), !!deviceIdentity);
     if (deviceIdentity) {
@@ -424,6 +446,22 @@ for (const [deviceIdentity, scope] of [
       assert(!hello.features.methods.includes("progressCard.refresh"));
       assert(hello.features.events.includes("progressCard.changed"));
       const cardScope = { sessionKey: key };
+      const writeTabs = ops => client.request("board.update", { ...cardScope, ops });
+      const empty = await client.request("board.get",cardScope);
+      assert.deepEqual(empty,{sessionKey:key,revision:0,tabs:[],widgets:[]});
+      const firstTab = {kind:"tab_create",tabId:"details",title:"Details"};
+      const secondTab = {kind:"tab_create",tabId:"map",title:"Map",chatDock:"left"};
+      const fresh = await writeTabs([firstTab, secondTab, {kind:"tabs_reorder", tabIds:["map","details"]}]);
+      assert.deepEqual(fresh,{sessionKey:key,revision:1,widgets:[],tabs:[
+        {tabId:"map",title:"Map",chatDock:"left",position:0},
+        {tabId:"details",title:"Details",chatDock:"right",position:1}
+      ]});
+      assert.deepEqual(await waitGoal(boardUpdated.promise),{sessionKey:key,revision:1});
+      await assert.rejects(writeTabs([{kind:"tab_delete",tabId:"map"}, firstTab]));
+      await assert.rejects(writeTabs([{kind:"widget_move",name:"x",tabId:"map"}]));
+      assert.deepEqual(await writeTabs([]),fresh);
+      assert.deepEqual(await client.request("board.get",cardScope),fresh);
+      console.log("GatewayClient v4: signed tab edits, revision notice and atomic rollback OK");
       const writeCard = input => client.request("progressCard.put",{...cardScope,...input});
       const plan = [{ step: "Verify the receipt", status: "in_progress" }];
       const {card} = await writeCard({markdown:"Follow\u200b-up",plan});
@@ -741,6 +779,7 @@ for (const [deviceIdentity, scope] of [
       const createdEvent=await Promise.race([changed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing roster update")),3000).unref())]);
       assert.equal(createdEvent.sessionKey,key);
       assert(!("message" in createdEvent));
+      assert.deepEqual(await client.request(observe,{visible:true}),{ok:true});
       const watch={key,subscriptionId:"SDK"};
       const opened=await client.request("sessions.messages.subscribe",{...watch,initialHistory:{limit:5}});
       assert.equal(opened.initialHistory.ok,true);
@@ -754,6 +793,17 @@ for (const [deviceIdentity, scope] of [
       const pushed=await Promise.race([feed.promise,new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing subscriber body")),3000).unref())]);
       assert.equal(pushed.sessionKey,key);
       assert.equal(pushed.message.content,done.message.content);
+      const terminalObservation = await Promise.race([
+        observed.promise, new Promise((_,fail)=>setTimeout(()=>fail(new Error("missing local observer receipt")),3000).unref())
+      ]);
+      assert.equal(terminalObservation.sessionKey,key);
+      assert.equal(terminalObservation.health,"done");
+      assert.equal(terminalObservation.agentId,"main");
+      assert(Number.isSafeInteger(terminalObservation.revision) && terminalObservation.revision>0);
+      assert.equal(terminalObservation.headline,"Local reply ready.");
+      assert.deepEqual(Object.keys(terminalObservation).sort(),["agentId","headline","health","revision","sessionKey","updatedAt"]);
+      assert.deepEqual(await client.request(observe,{visible:false}),{ok:true});
+      console.log("GatewayClient v4: signed local observer after committed reply OK");
       const typing={sessionKey:key,sessionId:created.sessionId,typing:true};
       assert.equal((await client.request("session.typing",typing)).broadcast,true);
       assert.equal((await client.request("session.typing",{...typing,typing:false})).broadcast,true);
@@ -1004,6 +1054,43 @@ try {
   assert.equal(described.pinned,true);
   assert(!Object.hasOwn(described,"pinnedAt"));
   assert.equal((await reader.peer.request("sessions.subscribe",list)).list.sessions[0].key,key);
+  {
+    // operator.read can only affect the requesting profile, not access.
+    const method="sessions.setInvolvement";
+    const input={key,agentId:"main",expectedSessionId:sessionId,hidden:true};
+    const visibility=async p=>(await p.peer.request("sessions.describe",{key})).session.hiddenFromInvolvingMe;
+    const changed=p=>p.railNotices.filter(e=>e.event==="sessions.changed" && e.payload.reason==="involvement");
+    const apply=params=>reader.peer.request(method,params);
+    assert(reader.hello.features.methods.includes(method));
+    assert(!anonymous.hello.features.methods.includes(method));
+    await assert.rejects(anonymous.peer.request(method,input));
+    await assert.rejects(apply({...input,profileId:"other"}));
+    await assert.rejects(apply({...input,expectedSessionId:"stale"}));
+    await assert.rejects(apply({...input,hidden:"true"}));
+    assert.equal(await visibility(reader),false);
+    const start=await reader.peer.request("sessions.list",list);
+    for(let i=0;i<2;i++) assert.deepEqual(await apply(input),{ok:true,key,hiddenFromInvolvingMe:true});
+    assert.equal(await visibility(owner),true);
+    assert.equal(await visibility(foreign),false);
+    assert.equal(await visibility(legacy),true);
+    assert.equal(await visibility(anonymous),undefined);
+    const after=await reader.peer.request("sessions.list",{...list,ifRowsRevision:start.rowsRevision});
+    assert.notEqual(after.rowsRevision,start.rowsRevision);
+    assert.equal(after.sessions[0].hiddenFromInvolvingMe,true);
+    assert.equal(after.sessions[0].pinned,true);
+    const scoped=await queryRoster(reader);
+    assert.equal(scoped.sessions[0].hiddenFromInvolvingMe,true);
+    assert.deepEqual(scoped.results.map(r=>r.messageId),privatePage.results.map(r=>r.messageId));
+    assert.equal((await reader.peer.request("sessions.subscribe",list)).list.sessions[0].hiddenFromInvolvingMe,true);
+    assert.deepEqual(await apply({...input,hidden:false}),{ok:true,key,hiddenFromInvolvingMe:false});
+    for (let n=0; n<100 && changed(reader).length<2; n++) {
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.deepEqual(changed(reader).map(e=>e.payload.sessionKey),[key,key]);
+    assert.deepEqual(changed(foreign),[]);
+    assert.equal(await visibility(owner),false);
+    console.log("GatewayClient v4: signed private involvement, revision, scoped reads and isolated refresh OK");
+  }
   const fresh=await owner.peer.request("sessions.list",{rowMode:"sidebar",ifRowsRevision:before.rowsRevision});
   assert.notEqual(fresh.rowsRevision,before.rowsRevision);
   assert.equal(fresh.sessions[0].key,key);

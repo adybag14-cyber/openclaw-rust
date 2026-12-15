@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 253
+- Rust method count: 257
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 253
-- Shared methods: 209
-- Coverage vs upstream: 37.32%
+- Rust method count: 257
+- Shared methods: 213
+- Coverage vs upstream: 38.04%
 
 ### Missing In Rust
 
@@ -35,9 +35,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `board.action`
 - `board.data.read`
 - `board.event`
-- `board.get`
 - `board.prompt.authorize`
-- `board.update`
 - `board.widget.appView`
 - `board.widget.grant`
 - `board.widget.put`
@@ -240,13 +238,11 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.readiness`
 - `sessions.github.status`
 - `sessions.move`
-- `sessions.observer.visibility`
 - `sessions.pluginPatch`
 - `sessions.processes.list`
 - `sessions.processes.stop`
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
-- `sessions.setInvolvement`
 - `sessions.steerActive`
 - `sessions.steerTarget`
 - `sessions.storage.run`
@@ -423,9 +419,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 253
-- Shared methods: 220
-- Coverage vs upstream: 37.48%
+- Rust method count: 257
+- Shared methods: 224
+- Coverage vs upstream: 38.16%
 
 ### Missing In Rust
 
@@ -444,9 +440,7 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `board.action`
 - `board.data.read`
 - `board.event`
-- `board.get`
 - `board.prompt.authorize`
-- `board.update`
 - `board.widget.appView`
 - `board.widget.grant`
 - `board.widget.put`
@@ -660,13 +654,11 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `sessions.github.readiness`
 - `sessions.github.status`
 - `sessions.move`
-- `sessions.observer.visibility`
 - `sessions.pluginPatch`
 - `sessions.processes.list`
 - `sessions.processes.stop`
 - `sessions.providerReview.continue`
 - `sessions.reclaim`
-- `sessions.setInvolvement`
 - `sessions.steer`
 - `sessions.steerActive`
 - `sessions.steerTarget`
