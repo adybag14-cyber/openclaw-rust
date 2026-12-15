@@ -107,9 +107,11 @@ impl State {
         self.revision == 0 && self.value.is_none()
     }
     pub(super) fn reset(&mut self) {
-        // Leave a revision tombstone: a delayed compare-and-clear must
-        // never erase the replacement after a reset of the same key.
-        if self.value.take().is_some() {
+        // A never-used session has no card row. Once created, even
+        // a cleared row retains its revision. Every reset updates it
+        // just like an unconditional clear.
+        if !self.is_empty() {
+            self.value = None;
             self.revision = self.revision.saturating_add(1);
         }
     }

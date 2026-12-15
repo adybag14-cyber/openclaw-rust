@@ -482,6 +482,31 @@ for (const [deviceIdentity, scope] of [
       assert.equal((await writeCard({expectedRevision:changedCard.revision})).card,null);
       assert.deepEqual(await waitGoal(cardCleared.promise),{sessionKey:key,revision:null});
       console.log("GatewayClient v4: progress replacement, private revision event and conditional clear OK");
+      // Reset only a dedicated synthetic key in this ephemeral test server.
+      const resetKey="agent:main:session:card-round-trip";
+      const resetCard=async()=>{
+        const result=await client.request("sessions.reset",{key:resetKey});
+        assert.equal(result.key,resetKey);
+        assert.equal(result.reset,true);
+      };
+      const replaceCard=async(input)=>(
+        await client.request("progressCard.put",{sessionKey:resetKey,...input})
+      ).card;
+      await resetCard();
+      const initialCard=await replaceCard({markdown:"First"});
+      assert.equal(initialCard.revision,1);
+      assert.equal(await replaceCard({expectedRevision:1}),null);
+      await resetCard();
+      await resetCard();
+      assert.deepEqual(await client.request("progressCard.get",{sessionKey:resetKey}),{card:null});
+      const replacement=await replaceCard({markdown:"Replacement"});
+      assert.equal(replacement.revision,5);
+      for(const expectedRevision of [1,2,3,4]){
+        assert.deepEqual(await replaceCard({expectedRevision}),replacement);
+      }
+      assert.deepEqual(await client.request("progressCard.get",{sessionKey:resetKey}),{card:replacement});
+      assert.equal(await replaceCard({expectedRevision:5}),null);
+      console.log("GatewayClient v4: reset of cleared card, stale guards and replacement revision OK");
       continue;
     }
     const gateway=await client.request("gateway.identity.get",{});
