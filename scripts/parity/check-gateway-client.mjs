@@ -726,6 +726,29 @@ for (const [deviceIdentity, scope] of [
     assert.equal(live.subscribed,true);
     assert(Array.isArray(live.list.sessions));
     await assert.rejects(client.request("sessions.subscribe", {includeMessageBodies:true}),/specific session/i);
+    {
+      const info="session.discussion.info",open="session.discussion.open";
+      const target={sessionKey:"agent:main:session:not-created",agentId:"main"};
+      const canOpen=!!deviceIdentity && scope==="operator.write";
+      assert.equal(hello.features.methods.includes(info),!!deviceIdentity);
+      assert.equal(hello.features.methods.includes(open),canOpen);
+      if(!deviceIdentity) {
+        await assert.rejects(client.request(info,target),/signed/i);
+      } else {
+        assert.deepEqual(await client.request(info,target),{state:"none"});
+        await assert.rejects(client.request(info,{...target,agentId:"other"}));
+        await assert.rejects(client.request(info,{...target,actor:"owner"}));
+      }
+      if(!canOpen) {
+        await assert.rejects(client.request(open,target));
+      } else {
+        assert.deepEqual(await client.request(open,target),{state:"none"});
+        await assert.rejects(client.request(open,{...target,agentId:null}));
+        await assert.rejects(client.request(open,{sessionKey:"agent:other:main"}));
+        assert.deepEqual(await client.request(info,target),{state:"none"});
+        console.log("GatewayClient v4: signed unavailable discussion target without provider OK");
+      }
+    }
     assert.equal(hello.features.methods.includes("session.reactions.list"),!!deviceIdentity);
     assert.equal(hello.features.methods.includes("session.suggestions.add"),!!deviceIdentity && scope==="operator.write");
     if(!deviceIdentity) await assert.rejects(client.request("session.reactions.list",{sessionKey:"main"}),/signed/i);

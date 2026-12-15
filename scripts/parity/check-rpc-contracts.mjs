@@ -56,6 +56,10 @@ const groups = {
   "local-update-status-fixture:": Array(5).fill("UpdateStatus"),
   "personal-rows-contract:": Array(2).fill("SessionRowSchema"),
   "board-tabs-contract:": Array(9).fill("BoardSnapshotSchema"),
+  "no-discussion-result-samples:": [
+    ...Array(6).fill("SessionDiscussionInfo"),
+    ...Array(6).fill("SessionDiscussionOpen"),
+  ],
   "archive-list-fixture:": Array(6).fill("TranscriptsList"),
   "archive-get-fixture:": Array(5).fill("TranscriptsGet"),
   "archive-export-fixture:": Array(2).fill("TranscriptsExport"),
@@ -94,6 +98,20 @@ for (const input of inputs) {
     assert.equal(found.length,1,marker);
     return JSON.parse(found[0].split(marker)[1]);
   };
+  const discussions=one("no-discussion-provider-fixture:");
+  assert.equal(discussions.length,12);
+  for(const [method,params] of discussions) {
+    const name=new Map([
+      ["session.discussion.info","SessionDiscussionInfoParamsSchema"],
+      ["session.discussion.open","SessionDiscussionOpenParamsSchema"],
+    ]).get(method);
+    assert(name && contracts[name]);
+    const accepts=value=>contracts.Value.Check(contracts[name],value);
+    assert(accepts(params));
+    assert(!accepts({...params,agentId:null}));
+    assert(!accepts({...params,sessionKey:""}));
+    assert(!accepts({...params,actor:"owner"}));
+  }
   const backgroundInputs=one("background-local-inputs:");
   assert.equal(backgroundInputs.length,2);
   const backgrounds=one("background-local-fixture:");

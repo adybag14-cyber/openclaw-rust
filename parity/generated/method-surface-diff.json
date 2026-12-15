@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
   "upstreamRevision": "216226e6e0f95893b2c12eade065994e766de7d2",
-  "rustCount": 261,
+  "rustCount": 263,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 261,
-      "intersectionCount": 217,
-      "coveragePercent": 38.75,
+      "rustCount": 263,
+      "intersectionCount": 219,
+      "coveragePercent": 39.11,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -199,8 +199,6 @@
         "secrets.store.import",
         "secrets.store.list",
         "secrets.store.set",
-        "session.discussion.info",
-        "session.discussion.open",
         "session.members.add",
         "session.members.list",
         "session.members.listEvidence",
@@ -402,9 +400,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 261,
-      "intersectionCount": 228,
-      "coveragePercent": 38.84,
+      "rustCount": 263,
+      "intersectionCount": 230,
+      "coveragePercent": 39.18,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -608,8 +606,6 @@
         "secrets.store.import",
         "secrets.store.list",
         "secrets.store.set",
-        "session.discussion.info",
-        "session.discussion.open",
         "session.members.add",
         "session.members.list",
         "session.members.listEvidence",
