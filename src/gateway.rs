@@ -10608,7 +10608,11 @@ impl RpcDispatcher {
             Some(value) => value.min(100_000),
             None => 400,
         };
-        let compacted = self.sessions.compact(&session_key, max_lines).await;
+        let Some(compacted) = self.sessions.compact(&session_key, max_lines).await else {
+            return RpcDispatchOutcome::bad_request(format!(
+                "Session {session_key} not found. Run openclaw sessions list --json to choose a valid key."
+            ));
+        };
         if compacted.compacted {
             let _ = self.refresh_session_auth_profile(&session_key).await;
         }
@@ -28422,29 +28426,31 @@ impl SessionRegistry {
         let mut guard = self.entries.lock().await;
         let deleted = guard.remove(session_key).is_some();
         drop(guard);
-        self.persist_entries_snapshot().await;
+        if deleted {
+            self.persist_entries_snapshot().await;
+        }
         deleted
     }
 
-    async fn compact(&self, session_key: &str, max_lines: usize) -> SessionCompactResult {
+    async fn compact(&self, session_key: &str, max_lines: usize) -> Option<SessionCompactResult> {
         let mut guard = self.entries.lock().await;
-        let Some(entry) = guard.get_mut(session_key) else {
-            return SessionCompactResult {
-                compacted: false,
-                kept: 0,
-                removed: 0,
-                reason: Some("missing session".to_owned()),
-            };
-        };
+        let entry = guard.get_mut(session_key)?;
         let max_lines = max_lines.clamp(1, 100_000);
         let before = entry.history.len();
         if before <= max_lines {
-            return SessionCompactResult {
+            return Some(SessionCompactResult {
                 compacted: false,
                 kept: before,
                 removed: 0,
-                reason: Some("below limit".to_owned()),
-            };
+                reason: Some(
+                    if before == 0 {
+                        "No chat history to compact."
+                    } else {
+                        "below limit"
+                    }
+                    .to_owned(),
+                ),
+            });
         }
 
         entry.alternate_paths.clear();
@@ -28461,7 +28467,7 @@ impl SessionRegistry {
         };
         drop(guard);
         self.persist_entries_snapshot().await;
-        result
+        Some(result)
     }
 
     async fn usage_timeseries(

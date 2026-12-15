@@ -120,6 +120,67 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Trim and delete notifications
+
+A local client using `sessions.compact` with an explicit `maxLines`
+now gets an error for an absent session. A retained empty local chat
+reports `compacted: false` and “No chat history to compact.” An
+already-short history also remains unchanged. Neither no-op causes a
+`sessions.changed` event. A completed trim carries `compacted: true`
+and keeps the keyed local `historyReset` hint.
+
+A successful `sessions.delete` publishes one keyed removal and an
+unkeyed roster refresh. Only the keyed notice carries the reset hint.
+Deleting an already absent key does not rewrite the local snapshot
+or tell any view to reset. Messages and archive paths are not included
+in either notice.
+
+This is local line trimming and local roster invalidation. It does
+not implement model-based compaction, remote storage, terminal drain,
+or worktree preservation. Without `maxLines` the existing bounded
+local default still applies.
+
+### Fixed tests and newer upstream sources
+
+The executable comparisons below use the fixed v2026.12.11 and
+`216226e6e0f9` inputs. A separate source check on 2026-12-15
+compared each pin with [v2026.12.12](https://github.com/openclaw/openclaw/tree/7ee53dbe2ecd10dd503a769da5d1395b4fa25e36)
+and [a development snapshot](https://github.com/openclaw/openclaw/tree/d6c2bfa404cb786dbbbc5159e5e13ce116fb8e4c),
+respectively. The three TypeScript fragments selected by
+`check-trim-notices.mjs` were byte-identical to their paired
+counterparts. The surrounding handlers have changed, so this is
+not an end-to-end test of either newer build.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 679 / 0 / 2 | `c3baceff8addf6cc1436a59c7582de54b1eb41064e2ad9d36498745be52bd844` |
+| SQLite feature | 683 / 0 / 2 | `88e842c4b947f271b930fec5e8f9ce4613347d42446cb7fa83038dc2a6094dcd` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 261 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 257 distinct CP1 test names. At each pin, the notice comparison matched four synthetic mutation and no-op paths.
+
+### Reproduce the notice comparison
+
+Supply one pinned checkout at a time and the unfiltered Rust test output:
+
+```sh
+node scripts/parity/check-trim-notices.mjs "$TEST_LOG" "$UPSTREAM" "$ESBUILD"
+```
+
+The checker runs only the two source-pinned emission paths with an
+inert receiver. It compares the method, mutation result, keyed versus
+unkeyed audience, reason, and compaction flag. It does not run either
+upstream mutation, read a transcript, or connect to an agent.
+
 ## Reading a branch menu
 
 A local client may request `sessions.branches.list` before the first

@@ -183,10 +183,15 @@ impl Streams {
                 if let Some(key) = &update.key {
                     meta["sessionKey"] = json!(key);
                 }
-                if matches!(
-                    update.reason,
-                    "rewind" | "branch-switch" | "delete" | "reset" | "compact"
-                ) {
+                if update.reason == "compact" {
+                    meta["compacted"] = json!(true);
+                }
+                if update.key.is_some()
+                    && matches!(
+                        update.reason,
+                        "rewind" | "branch-switch" | "delete" | "reset" | "compact"
+                    )
+                {
                     meta["historyReset"] = json!(true);
                 }
                 frames.push(json!({"type":"event","event":"sessions.changed","payload":meta}));
@@ -370,8 +375,10 @@ impl RpcDispatcher {
                 return;
             }
             "sessions.reset" => "reset",
-            "sessions.delete" => "delete",
-            "sessions.compact" => "compact",
+            // These RPCs also return successful, non-mutating results. A
+            // transport success alone is not permission to reset any view.
+            "sessions.delete" if result["deleted"] == true => "delete",
+            "sessions.compact" if result["compacted"] == true => "compact",
             "sessions.branches.switch" => "branch-switch",
             "sessions.rewind" => "rewind",
             _ => return,
@@ -384,6 +391,11 @@ impl RpcDispatcher {
             .map(canonicalize_session_key);
         if let Some(k) = key.as_deref().filter(|s| !s.is_empty() && s.len() <= 512) {
             self.sessions.events.changed(reason, Some(k));
+            if reason == "delete" {
+                // Roster subscribers refresh the list after the keyed
+                // removal. Do not reset unrelated message subscribers.
+                self.sessions.events.changed("delete", None);
+            }
         } else {
             self.sessions.events.changed("update", None);
         }
@@ -707,6 +719,79 @@ mod tests {
             }
         }
         println!("branch-event-fixture:{}", json!(cases));
+    }
+
+    #[tokio::test]
+    async fn missing_compaction_is_not_a_success_or_an_implicit_creation() {
+        let rpc = RpcDispatcher::new();
+        let key = "agent:main:session:no-such-trim";
+        let req = frame("sessions.compact", json!({"key":key,"maxLines":1}));
+        assert!(matches!(
+            rpc.handle_request(&req).await,
+            RpcDispatchOutcome::Error { code: 400, .. }
+        ));
+        assert!(rpc.sessions.get(key).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_committed_trims_and_deletes_publish_row_invalidations() {
+        let rpc = RpcDispatcher::new();
+        let mut stream = Streams::default();
+        let req = frame(
+            "sessions.subscribe",
+            json!({"rowMode":"sidebar","limit":10}),
+        );
+        assert!(matches!(
+            rpc.handle_subscription(&req, Some(&mut stream)).await,
+            RpcDispatchOutcome::Handled(_)
+        ));
+        let key = "agent:main:session:trim-test";
+        let mut rows = Vec::new();
+        for (method, field) in [
+            ("sessions.compact", "compacted"),
+            ("sessions.delete", "deleted"),
+        ] {
+            for applied in [false, true] {
+                let req = frame(method, json!({"key":key,"maxLines":1}));
+                let answer =
+                    json!({"ok":true,"key":key, (field):applied,"archived":["private-archive"]});
+                rpc.invalidate_subscription_rows(&req, &answer);
+                // A FIFO fence distinguishes absence from a test timing out.
+                rpc.sessions.events.changed("probe", None);
+                let mut actual = Vec::new();
+                loop {
+                    let events =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    assert_eq!(events.len(), 1);
+                    assert_eq!(events[0]["event"], "sessions.changed");
+                    let body = &events[0]["payload"];
+                    if body["reason"] == "probe" {
+                        break;
+                    }
+                    assert_eq!(
+                        body.get("historyReset"),
+                        body.get("sessionKey").map(|_| &Value::Bool(true))
+                    );
+                    assert!(!body.to_string().contains("private-archive"));
+                    actual.push(json!([
+                        body["sessionKey"],
+                        body["reason"],
+                        body["compacted"]
+                    ]));
+                }
+                let expected = match (method, applied) {
+                    (_, false) => json!([]),
+                    ("sessions.compact", true) => json!([[key, "compact", true]]),
+                    _ => json!([[key, "delete", null], [null, "delete", null]]),
+                };
+                assert_eq!(json!(actual), expected);
+                rows.push(json!([method, applied, actual]));
+            }
+        }
+        println!("trim-event-fixture:{}", json!(rows));
     }
 
     #[tokio::test]

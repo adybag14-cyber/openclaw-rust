@@ -999,6 +999,36 @@ for (const [deviceIdentity, scope] of [
       assert.deepEqual((await client.request("sessions.get",{key:fork.sessionKey})).messages,[]);
       const tree = await client.request("sessions.branches.list",{sessionKey:key});
       assert.equal(tree.branches[0].leafEntryId,recent.messages[1].id);
+      // Only this new empty synthetic child is disposable. The writer alone
+      // cannot trim it. Use a separate signed administrator for lifecycle RPCs.
+      const child = {key:fork.sessionKey};
+      assert.notEqual(fork.sessionKey,key);
+      const short = {...child,maxLines:1};
+      await assert.rejects(client.request("sessions.compact",short), /scope/i);
+      await assert.rejects(client.request("sessions.delete",child), /scope/i);
+      const lifecycle = await questionPeer(["operator.admin"],identity,pub);
+      try {
+        const {peer,railNotices}=lifecycle;
+        await peer.request("sessions.subscribe",{rowMode:"sidebar",limit:5});
+        const empty=await peer.request("sessions.compact",short);
+        assert.equal(empty.compacted,false);
+        assert.equal(empty.kept,0);
+        assert.equal(empty.reason,"No chat history to compact.");
+        const remove=await peer.request("sessions.delete",child);
+        assert.equal(remove.deleted,true);
+        assert.equal((await peer.request("sessions.delete",child)).deleted,false);
+        await assert.rejects(peer.request("sessions.compact",short), /not found/i);
+        // Observe the exact keyed deletion then roster refresh. A queue
+        // fence in the native fixture also proves that no-op calls are silent.
+        const events=()=>railNotices.filter(e=>e.event==="sessions.changed" && ["compact","delete"].includes(e.payload?.reason));
+        for(let n=0;n<100&&events().length<2;n++) await new Promise(resolve=>setTimeout(resolve,20));
+        assert.deepEqual(events().map(({payload:p})=>[p.reason,p.sessionKey,p.historyReset]),
+          [["delete",child.key,true],["delete",undefined,undefined]]);
+        assert(!events().some(e=>"archived" in e.payload));
+        console.log("GatewayClient v4: empty trim silent, single child delete and roster refresh OK");
+      } finally {
+        await lifecycle.peer.stopAndWait({timeoutMs:2000});
+      }
       await assert.rejects(client.request("sessions.rewind",cut), /scope/i);
       await assert.rejects(client.request("sessions.branches.switch",
         {sessionKey:key,leafEntryId:tree.branches[0].leafEntryId}), /scope/i);
