@@ -120,6 +120,57 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Resetting a session progress card
+
+A session that has never had a card still starts at revision 1 after
+a reset. Once there has been a card, clearing it removes all its text
+but keeps a revision counter. Resetting the session advances the
+counter even when there is no longer a visible card.
+
+For example, put a card at revision 1, clear it with `expectedRevision: 1`,
+reset twice, and put a replacement. The replacement now has revision
+5, not 3. A delayed clear for revision 3 must leave that replacement
+alone. Always use the revision you read rather than guessing the next
+one. A clear against the wrong revision returns the current card to
+its authorized caller, not confirmation that it was removed.
+
+This concerns resets of the **same key**, not deletion and recreation,
+and does not change who can read a card, local storage choices,
+or the absence of provider-driven refresh.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 673 / 0 / 2 | `631efc013bc788f47d48ad7a326ea874634d971139b8b39ddd8b45c8d58c644e` |
+| SQLite feature | 677 / 0 / 2 | `2ca93d21207b1a0939203a3d2cdd579b88cba5086940fc18221c6c938e0e42e8` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 249 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 251 distinct CP1 test names. At each pin, the reset projection agreed on all 13 snapshots.
+
+### Reproduce the revision comparison
+
+Run against the same two pinned OpenClaw sources used for the wire
+checks. Pass the complete Rust test log, including test stdout:
+
+```sh
+node scripts/parity/check-card-revisions.mjs "$TEST_LOG" \
+  "$UPSTREAM/src/session-cards/progress-card-store.ts" "$ESBUILD"
+```
+
+The checker runs the upstream reset and update-builder functions on a
+one-row fixture. It checks the session filter, absence of a live-only
+filter, cleared fields and revision increment. This is not a test of
+the upstream SQLite adapter or worker. The separate signed GatewayClient
+test exercises repeated resets and stale clears over loopback.
+
 ## Check the latest closed transcript
 
 A signed administrator using the [offline snapshot endpoint](#read-only-offline-transcript-snapshots)

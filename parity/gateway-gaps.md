@@ -8,6 +8,15 @@ The three core inventory/protocol files and the retired-skills handler
 had identical Git blob IDs at `216226e` and `7450cdb`. This checks registry
 drift only. The behavioral test pin remains `216226e`.
 
+## Progress-card reset lifecycle
+
+No method names changed. Existing `progressCard.get` and
+`progressCard.put` callers now see the counter advance on repeated
+resets of a cleared card, as well as an active one. A signed
+administrator can explicitly reset a session. Existing device isolation
+and stale-revision guards still apply. No provider, refresh run,
+cross-device sharing or deletion/recreation guarantee is added.
+
 ## Latest transcript in an offline snapshot
 
 | Snapshot | Matched core | Matched advertised | Missing names | Missing excluding 17 retired |

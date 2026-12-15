@@ -111,6 +111,75 @@ fn replace_on_write_normalizes_utf8_bytes_and_active_steps() {
     println!("card-inputs:{}", json!(samples));
 }
 
+#[test]
+fn reset_distinguishes_unused_live_and_already_cleared_rows() {
+    let mut snapshots = Vec::new();
+    for present in [false, true] {
+        for revision in [0, 1, 2, 3, 50, 9_999_999, MAX_REVISION - 1] {
+            if present && revision == 0 {
+                continue;
+            }
+            let mut card = State {
+                revision,
+                value: present.then(|| Stored {
+                    actor: "device".to_string(),
+                    updated_at: 123,
+                    content: Content {
+                        markdown: Some("checked".to_string()),
+                        steps: Vec::new(),
+                    },
+                }),
+            };
+            card.reset();
+            let stored = serde_json::to_value(&card).unwrap();
+            assert!(!stored.to_string().contains("checked"));
+            let reopened: State = serde_json::from_value(stored).unwrap();
+            assert_eq!(reopened.is_empty(), revision == 0);
+            assert_eq!(
+                reopened.revision,
+                if revision == 0 { 0 } else { revision + 1 }
+            );
+            assert!(reopened.value.is_none());
+            snapshots.push(json!([revision, present, reopened.revision]));
+        }
+    }
+    println!("card-reset-rows:{}", json!(snapshots));
+}
+
+#[test]
+fn delayed_clear_after_two_resets_cannot_erase_replacement() {
+    let new = || Content::normalize(Some("next".into()), Vec::new()).unwrap();
+    let mut card = State::default();
+    card.reset();
+    assert!(card.replace("a".into(), new(), None).unwrap());
+    assert_eq!(card.revision, 1);
+    assert!(card
+        .replace("a".into(), Content::default(), Some(1))
+        .unwrap());
+    assert!(!card
+        .replace("a".into(), Content::default(), Some(2))
+        .unwrap());
+    card.reset();
+    card.reset();
+    assert!(card.replace("b".into(), new(), None).unwrap());
+    let old = card.project(KEY, "b");
+    assert_eq!(old["revision"], 5);
+    assert_eq!(card.project(KEY, "a"), Value::Null);
+    assert!(card
+        .replace("a".into(), Content::default(), Some(5))
+        .is_err());
+    for stale in 1..5 {
+        assert!(!card
+            .replace("b".into(), Content::default(), Some(stale))
+            .unwrap());
+        assert_eq!(card.project(KEY, "b"), old);
+    }
+    assert!(card
+        .replace("b".into(), Content::default(), Some(5))
+        .unwrap());
+    assert_eq!(card.project(KEY, "b"), Value::Null);
+}
+
 #[tokio::test]
 async fn private_revisions_round_trip_reopen_and_reject_stale_clears() {
     let root = std::env::temp_dir().join(format!("signed-card-{}", next_session_id()));
