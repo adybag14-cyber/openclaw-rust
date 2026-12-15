@@ -431,6 +431,12 @@ impl MethodRegistry {
                     min_role: "owner",
                 },
                 MethodSpec {
+                    name: "transcripts.status",
+                    family: MethodFamily::Gateway,
+                    requires_auth: true,
+                    min_role: "owner",
+                },
+                MethodSpec {
                     name: "toolusage.status",
                     family: MethodFamily::Gateway,
                     requires_auth: true,
@@ -2018,6 +2024,7 @@ const SUPPORTED_RPC_METHODS: &[&str] = &[
     "transcripts.list",
     "transcripts.get",
     "transcripts.export",
+    "transcripts.status",
     "toolUsage.status",
     "toolUsage.import",
     "toolUsage.reset",
@@ -2596,6 +2603,7 @@ impl RpcDispatcher {
             | "transcripts.list"
             | "transcripts.get"
             | "transcripts.export"
+            | "transcripts.status"
             | "update.status"
             | "toolusage.status"
             | "toolusage.import"

@@ -155,10 +155,11 @@ for (const [deviceIdentity, scope] of [
       await assert.rejects(client.request("update.status",{}));
     }
     // The ordinary gateway must not expose even a blank archive.
-    for (const op of ["transcripts.list","transcripts.get","transcripts.export"]) {
+    for (const op of ["transcripts.list","transcripts.get","transcripts.export","transcripts.status"]) {
       assert(!hello.features.methods.includes(op));
     }
     await assert.rejects(client.request("transcripts.list",{}));
+    await assert.rejects(client.request("transcripts.status",{}));
     const storageRoute="sessions.storage.status";
     assert(!hello.features.methods.includes("sessions.storage.run"));
     assert.equal(hello.features.methods.includes(storageRoute),usageAdmin);
@@ -989,7 +990,7 @@ async function questionPeer(scopes, device, pubKey, caps=[], target=url) {
     try {
       const usageAdmin=scope==="operator.admin" && !!device;
       assert.deepEqual([...hello.features.methods].sort(),usageAdmin?
-        ["transcripts.export","transcripts.get","transcripts.list"]:[]);
+        ["transcripts.export","transcripts.get","transcripts.list","transcripts.status"]:[]);
       for(const unrelated of ["sessions.list","health","status"]){
         await assert.rejects(client.request(unrelated,{}));
       }
@@ -997,7 +998,7 @@ async function questionPeer(scopes, device, pubKey, caps=[], target=url) {
       const list="transcripts.list", get="transcripts.get", save="transcripts.export";
       const page={selector,includeUtterances:true,limit:1};
       const text={selector,format:"markdown"};
-      for(const [name,params] of [[list,{}],[get,page],[save,text]]){
+      for(const [name,params] of [[list,{}],[get,page],[save,text],["transcripts.status",{}]]){
         assert.equal(hello.features.methods.includes(name),usageAdmin);
         if(!usageAdmin) await assert.rejects(client.request(name,params));
       }
@@ -1008,6 +1009,16 @@ async function questionPeer(scopes, device, pubKey, caps=[], target=url) {
         assert.equal(rows.sessions[0].active,false);
         assert.equal(rows.sessions[0].activeSubscription,false);
         assert.equal(rows.sessions[0].hasSummary,false);
+        const status=await client.request("transcripts.status",{});
+        assert.deepEqual(status,{
+          active:[],configuredSources:[],enabled:false,providers:[],
+          omitted:{providers:0,configuredSources:0,active:0},
+          latestTranscript:rows.sessions[0],
+        });
+        assert(!("utterances" in status.latestTranscript));
+        assert(!JSON.stringify(status).includes("Violet is ready."));
+        await assert.rejects(client.request("transcripts.status",{selector}));
+        console.log("GatewayClient v4: inert latest closed transcript and disabled capture");
         const first=await client.request(get,page);
         assert.deepEqual(first.utterances,[]);
         assert(first.nextCursor);

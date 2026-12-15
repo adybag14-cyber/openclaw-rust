@@ -1,13 +1,13 @@
 {
   "rustGatewayPath": "src/gateway.rs",
   "upstreamRevision": "216226e6e0f95893b2c12eade065994e766de7d2",
-  "rustCount": 260,
+  "rustCount": 261,
   "surfaces": {
     "base": {
       "upstreamCount": 560,
-      "rustCount": 260,
-      "intersectionCount": 216,
-      "coveragePercent": 38.57,
+      "rustCount": 261,
+      "intersectionCount": 217,
+      "coveragePercent": 38.75,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -304,7 +304,6 @@
         "tools.github.configure",
         "tools.github.status",
         "tools.invoke",
-        "transcripts.status",
         "transcripts.summarize",
         "tts.speak",
         "ui.command",
@@ -403,9 +402,9 @@
     },
     "handlers": {
       "upstreamCount": 587,
-      "rustCount": 260,
-      "intersectionCount": 227,
-      "coveragePercent": 38.67,
+      "rustCount": 261,
+      "intersectionCount": 228,
+      "coveragePercent": 38.84,
       "missingInRust": [
         "agents.avatar.generate",
         "approval.get",
@@ -717,7 +716,6 @@
         "tools.github.search",
         "tools.github.status",
         "tools.invoke",
-        "transcripts.status",
         "transcripts.summarize",
         "tts.speak",
         "ui.command",

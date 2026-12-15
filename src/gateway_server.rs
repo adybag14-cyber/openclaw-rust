@@ -3399,7 +3399,12 @@ mod tests {
             check_method, gateway_catalog, legacy_methods, private_data_denied,
             ResolvedGatewayAuth, Wire,
         };
-        for name in ["transcripts.list", "transcripts.get", "transcripts.export"] {
+        for name in [
+            "transcripts.list",
+            "transcripts.get",
+            "transcripts.export",
+            "transcripts.status",
+        ] {
             assert_eq!(gateway_catalog::policy(name), Some(("operator.read", true)));
             assert!(!legacy_methods().contains(&name));
             assert!(private_data_denied(

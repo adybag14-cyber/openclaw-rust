@@ -120,6 +120,50 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Check the latest closed transcript
+
+A signed administrator using the [offline snapshot endpoint](#read-only-offline-transcript-snapshots)
+can call `transcripts.status` with `{}` to find the last updated session
+that contains at least one turn. No selector or other parameter is valid.
+
+The result's `latestTranscript` is a summary, not an array of turns. It
+is null when all sessions are empty. The snapshot has no database revision
+clock, so the stop time is its update time. A session that started first
+can therefore be the latest to finish. Ties favor the later start and
+then the lexicographically smaller session ID. The 1 MiB response limit
+applies to the entire result, including speaker labels.
+
+Here `enabled: false` describes **capture**, not whether the snapshot
+can be read. The provider, configured source and active session lists
+are empty. The service does not start recording, load a plugin or
+contact a service. The ordinary gateway has no such endpoint.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 671 / 0 / 2 | `774a7c09340259f57b6ad32073eca1d890701e1127d96747e3dc75458389418a` |
+| SQLite feature | 675 / 0 / 2 | `67571f593042a6970f1898c7295296cbb61daf3f67b12833d5e5bf5b2c1fbbc8` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 249 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 249 distinct CP1 test names. Eight status projections matched at each pin, including empty sessions and ordering ties.
+
+### Reproduce the status comparison
+
+Use the [archive comparison](#reproducing-the-archive-comparison)
+with the same Rust test log. The checker also evaluates the pinned
+latest-entry query against closed in-memory fixture rows and applies
+the pinned final status projection with no capture lifecycle inputs.
+This checks filtering, ordering and public fields. It does not run a
+database, compare database collation or exercise plugin discovery.
+
 ## Moving through local chat history
 
 Ask for the latest messages with, for example,

@@ -50,6 +50,7 @@ const reviewed = {
   ],
   "packages/terminal-core/src/safe-text.ts": ["daa49a860bb970f6662dc8e834d07bd8efe3f327","ba16b5322291755598763a2d99cf4072c0f8bca5"]
 };
+reviewed["src/transcripts/status.ts"]=["bbc1399c23106fd3bdfa52d794611196e9406fe8","6cb77c1099b9c1d3997fb69f995310dbbdff36d2"];
 const files = Object.keys(reviewed);
 assert(overrides.length===0||overrides.length===files.length);
 const blobs=files.map((file,i)=>readFileSync(overrides[i]??resolve(checkout,file)));
@@ -81,6 +82,12 @@ const parts = [
   section(1,"export function projectTranscriptSource"),
   section(2,"export function presentTranscriptSession"),
   section(7,"function normalizeDate"),
+  // Run the exact latest-row predicate/order over the fixture's public
+  // rows. No SQL adapter, worker, session storage or database is loaded.
+  section(0,"export function readLatestTranscriptEntry","export type TranscriptReadPage"),
+  "export async function statusProjection(store){",
+  "const config={enabled:false,autoStart:[]}, allProviders=[], configuredSources=[], active=[], captures=[];",
+  section(11,"  const latest = await store.readLatestEntry();"),
 ];
 const selected = parts.join("\n");
 assert(!/\b(?:import|require|fetch|process|globalThis|eval|Function)\b/u.test(selected.replace(/\/\/.*$/gmu,"")));
@@ -89,6 +96,9 @@ const {transformSync}=createRequire(import.meta.url)(builder?resolve(builder):"e
 const environment=[
   'import {createHash} from "node:crypto";',
   'const readTranscriptCaptureSnapshot=()=>[];',
+  'const executeSqliteQueryTakeFirstSync=(_,q)=>q.first();',
+  'const readQuery=(_,q)=>q, transcriptReadEntryFromRow=r=>r;',
+  'const meetingTranscriptDb=d=>d;',
   'const isTranscriptSessionActive=session=>!session.stoppedAt;',
   'const sanitizeTranscriptSourceLocator=source=>source;',
   'const stripAnsi=v=>{if(/[\\x1b\\x9b]/u.test(v)) throw Error("invalid control");return v;};',
@@ -184,3 +194,66 @@ for(const [i,format] of ["markdown","jsonl"].entries()){
   assert.deepEqual(exported[i],await api.exportTranscriptLibrary(store,{selector,format}));
 }
 console.log("Matched 6 list, 5 get and 2 export projections in inert transcript store:",ids[7]);
+
+// Compare the exact pinned final response projection. It receives empty
+// lifecycle inputs rather than an upstream provider/plugin registry. This
+// exercises neither real database collation nor provider discovery.
+function fixtureQuery(rows) {
+  const conditions=[];
+  const ordering=[];
+  return {
+    selectFrom(table) {
+      assert.equal(table,"meeting_transcript_sessions");
+      return this;
+    },
+    where(column,op,value){
+      assert.deepEqual([column,op,value],["next_utterance_seq",">",0]);
+      conditions.push(x=>x.utterances.length>value);
+      return this;
+    },
+    orderBy(column,direction){
+      const key=new Map([
+        ["updated_at_ms","stoppedAt"],
+        ["meeting_transcript_sessions.started_at","startedAt"],
+        ["meeting_transcript_sessions.session_id","sessionId"],
+      ]).get(column);
+      assert(key && ["asc","desc"].includes(direction));
+      ordering.push([key,direction]);
+      return this;
+    },
+    limit(value){ assert.equal(value,1); return this; },
+    first(){
+      assert.equal(conditions.length,1);
+      assert.equal(ordering.length,3);
+      const chosen=rows.filter(x=>conditions.every(fn=>fn(x))).sort((a,b)=>{
+        for(const [key,direction] of ordering){
+          if(a[key]===b[key]) continue;
+          // Only the canonical timestamps and ASCII IDs in these fixtures.
+          return (a[key]<b[key] ? -1:1)*(direction==="asc" ? 1:-1);
+        }
+        return 0;
+      })[0];
+      return chosen && entry(chosen);
+    },
+  };
+}
+const empty={...beta,stoppedAt:"2026-03-22T10:30:00.000Z"};
+const first={...prior,stoppedAt:"2026-03-21T10:30:00.000Z",
+  utterances:[{sequence:1,text:"private note"}]};
+const equal={...first,stoppedAt:alpha.stoppedAt};
+const same={...equal,startedAt:alpha.startedAt,sessionId:"gamma"};
+const small={...same,sessionId:"ahead"};
+const cases=[
+  [],[empty],[alpha],[empty,alpha],[empty,first,alpha],
+  [equal,empty,alpha],[same,alpha],[alpha,same,small],
+];
+const status=capture("archive-status-fixture:");
+assert.equal(status.length,cases.length);
+for(const [i,rows] of cases.entries()){
+  const database=fixtureQuery(rows);
+  const expected=await api.statusProjection({
+    readLatestEntry:()=>api.readLatestTranscriptEntry(database),
+  });
+  assert.deepEqual(status[i],publicResult(expected),"closed status case "+i);
+}
+console.log("Matched eight inert transcript status projections; no database or providers:",ids[11]);
