@@ -120,6 +120,62 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Reading a branch menu
+
+A local client may request `sessions.branches.list` before the first
+message. For an admitted, uncreated key the answer is
+`{"branches":[]}`. No session is created. An invalid key, a mismatched
+agent, or an entry selector on a list request is still rejected.
+Rewinding, forking or switching an unknown conversation is still an
+error.
+
+An existing `sessions.subscribe` listener can tell what changed from
+the `sessions.changed` payload:
+
+| Action | Reason | Session to refresh | History reset |
+| --- | --- | --- | --- |
+| Create | `new` | New session | Absent |
+| Fork | `fork` | Child session, not the original | Absent |
+| Rewind | `rewind` | Original session | True |
+| Switch | `branch-switch` | Original session | True |
+
+Clients checking for `new` after a fork or `switch` after a leaf
+change should use the new reasons above. The event carries a key, not
+the editor content. Refresh from the acknowledged local session; this
+does not grant access to a different agent or remote project.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 677 / 0 / 2 | `679b3f4dabb48862ea54d4c8c63b41fdf878cb0fd4cf76b67006e23441f234f5` |
+| SQLite feature | 681 / 0 / 2 | `164991a1ef97ead08d0f2c336684da9c0b4cd444a33ca211fafc77ad6e599f71` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 261 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+Each profile covered 255 distinct CP1 test names. At each pin, the branch comparison matched two fresh reads and three lifecycle event projections.
+
+### Reproduce the branch comparison
+
+Run this once per pinned checkout with the full uncaptured Rust test
+output. The last argument is the path to the existing esbuild module:
+
+```sh
+node scripts/parity/check-branch-notices.mjs "$TEST_LOG" "$UPSTREAM" "$ESBUILD"
+```
+
+The checker locks both upstream source files as one pair. It exercises
+the fresh read after admission with no stored row. For the mutation
+path it reads just the code constructing the notification after a
+successful operation and compares the target and reason. It does not
+execute the upstream mutations, authorization layer, or database.
+
 ## Local session discussion availability
 
 Use `session.discussion.info` to decide whether to show a discussion
