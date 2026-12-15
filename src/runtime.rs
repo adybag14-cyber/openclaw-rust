@@ -28,6 +28,22 @@ impl AgentRuntime {
         })
     }
 
+    // No normal runtime startup here: read only the explicit pipe; in
+    // particular, never consult a TOML file, a provider, or a local store.
+    pub async fn run_snapshot(token: Option<String>, input: impl std::io::Read) -> Result<()> {
+        let config = Config::default();
+        let gateway = crate::config::GatewayConfig {
+            token,
+            runtime_mode: GatewayRuntimeMode::StandaloneServer,
+            ..config.gateway
+        };
+        let server = GatewayServer::transcript_snapshot(gateway, input)?;
+        tokio::select! {
+            result=server.serve_snapshot(std::future::pending::<()>())=>result,
+            stop=signal::ctrl_c()=>{stop?; Ok(())}
+        }
+    }
+
     pub async fn run(self) -> Result<()> {
         tokio::spawn(memory::run_sampler(self.config.runtime.memory_sample_secs));
 

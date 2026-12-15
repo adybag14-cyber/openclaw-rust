@@ -120,6 +120,133 @@ discovery. The persona comparison uses an inert preference writer;
 it verifies selection, clearing, rejection and later reads. Signed
 client tests of the Rust service run separately on loopback.
 
+## Read-only offline transcript snapshots
+
+Use this opt-in mode for **one synthetic, closed snapshot**, not for
+recording. It listens on authenticated loopback only. It has no capture
+device, model, provider, path parameter, file browser or persistent archive.
+The ordinary gateway does not advertise or serve transcript reads.
+
+### A small example
+
+`gateway run --transcript-stdin` reads one UTF-8 JSON object to EOF on a
+nonterminal pipe. Use the existing local gateway-token option, for example
+the process-local `OPENCLAW_RS_GATEWAY_TOKEN` environment variable supplied
+by an isolated test harness. Do not include a real credential in a command,
+a transcript or a saved fixture. The archive refuses an empty token, an
+overridden gateway URL or audit-only mode. The mode uses a standalone,
+fixed `127.0.0.1:18789` endpoint, not a preexisting gateway, and skips the
+ordinary TOML, local-store and model initialization path.
+
+```json
+{
+  "version": 1,
+  "sessions": [
+    {
+      "sessionId": "sketches",
+      "title": "Sketch club",
+      "providerId": "fictional",
+      "startedAt": "2026-03-20T10:00:00.000Z",
+      "stoppedAt": "2026-03-20T10:30:00.000Z",
+      "utterances": [
+        {"sequence": 1, "text": "Context:"},
+        {"sequence": 2, "text": "Draw a triangle."}
+      ]
+    }
+  ]
+}
+```
+
+Only a signed v4 operator with `operator.admin` can read this content.
+A read or write scope by itself is insufficient, even though the
+portable policy classifies these methods as read operations. Anonymous,
+legacy and unsigned administrative requests cannot read the archive.
+No other RPC is available on this endpoint. Stopping it discards the
+in-memory data; replacing it requires starting a new instance.
+
+### Requests
+
+| Method | Example parameters | Behavior |
+| --- | --- | --- |
+| `transcripts.list` | `{"query":"triangle","limit":1}` | Lists summaries newest first. Equal dates sort by session ID. |
+| `transcripts.get` | `{"selector":"2026-03-20/sketches","includeUtterances":true,"limit":1}` | Reads one stored row. Here that row is a prompt echo, so the page is empty **and still has a next cursor**. |
+| `transcripts.export` | `{"selector":"2026-03-20/sketches","format":"jsonl"}` | Returns bytes encoded as base64, their decoded size, a MIME type and a suggested filename. No file is written. |
+
+Use the returned selector and opaque cursor, not a filesystem path or
+an offset. Keep the same filters when continuing a page. Listing also
+accepts `agentId`, `accountId`, `providerId`, inclusive `startedAfter` and
+exclusive `startedBefore`. The text match is literal, with ASCII case
+folding over the supplied fields. There is no search of hidden URLs or
+external data. Limits default to 50, with maxima of 200 for lists and
+100 for paged utterances. The `query` bound is 256 UTF-16 code units.
+The response omits utterances unless explicitly requested.
+
+Without a cursor, limit or query, `get` returns the legacy recent window
+(up to 2,000 utterances, text truncated safely to 4,000 UTF-16 code units,
+no per-turn IDs). Legacy presentation and Markdown export sort timed
+runs in speech order. A missing start time fences off the runs around
+it. Paged reads and JSONL preserve append order. Speaker labels are
+disambiguated in append order before prompt echoes are filtered out,
+so skipped text cannot renumber subsequent speakers. The only export
+formats are `markdown` and `jsonl`. Treat the decoded text as untrusted
+data, not active content.
+
+### Boundaries
+
+- Input is at most 6 MiB, 64 sessions, 8,192 total turns and 16 KiB of
+  text per turn. Structural, size or date errors reject the entire input.
+  Session times use canonical millisecond UTC, as above. Sequences must
+  increase within each session and fit in a nonnegative JS safe integer.
+- IDs accept a restricted ASCII alphabet and no path separators. Session
+  selectors must be unique ignoring ASCII case. Sessions may add
+  `accountId` and `agentId`. A turn may add `id`, `startedAt`, `endedAt`,
+  `speakerId`, `speakerLabel` and the boolean `final`. Unknown fields,
+  positional rows, terminal escape bytes and bidirectional overrides are
+  rejected. Tabs and line breaks in text are rendered as literal escapes.
+- List and get responses are limited to 1 MiB, **including** legacy
+  reads (stricter than upstream's large legacy window). Request a smaller
+  page if necessary. Decoded export bodies are limited to 4 MiB. Overflows
+  fail rather than presenting incomplete results.
+- This is an in-memory projection for closed, post-hoc data. There is no
+  live status or subscription, summary generation, historical database
+  migration, speaker identification, source-URL handling or recording.
+
+### Verification of this increment
+
+| Windows x64 GNU (Rust 1.83.0) | Passed / failed / ignored | Optimized executable SHA-256 |
+| --- | ---: | --- |
+| Default | 664 / 0 / 2 | `d9c7a84f5518eff636bf6259eb706601468a7461246d7aeadd5e892cc6ce36ff` |
+| SQLite feature | 668 / 0 / 2 | `e5c3779b26b99ec82d9b5b8b1c1ec995da8a7ed6b9405f5c739fa2fd8485b45e` |
+
+Both executables passed the authenticated local CLI smoke and compiled
+method inventory check. Both profiles passed strict all-target Clippy.
+Formatting and 68 nonempty CP1 selectors passed. Each pinned client
+was checked against 13 wire cases and 241 RPC samples per profile.
+The two opt-in cases are separate, not counted as passing here.
+The Windows process check does not establish graceful signal shutdown
+on Linux or any external service behavior.
+
+The selectors matched 242 distinct passing test names per profile. For both profiles each pinned upstream source independently matched six list, five read and two export projections. The optimized CLI also refused four startup cases: missing authentication, an overridden gateway URL, audit-only mode and empty input. These checks do not establish live recording or all upstream transcript behavior.
+
+### Reproducing the archive comparison
+
+Use one reviewed upstream checkout and one profile's Rust test log.
+The comparison rejects unknown or mixed upstream source identities.
+
+```sh
+node scripts/parity/check-transcript-archive.mjs "$TEST_LOG" "$UPSTREAM" "$OUT/node_modules/esbuild"
+```
+
+The check uses the upstream public library, cursor, projection, speech
+ordering, artifact and speaker logic with three synthetic sessions.
+Callbacks supply the expected database rows. The comparison does not
+exercise database queries or collation. Only canonical UTC dates and IDs
+are used; the checked subset does not include general ANSI parsing, source
+locator normalization, long-text truncation or summary rendering. Rust
+unit tests cover the local input limits separately. The signed client
+test uses a second private loopback listener and checks both admission
+and refusal, separately from the ordinary gateway.
+
 ## Observing an active conversation
 
 A signed v4 local reader can ask for a small completion signal on a

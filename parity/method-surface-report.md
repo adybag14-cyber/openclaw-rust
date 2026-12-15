@@ -9,15 +9,15 @@ registries, base is the advertised core list; handlers includes hidden and
 centrally registered core methods. Runtime plugin additions are not counted.
 
 - Upstream revision: 216226e6e0f95893b2c12eade065994e766de7d2
-- Rust method count: 257
+- Rust method count: 260
 - Surfaces compared: 2
 
 ## Surface: base
 
 - Upstream method count: 560
-- Rust method count: 257
-- Shared methods: 213
-- Coverage vs upstream: 38.04%
+- Rust method count: 260
+- Shared methods: 216
+- Coverage vs upstream: 38.57%
 
 ### Missing In Rust
 
@@ -316,9 +316,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `tools.github.configure`
 - `tools.github.status`
 - `tools.invoke`
-- `transcripts.export`
-- `transcripts.get`
-- `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
 - `tts.speak`
@@ -419,9 +416,9 @@ centrally registered core methods. Runtime plugin additions are not counted.
 ## Surface: handlers
 
 - Upstream method count: 587
-- Rust method count: 257
-- Shared methods: 224
-- Coverage vs upstream: 38.16%
+- Rust method count: 260
+- Shared methods: 227
+- Coverage vs upstream: 38.67%
 
 ### Missing In Rust
 
@@ -735,9 +732,6 @@ centrally registered core methods. Runtime plugin additions are not counted.
 - `tools.github.search`
 - `tools.github.status`
 - `tools.invoke`
-- `transcripts.export`
-- `transcripts.get`
-- `transcripts.list`
 - `transcripts.status`
 - `transcripts.summarize`
 - `tts.speak`

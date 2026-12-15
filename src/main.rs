@@ -159,8 +159,12 @@ struct GatewayArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 enum GatewaySubcommand {
-    /// Run the runtime (alias of top-level run).
-    Run,
+    /// Run the runtime. With an explicit archive, use authenticated loopback only.
+    Run {
+        /// Serve only piped JSON on authenticated 127.0.0.1:18789. No TOML or live capture.
+        #[arg(long)]
+        transcript_stdin: bool,
+    },
     /// Query gateway runtime status payload.
     Status,
     /// Query gateway health payload.
@@ -516,8 +520,28 @@ async fn run_security_command(config_path: &Path, args: SecurityArgs) -> Result<
 }
 
 async fn run_gateway_command(cli: Cli, args: GatewayArgs) -> Result<()> {
-    match args.command.unwrap_or(GatewaySubcommand::Run) {
-        GatewaySubcommand::Run => run_runtime(cli).await,
+    match args.command.unwrap_or(GatewaySubcommand::Run {
+        transcript_stdin: false,
+    }) {
+        GatewaySubcommand::Run { transcript_stdin } => {
+            if !transcript_stdin {
+                return run_runtime(cli).await;
+            }
+            use std::io::IsTerminal;
+            anyhow::ensure!(
+                !std::io::stdin().is_terminal(),
+                "use piped JSON for the transcript snapshot, not a terminal"
+            );
+            anyhow::ensure!(
+                cli.gateway_url.is_none(),
+                "archive cannot use a gateway URL"
+            );
+            anyhow::ensure!(
+                !cli.audit_only,
+                "the archive does not support audit-only mode"
+            );
+            runtime::AgentRuntime::run_snapshot(cli.gateway_token, std::io::stdin()).await
+        }
         GatewaySubcommand::Status => run_status_command(StatusArgs { json: args.json }).await,
         GatewaySubcommand::Health => run_health_command(HealthArgs { json: args.json }).await,
         GatewaySubcommand::Compatibility => {
@@ -1391,6 +1415,29 @@ mod tests {
             }
             _ => panic!("expected security audit command"),
         }
+    }
+
+    #[test]
+    fn transcript_snapshot_flag_only_on_explicit_gateway_run() {
+        let args = ["claw", "gateway", "run"];
+        for selected in [false, true] {
+            let mut argv = args.to_vec();
+            if selected {
+                argv.push("--transcript-stdin")
+            }
+            let Some(CliCommand::Gateway(gateway)) = Cli::try_parse_from(argv).unwrap().command
+            else {
+                panic!("parsed wrong command")
+            };
+            assert!(
+                matches!(gateway.command,Some(GatewaySubcommand::Run { transcript_stdin }) if transcript_stdin==selected)
+            );
+        }
+        assert!(Cli::try_parse_from(["claw", "run", "--transcript-stdin"]).is_err());
+        assert!(Cli::try_parse_from(["claw", "gateway", "--transcript-stdin"]).is_err());
+        assert!(
+            Cli::try_parse_from(["claw", "gateway", "run", "--transcript-stdin", "extra"]).is_err()
+        );
     }
 
     #[test]
